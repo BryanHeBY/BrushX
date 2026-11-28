@@ -295,10 +295,19 @@ fn matched_prefix_len(candidate: &str, prefix: &str, ignore_case: bool) -> Optio
         return candidate.starts_with(prefix).then_some(prefix.len());
     }
 
-    let lowercase_prefix = prefix.to_lowercase();
-    if lowercase_prefix.is_empty() {
-        return Some(0);
+    // Only the compared bytes must be ASCII. Non-ASCII in this range
+    // (or in the query) still needs the original Unicode offset mapping.
+    let prefix_bytes = prefix.as_bytes();
+    if prefix_bytes.is_ascii()
+        && let Some(head) = candidate.as_bytes().get(..prefix_bytes.len())
+        && head.is_ascii()
+    {
+        return head
+            .eq_ignore_ascii_case(prefix_bytes)
+            .then_some(prefix_bytes.len());
     }
+
+    let lowercase_prefix = prefix.to_lowercase();
     // Match against the whole candidate's lowercasing, as the candidate filter does. Greek
     // final sigma depends on the character that follows the prefix, so lowercasing only the
     // prefix would disagree with the filter. Once the whole string matches, map the query's
@@ -1107,5 +1116,12 @@ mod tests {
         assert_eq!(matched_prefix_len(": ΟΣΧ_MARKER", ": οσ", true), Some(6));
         assert_eq!(matched_prefix_len("界", "k", true), None);
         assert_eq!(matched_prefix_len("abc", "", true), Some(0));
+        assert_eq!(matched_prefix_len("AbC界", "aBc", true), Some(3));
+        assert_eq!(matched_prefix_len("AbC界", "aBc", false), None);
+        assert_eq!(matched_prefix_len("AbD界", "aBc", true), None);
+        assert_eq!(matched_prefix_len("Ab", "aBc", true), None);
+        assert_eq!(matched_prefix_len("Kx", "kx", true), Some(4));
+        assert_eq!(matched_prefix_len("İ", "i\u{307}", true), Some(2));
+        assert_eq!(matched_prefix_len(": ΟΣΧ_MARKER", ": ος", true), None);
     }
 }
