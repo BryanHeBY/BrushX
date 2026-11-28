@@ -432,11 +432,13 @@ mod tests {
         plain(Key::Character(c))
     }
 
-    fn keys(bytes: &[u8]) -> Vec<Option<KeyStroke>> {
-        decode_all(bytes)
-            .into_iter()
-            .map(|key| key.stroke)
-            .collect()
+    fn keys(mut bytes: &[u8]) -> Vec<Option<KeyStroke>> {
+        let mut keys = Vec::new();
+        while let Some((stroke, len)) = decode(bytes, false) {
+            keys.push(stroke);
+            bytes = &bytes[len..];
+        }
+        keys
     }
 
     #[test]
