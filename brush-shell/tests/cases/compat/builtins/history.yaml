@@ -169,6 +169,21 @@ cases:
       history
       unset HISTFILE # only the session view is compared here
 
+  - name: "history -r reads decimal prefixes of timestamp markers"
+    args: ["-o", "history"]
+    env:
+      HISTFILE: ""
+      TZ: "UTC"
+    test_files:
+      - path: "timestamp-markers.txt"
+        contents: |
+          #123suffix
+          earliest
+          #456 more
+          last
+    stdin: |
+      history -c; history -r timestamp-markers.txt; HISTTIMEFORMAT='%s '; history
+
   - name: "history -n reads only entries appended since the last read"
     args: ["-o", "history"]
     env:

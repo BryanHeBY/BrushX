@@ -9,8 +9,8 @@ use std::{
 use crate::{
     error,
     history_file::{
-        atomic_write, lock_history_file, open_append_file, replace_contents, trim_history_bytes,
-        trim_history_file, write_in_place,
+        atomic_write, is_timestamp_marker, lock_history_file, open_append_file, replace_contents,
+        trim_history_bytes, trim_history_file, write_in_place,
     },
 };
 
@@ -188,76 +188,55 @@ impl History {
         let mut history = Self::default();
         let read_time = ItemTimestamp::now();
 
-        let buf_reader = std::io::BufReader::new(reader);
-        let mut lines = Vec::new();
-        for line_result in buf_reader.lines() {
-            match line_result {
-                Ok(line) => lines.push(line),
-                // If we couldn't decode the line due to invalid data (perhaps it wasn't
-                // valid UTF8?), skip it and make a best-effort attempt to proceed on.
-                // We'll later warn the user.
+        let mut reader = std::io::BufReader::new(reader);
+        let mut line = Vec::new();
+        let mut pending: Option<(Option<ItemTimestamp>, Vec<String>)> = None;
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) => break,
+                Ok(_) => (),
                 Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
                     tracing::warn!("unreadable history line; {err}");
-                }
-                // In the event of other kinds of errors, return an error result. We don't
-                // want to get stuck in a failing I/O loop.
-                Err(err) => return Err(err.into()),
-            }
-        }
-
-        let is_timestamp = |line: &str| {
-            line.strip_prefix('#')
-                .is_some_and(|rest| rest.trim().parse::<i64>().is_ok())
-        };
-        let timed = lines.iter().any(|line| is_timestamp(line));
-
-        if timed {
-            // A timestamped entry runs until the next timestamp; this is how a `lithist`
-            // command with embedded newlines is stored.
-            let mut current: Option<(Option<ItemTimestamp>, Vec<String>)> = None;
-            for line in lines {
-                if is_timestamp(&line) {
-                    if let Some((timestamp, mut command_lines)) = current.take() {
-                        add_imported(&mut history, timestamp, &mut command_lines, read_time)?;
-                    }
-                    let seconds = line
-                        .strip_prefix('#')
-                        .and_then(|rest| rest.trim().parse::<i64>().ok())
-                        .unwrap_or_default();
-                    current = Some((ItemTimestamp::from_unix_seconds(seconds), Vec::new()));
-                } else if let Some((_timestamp, command_lines)) = &mut current {
-                    command_lines.push(line);
-                } else {
-                    current = Some((None, vec![line]));
-                }
-            }
-            if let Some((timestamp, mut command_lines)) = current {
-                add_imported(&mut history, timestamp, &mut command_lines, read_time)?;
-            }
-        } else {
-            let mut next_timestamp = None;
-            for line in lines {
-                if is_timestamp(&line) {
-                    // An untimed file's `#<digits>` line is still a timestamp for the next
-                    // line, exactly as bash's reader treats it.
-                    let seconds = line
-                        .strip_prefix('#')
-                        .and_then(|rest| rest.trim().parse::<i64>().ok())
-                        .unwrap_or_default();
-                    next_timestamp = ItemTimestamp::from_unix_seconds(seconds);
                     continue;
                 }
+                Err(err) => return Err(err.into()),
+            }
+            if is_timestamp_marker(&line) {
+                if let Some((timestamp, mut command_lines)) = pending.take() {
+                    add_imported(&mut history, timestamp, &mut command_lines, read_time)?;
+                }
+                pending = Some((timestamp_from_marker(&line), Vec::new()));
+                continue;
+            }
+            let body = line.strip_suffix(b"\n").map_or(line.as_slice(), |body| {
+                body.strip_suffix(b"\r").unwrap_or(body)
+            });
+            let body = match std::str::from_utf8(body) {
+                Ok(body) => body,
+                Err(err) => {
+                    tracing::warn!("unreadable history line; {err}");
+                    continue;
+                }
+            };
+            // Untimestamped lines before the first marker are separate entries.
+            if let Some((_, command_lines)) = &mut pending {
+                command_lines.push(body.to_owned());
+            } else {
                 history.add(Item {
                     id: history.next_id,
-                    command_line: line,
-                    timestamp: Some(next_timestamp.take().unwrap_or(read_time)),
+                    command_line: body.to_owned(),
+                    timestamp: Some(read_time),
                     dirty: false,
                 })?;
             }
         }
-
+        if let Some((timestamp, mut command_lines)) = pending {
+            add_imported(&mut history, timestamp, &mut command_lines, read_time)?;
+        }
         Ok(history)
     }
+
     /// Appends the entries from `reader` to this history, preserving their timestamps. Imported
     /// entries are already on disk, so they are not marked for saving again.
     pub fn append_from(&mut self, reader: impl Read) -> Result<(), error::Error> {
@@ -1039,6 +1018,20 @@ impl<'a> Iterator for Search<'a> {
     }
 }
 
+/// Timestamp conversion is separate from marker recognition: overflow still
+/// delimits a record and the caller falls back to its import time.
+fn timestamp_from_marker(line: &[u8]) -> Option<ItemTimestamp> {
+    let seconds = line[1..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .try_fold(0_i64, |seconds, &digit| {
+            seconds
+                .checked_mul(10)?
+                .checked_add(i64::from(digit - b'0'))
+        })?;
+    ItemTimestamp::from_unix_seconds(seconds)
+}
+
 /// Adds one imported entry, joining any embedded command lines.
 fn add_imported(
     history: &mut History,
@@ -1607,9 +1600,29 @@ mod tests {
         Ok(())
     }
 
-    /// Importing reads command lines and the timestamp comments before them (the last of
-    /// several; a comment that isn't one clears it), skips unreadable lines, and leaves the
-    /// items saved and numbered from 0.
+    #[test]
+    fn import_shares_bash_marker_boundary_and_converts_only_leading_digits()
+    -> Result<(), error::Error> {
+        let before = ItemTimestamp::now();
+        let history = History::import(
+            &b"#-5\r\n# 7\r\n#123suffix\r\necho one\r\n#9223372036854775808\r\necho two\r\n#456\xff\r\necho three\r\n"[..],
+        )?;
+        assert_eq!(
+            command_lines(history.iter()),
+            ["#-5", "# 7", "echo one", "echo two", "echo three"]
+        );
+        assert_eq!(
+            history.get(2).and_then(|item| item.timestamp),
+            ItemTimestamp::from_unix_seconds(123)
+        );
+        assert!(history.get(3).and_then(|item| item.timestamp) >= Some(before));
+        assert_eq!(
+            history.get(4).and_then(|item| item.timestamp),
+            ItemTimestamp::from_unix_seconds(456)
+        );
+        Ok(())
+    }
+
     #[test]
     fn import_groups_timestamped_multiline_entries() -> Result<(), error::Error> {
         let file = b"#1700000000\nfor x in 1; do\n echo inside-$x\ndone\n#1700000001\necho next\n";
@@ -1637,6 +1650,9 @@ mod tests {
         Ok(())
     }
 
+    /// Importing reads command lines and the timestamp comments before them (the last of
+    /// several; a comment that isn't one clears it), skips unreadable lines, and leaves the
+    /// items saved and numbered from 0.
     #[test]
     fn import_reads_history_files() -> Result<(), error::Error> {
         let file = b"#1700000000\na\n#1700000005\n#not a time\nb\n#1700000001\n#1700000002\nc\n\xff\xfe\nd\n";

@@ -1370,6 +1370,54 @@ mod tests {
         assert_eq!(complete_record_end(b"#1\n#2\nbody\n"), 11);
         assert_eq!(complete_record_end(b"#1\n#2\n"), 0);
         assert_eq!(complete_record_end(b"#1\nbody\n#2\n#3\n"), 8);
+        let prefix = b"#-5\r\n# 7\r\n";
+        let pending = b"#9223372036854775808\r\n#123suffix\r\n";
+        let partial = [prefix.as_slice(), pending, b"echo"].concat();
+        assert_eq!(complete_record_end(&partial), prefix.len());
+        let complete = [partial.as_slice(), b" ok\r\n"].concat();
+        assert_eq!(complete_record_end(&complete), complete.len());
+        let raw = [
+            prefix.as_slice(),
+            b"#123suffix\r\nfirst\r\n#-6\r\n#456\xff\r\nlast\r\n",
+        ]
+        .concat();
+        assert_eq!(
+            crate::history_file::trim_history_bytes(&raw, 2),
+            &raw[prefix.len()..]
+        );
+        assert_eq!(
+            crate::history_file::trim_history_bytes(&raw, 3),
+            &raw[b"#-5\r\n".len()..]
+        );
+    }
+
+    #[tokio::test]
+    async fn read_new_history_retains_unfinished_bash_markers() -> Result<(), error::Error> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history");
+        std::fs::write(&path, b"earliest\n")?;
+        let mut shell = startup_shell(&path).await?;
+        shell.load_startup_history()?;
+        let mut writer = std::fs::OpenOptions::new().append(true).open(&path)?;
+        writer.write_all(b"#-5\r\n# 7\r\n#9223372036854775808\r\n#123suffix\r\necho")?;
+        shell.read_new_history()?;
+        assert_eq!(history_lines(&shell), ["earliest", "#-5", "# 7"]);
+
+        writer.write_all(b" complete\r\n")?;
+        shell.read_new_history()?;
+        shell.read_new_history()?;
+        assert_eq!(
+            history_lines(&shell),
+            ["earliest", "#-5", "# 7", "echo complete"]
+        );
+        assert_eq!(
+            shell
+                .history()
+                .and_then(History::last)
+                .and_then(|item| item.timestamp),
+            crate::history::ItemTimestamp::from_unix_seconds(123)
+        );
+        Ok(())
     }
 
     #[tokio::test]

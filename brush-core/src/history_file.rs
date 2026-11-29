@@ -52,6 +52,12 @@ pub(crate) fn tail_checksum(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// A Bash history timestamp starts with '#' immediately followed by an ASCII
+/// digit. The remaining bytes do not affect the record boundary.
+pub(crate) const fn is_timestamp_marker(line: &[u8]) -> bool {
+    matches!(line, [b'#', b'0'..=b'9', ..])
+}
+
 /// Returns the end of the last complete history record in `bytes`.
 ///
 /// A newline normally completes a record, but in a timestamped file a timestamp without a
@@ -63,20 +69,11 @@ pub(crate) fn complete_record_end(bytes: &[u8]) -> usize {
     };
     let end = last_newline + 1;
     let lines: Vec<&[u8]> = bytes[..last_newline].split(|byte| *byte == b'\n').collect();
-    let is_timestamp = |line: &[u8]| {
-        line.strip_prefix(b"#")
-            .and_then(|rest| std::str::from_utf8(rest).ok())
-            .is_some_and(|rest| rest.trim().parse::<i64>().is_ok())
-    };
-    if !lines.iter().any(|line| is_timestamp(line)) {
-        return end;
-    }
-
     let mut offset = 0;
     let mut trailing_timestamp = None;
     let mut has_command = false;
     for line in lines {
-        if is_timestamp(line) {
+        if is_timestamp_marker(line) {
             if has_command || trailing_timestamp.is_none() {
                 trailing_timestamp = Some(offset);
                 has_command = false;
@@ -100,25 +97,19 @@ pub(crate) fn complete_record_end(bytes: &[u8]) -> usize {
 /// entry. The returned bytes preserve the original encoding, line endings, and timestamp lines.
 pub(crate) fn trim_history_bytes(contents: &[u8], max_items: usize) -> Vec<u8> {
     let lines: Vec<&[u8]> = contents.split_inclusive(|byte| *byte == b'\n').collect();
-    let is_timestamp = |line: &[u8]| {
-        let line = line.strip_suffix(b"\n").unwrap_or(line);
-        line.strip_prefix(b"#")
-            .and_then(|rest| std::str::from_utf8(rest).ok())
-            .is_some_and(|rest| rest.trim().parse::<i64>().is_ok())
-    };
-    let timed = lines.iter().any(|line| is_timestamp(line));
-
     let mut entries: Vec<Vec<&[u8]>> = Vec::new();
-    if timed {
-        for line in lines {
-            if is_timestamp(line) || entries.is_empty() {
-                entries.push(vec![line]);
-            } else if let Some(entry) = entries.last_mut() {
+    let mut timed = false;
+    for line in lines {
+        if is_timestamp_marker(line) {
+            timed = true;
+            entries.push(vec![line]);
+        } else if timed {
+            if let Some(entry) = entries.last_mut() {
                 entry.push(line);
             }
+        } else {
+            entries.push(vec![line]);
         }
-    } else {
-        entries.extend(lines.into_iter().map(|line| vec![line]));
     }
 
     if entries.len() <= max_items {
