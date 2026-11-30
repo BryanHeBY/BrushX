@@ -906,6 +906,69 @@ async fn empty_line_spec_completes_empty_line() -> Result<()> {
     Ok(())
 }
 
+/// Pathnames in an initial command spec are commands or directories, not general files.
+#[tokio::test(flavor = "multi_thread")]
+async fn initial_command_spec_completes_explicit_paths() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    let mut test_shell = TestShell::new().await?;
+    let root = test_shell.temp_dir.path();
+    let cwd = root.join("working");
+    std::fs::create_dir(&cwd)?;
+    std::fs::create_dir(cwd.join("directory"))?;
+    std::fs::write(cwd.join("plain"), "")?;
+    for name in ["executable", "two words", ".hidden-executable"] {
+        let file = cwd.join(name);
+        std::fs::write(&file, "")?;
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))?;
+    }
+    symlink("executable", cwd.join("linked-executable"))?;
+    symlink("directory", cwd.join("linked-directory"))?;
+    symlink("plain", cwd.join("linked-plain"))?;
+    symlink("missing", cwd.join("broken-link"))?;
+    let absolute_prefix = format!("{}/", cwd.display());
+
+    test_shell.shell.set_working_dir(&cwd)?;
+    test_shell
+        .run("complete -I -A command -X 'omarchy-*'; alias fixture-visible=':'; alias omarchy-test=':'")
+        .await?;
+
+    for prefix in ["./", "../working/", absolute_prefix.as_str()] {
+        let completions = test_shell.complete_end_of_line_full(prefix).await?;
+        assert_eq!(
+            completions.candidates,
+            [
+                ".hidden-executable",
+                "directory",
+                "executable",
+                "linked-directory",
+                "linked-executable",
+                "two words",
+            ]
+            .map(|name| format!("{prefix}{name}")),
+            "{prefix:?}",
+        );
+        assert!(completions.options.treat_as_filenames);
+        assert_eq!(completions.insertion_index, 0);
+        assert_eq!(completions.delete_count, prefix.len());
+    }
+    assert_eq!(test_shell.complete_end_of_line(".").await?, ["."]);
+    assert_eq!(
+        test_shell.complete_end_of_line("fixture-vis").await?,
+        ["fixture-visible"]
+    );
+    assert_eq!(
+        test_shell.complete_end_of_line("omarchy-test").await?,
+        [] as [String; 0],
+    );
+    assert_eq!(
+        test_shell.complete_end_of_line("echo ./pla").await?,
+        ["./plain"]
+    );
+
+    Ok(())
+}
+
 /// Completion gives up, with no candidates, if a completion function keeps asking for it to
 /// restart.
 #[tokio::test(flavor = "multi_thread")]

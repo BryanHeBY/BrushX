@@ -65,3 +65,18 @@ cases:
       #send:Enter
       #expect-prompt
       #send:Ctrl+D
+
+  - name: "Initial command completion accepts an executable path containing a space"
+    pty: true
+    ignore_stdout: true
+    stdin: |
+      #expect-prompt
+      printf '%s\n' '#!/bin/sh' 'echo "<completed-path>"' >'two words'; chmod +x 'two words'; touch 'two regular'; complete -I -A command -X 'omarchy-*'
+      #send:Enter
+      #expect-prompt
+      ./two
+      #send:Tab
+      #send:Enter
+      #expect:<completed-path>
+      #expect-prompt
+      #send:Ctrl+D

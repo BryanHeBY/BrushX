@@ -699,7 +699,7 @@ impl Spec {
             || (options.get(CompleteOption::DirNames) && candidates.is_empty())
         {
             let mut dir_candidates =
-                get_file_completions(shell, context.word, /* must_be_dir */ true).await;
+                get_file_completions(shell, context.word, FileCompletionKind::Directory).await;
 
             // Directory candidates still need filename quoting/escaping even when
             // `mark-directories` is off; that setting only controls the trailing slash.
@@ -728,10 +728,12 @@ impl Spec {
         if candidates.is_empty() && options.get(CompleteOption::Default) {
             // N.B. We approximate "default" readline completion behavior by getting file and
             // dir completions.
-            let must_be_dir = options.get(CompleteOption::DirNames);
-
-            let mut default_candidates =
-                get_file_completions(shell, context.word, must_be_dir).await;
+            let kind = if options.get(CompleteOption::DirNames) {
+                FileCompletionKind::Directory
+            } else {
+                FileCompletionKind::Any
+            };
+            let mut default_candidates = get_file_completions(shell, context.word, kind).await;
             candidates.append(&mut default_candidates);
 
             // `mark-directories` only controls the trailing slash; file-name escaping and
@@ -779,9 +781,17 @@ impl Spec {
                 CompleteAction::Builtin | CompleteAction::HelpTopic => {
                     extend_matching(c, shell.builtins().iter().map(|(name, _)| name), prefix);
                 }
+                CompleteAction::Command if sys::fs::contains_path_separator(prefix) => {
+                    let paths =
+                        get_file_completions(shell, prefix, FileCompletionKind::CommandPath).await;
+                    file_names |= !paths.is_empty();
+                    c.extend(paths);
+                }
                 CompleteAction::Command => c.extend(command_completions(shell, prefix)),
                 CompleteAction::Directory => {
-                    let dirs = get_file_completions(shell, context.word, true).await;
+                    let dirs =
+                        get_file_completions(shell, context.word, FileCompletionKind::Directory)
+                            .await;
                     file_names |= !dirs.is_empty();
                     c.extend(dirs);
                 }
@@ -814,7 +824,9 @@ impl Spec {
                 ),
                 CompleteAction::File => {
                     file_names = true;
-                    c.extend(get_file_completions(shell, context.word, false).await);
+                    c.extend(
+                        get_file_completions(shell, context.word, FileCompletionKind::Any).await,
+                    );
                 }
                 CompleteAction::Function => extend_matching(
                     c,
@@ -1286,10 +1298,17 @@ async fn complete_word(
         })
 }
 
+#[derive(Clone, Copy)]
+enum FileCompletionKind {
+    Any,
+    Directory,
+    CommandPath,
+}
+
 async fn get_file_completions(
     shell: &Shell<impl extensions::ShellExtensions>,
     token_to_complete: &str,
-    must_be_dir: bool,
+    kind: FileCompletionKind,
 ) -> Vec<String> {
     // Basic-expand the token-to-be-completed; it won't have been expanded to this point.
     let mut throwaway_shell = shell.clone();
@@ -1319,7 +1338,16 @@ async fn get_file_completions(
         std::format!("{expanded_token}*")
     };
 
-    let path_filter = |path: &Path| !must_be_dir || shell.absolute_path(path).is_dir();
+    let path_filter = |path: &Path| match kind {
+        FileCompletionKind::Any => true,
+        FileCompletionKind::Directory => shell.absolute_path(path).is_dir(),
+        FileCompletionKind::CommandPath => {
+            let path = shell.absolute_path(path);
+            path.is_dir()
+                || (path.is_file()
+                    && sys::fs::resolve_executable(path.clone()).as_ref() == Some(&path))
+        }
+    };
 
     let pattern = shell_pattern(shell, glob);
 
@@ -1328,9 +1356,11 @@ async fn get_file_completions(
             shell.working_dir(),
             Some(&path_filter),
             &patterns::FilenameExpansionOptions {
-                require_dot_in_pattern_to_match_dot_files: !shell
-                    .readline_options()
-                    .match_hidden_files,
+                // Bash's explicit command action also offers hidden executable paths.
+                require_dot_in_pattern_to_match_dot_files: !matches!(
+                    kind,
+                    FileCompletionKind::CommandPath
+                ) && !readline.match_hidden_files,
             },
         )
         .unwrap_or_default()
@@ -1499,7 +1529,7 @@ async fn get_completions_using_basic_lookup(
     }
 
     // File completions
-    let mut candidates = get_file_completions(shell, token, false).await;
+    let mut candidates = get_file_completions(shell, token, FileCompletionKind::Any).await;
 
     // If this appears to be the command token (and if there's *some* prefix without
     // a path separator) then also consider whether we should search the path for

@@ -44,6 +44,46 @@ const FRAME_END: &str = "\x1b[?25h";
 const COMMAND_STARTED: &str = "\x1b]633;C";
 const COMMAND_FINISHED: &str = "\x1b]633;D";
 
+/// Omarchy installs an initial-word command spec. Tab must still complete an
+/// explicit executable path, escape spaces, and ignore non-executable siblings.
+#[test]
+fn initial_command_spec_completes_executable_paths() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = tempfile::tempdir()?;
+    let nested = fixture.path().join("nested");
+    std::fs::create_dir(&nested)?;
+    for dir in [fixture.path(), nested.as_path()] {
+        let script = dir.join("run-approved script");
+        std::fs::write(&script, "#!/bin/sh\nprintf '%s\\n' BRUSH_COMMAND_PATH_OK\n")?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        let plain = dir.join("run-readme");
+        std::fs::write(&plain, "")?;
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644))?;
+    }
+
+    let mut session = start_reedline_session_with(|cmd| {
+        cmd.current_dir(&nested);
+    })?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send_line("complete -I -A command -X 'omarchy-*'")?;
+    expect_next_prompt(&mut session, 0)?;
+
+    for prefix in [
+        "./run-".to_owned(),
+        "../run-".to_owned(),
+        format!("{}/run-", fixture.path().display()),
+    ] {
+        session.send(&prefix)?;
+        session.send("\t\r")?;
+        session
+            .expect("BRUSH_COMMAND_PATH_OK")
+            .with_context(|| format!("Tab did not complete an executable for {prefix:?}"))?;
+        expect_next_prompt(&mut session, 0)?;
+    }
+    Ok(())
+}
+
 /// A key bound with `bind -x` must run its command and leave the shell
 /// alive. Regression test for reedline >= 0.48 delivering such keys as
 /// `Signal::HostCommand`, which previously fell through to a fatal
