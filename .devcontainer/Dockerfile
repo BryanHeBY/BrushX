@@ -16,7 +16,8 @@ RUN test "$(dpkg --print-architecture)" = amd64 && \
     grep -E 'https://azure[.]archive[.]ubuntu[.]com/ubuntu/dists/[^/[:space:]]+-security/' /tmp/brush-apt-uris && \
     rm -f /tmp/brush-apt-uris && \
     printf '%s\n' 'Acquire::Retries "3";' 'Acquire::https::Timeout "10";' 'APT::Update::Error-Mode "any";' > /etc/apt/apt.conf.d/80brush-network && \
-    apt-get update && apt-get install -y --no-install-recommends ca-certificates
+    apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt update && \
+    apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt install -y --no-install-recommends ca-certificates
 
 FROM apt-${BRUSH_APT_ROUTE} AS development
 
