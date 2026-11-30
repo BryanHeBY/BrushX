@@ -41,6 +41,8 @@ jobs:
           imageName: ghcr.io/reubeno/brush/devcontainer
           imageTag: latest
           cacheFrom: ${{ github.repository == 'reubeno/brush' && 'ghcr.io/reubeno/brush/devcontainer' || '' }}
+          # An empty cacheFrom defaults to imageName in devcontainers/ci.
+          noCache: ${{ github.repository != 'reubeno/brush' }}
           push: never
 
   build_and_publish:
