@@ -1,0 +1,49 @@
+name: Candidate Brush argv separator extraction
+on:
+  push:
+    branches: [ci/brush-argv-separator-1a043d6]
+permissions:
+  contents: read
+concurrency:
+  group: brush-argv-separator-1a043d6-only
+  cancel-in-progress: false
+jobs:
+  argv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Exact source and Rust formatting
+        id: identity
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^^)" = 1a043d606888cb6fc3d7fd87e2581640d41a15a5
+          test "$(git rev-parse 'HEAD^^{tree}')" = b0f82586fb1948a3bf6b8793a8cba43047534df5
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/ci-brush-argv-separator-1a043d6.yml
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+          rustc -Vv | grep -Fx 'release: 1.100.0'
+          cargo fmt --all -- --check
+      - name: Actual shell-entry and extracted operand tests
+        shell: bash
+        run: |
+          cargo test --locked -p brush-shell --lib entry:: -- --nocapture | tee "$RUNNER_TEMP/argv-tests.log"
+          grep -E 'test entry::tests::.* \.\.\. ok' "$RUNNER_TEMP/argv-tests.log"
+          grep -E 'test entry::argv::tests::.* \.\.\. ok' "$RUNNER_TEMP/argv-tests.log"
+      - name: Actual binary separator and operands smoke
+        if: always() && steps.identity.outcome == 'success'
+        shell: bash
+        run: |
+          cargo build --locked -p brush-shell --bin brush
+          brush=target/debug/brush
+          test "$("$brush" -c -- 'printf "%s|%s|%s\n" "$0" "$1" "$2"' arg0 -- leaf)" = 'arg0|--|leaf'
+          test "$(printf '%s\n' 'printf "%s|%s\n" "$1" "$2"' | "$brush" -s -- -- leaf)" = '--|leaf'
+          printf '%s\n' 'printf "%s|%s\n" "$1" "$2"' > "$RUNNER_TEMP/argv-fixture.sh"
+          test "$("$brush" -- "$RUNNER_TEMP/argv-fixture.sh" -- leaf)" = '--|leaf'
+      - name: Strict brush-shell lint
+        if: always() && steps.identity.outcome == 'success'
+        run: cargo clippy --locked -p brush-shell --all-targets -- -D warnings
