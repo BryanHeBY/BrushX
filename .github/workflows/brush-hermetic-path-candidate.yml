@@ -1,0 +1,28 @@
+name: Brush hermetic completion candidate
+on:
+  push:
+    branches: [ci/brush-hermetic-path-2de02a3]
+permissions:
+  contents: read
+jobs:
+  completion:
+    if: github.repository == 'BryanHeBY/brush' && github.event_name == 'push' && github.ref == 'refs/heads/ci/brush-hermetic-path-2de02a3'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run exact hermetic completion test
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 2de02a3005fdf84c395531ccd2ee0a7aaa107d7d
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/brush-hermetic-path-candidate.yml
+          rustup toolchain install --profile minimal
+          cargo test --locked -p brush-shell --test brush-completion-tests initial_command_spec_completes_explicit_paths -- --exact 2>&1 | tee "$RUNNER_TEMP/completion.log"
+          grep -F 'test initial_command_spec_completes_explicit_paths ... ok' "$RUNNER_TEMP/completion.log"
+          grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/completion.log"
