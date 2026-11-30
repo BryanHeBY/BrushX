@@ -1,0 +1,53 @@
+name: Candidate Brush read field extraction
+on:
+  push:
+    branches: [ci/brush-read-fields-b52827b-v2]
+permissions:
+  contents: read
+concurrency:
+  group: brush-read-fields-b52827b-only
+  cancel-in-progress: false
+jobs:
+  read-fields:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Exact product identity and pinned format
+        id: identity
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^^)" = b52827b11e7cce49a24d8866136afba011d7b503
+          test "$(git rev-parse 'HEAD^^{tree}')" = b4624956313bca89deb108171ba77eaf412c02e3
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/ci-brush-read-fields-b52827b-v2.yml
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt
+          rustc -Vv | grep -Fx 'release: 1.100.0'
+          cargo fmt --all -- --check
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/brush-read-target" >> "$GITHUB_ENV"
+      - name: Existing read and extracted field unit suites
+        shell: bash
+        run: |
+          cargo test --locked -p brush-builtins --lib read:: -- --nocapture | tee "$RUNNER_TEMP/brush-read-tests.log"
+          grep -E 'test read::tests::.* \.\.\. ok' "$RUNNER_TEMP/brush-read-tests.log"
+          grep -E 'test read::fields::tests::.* \.\.\. ok' "$RUNNER_TEMP/brush-read-tests.log"
+      - name: Actual brush read smoke cases
+        if: always() && steps.identity.outcome == 'success'
+        shell: bash
+        run: |
+          cargo build --locked -p brush-shell --bin brush
+          brush="$CARGO_TARGET_DIR/debug/brush"
+          expect() {
+            local got
+            got="$("$brush" -c "$1")"
+            printf 'got %s; expected %s\n' "$got" "$2"
+            test "$got" = "$2"
+          }
+          expect 'IFS=, read -r a b <<< "x,y,z"; printf "%s|%s\n" "$a" "$b"' 'x|y,z'
+          expect 'IFS=, read -r -a parts <<< "a,,c"; printf "%s|%s|%s\n" "${parts[0]}" "${parts[1]}" "${parts[2]}"' 'a||c'
+          expect 'IFS=", " read -r -N 5 v <<< " a,b "; printf "<%s>\n" "$v"' '< a,b >'
+          expect 'IFS= read -r a b <<< "a b"; printf "<%s>|<%s>\n" "$a" "$b"' '<a b>|<>'
