@@ -1,4 +1,19 @@
-FROM ubuntu:latest
+# syntax=docker/dockerfile:1
+ARG BRUSH_APT_ROUTE=official
+
+FROM ubuntu:latest AS apt-official
+
+# Only the explicitly opted-in hosted amd64 build uses this stage. Keep the
+# Ubuntu deb822 suite/components and Signed-By keyring unchanged.
+FROM buildpack-deps:26.04-curl AS trusted-certs
+FROM apt-official AS apt-azure
+COPY --from=trusted-certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN test "$(dpkg --print-architecture)" = amd64 && \
+    sed -i -E '/^URIs:/ s#https?://(archive|security)[.]ubuntu[.]com/ubuntu([[:space:]]|$)#https://azure.archive.ubuntu.com/ubuntu\2#g' /etc/apt/sources.list.d/ubuntu.sources && \
+    printf '%s\n' 'Acquire::Retries "3";' 'Acquire::https::Timeout "10";' 'APT::Update::Error-Mode "any";' > /etc/apt/apt.conf.d/80brush-network && \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates
+
+FROM apt-${BRUSH_APT_ROUTE} AS development
 
 ARG USERNAME=devel
 ARG USER_UID=1000

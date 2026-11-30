@@ -1,7 +1,10 @@
 {
     "build": {
         "dockerfile": "./Dockerfile",
-        "context": "."
+        "context": ".",
+        "args": {
+            "BRUSH_APT_ROUTE": "${localEnv:BRUSH_APT_ROUTE:official}"
+        }
     },
     "customizations": {
         "vscode": {

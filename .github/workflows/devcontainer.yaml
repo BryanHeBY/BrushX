@@ -36,6 +36,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Pre-build dev container image
+        env:
+          BRUSH_APT_ROUTE: ${{ github.repository == 'BryanHeBY/brush' && runner.arch == 'X64' && 'azure' || 'official' }}
         uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3.1900000450
         with:
           imageName: ghcr.io/reubeno/brush/devcontainer
