@@ -18,6 +18,8 @@ use std::{path::Path, sync::Arc};
 use tokio::sync::Mutex;
 use winnow_args::Args as _;
 
+mod argv;
+
 static TRACE_EVENT_CONFIG: LazyLock<Arc<tokio::sync::Mutex<Option<events::TraceEventConfig>>>> =
     LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(None)));
 
@@ -39,41 +41,6 @@ impl std::fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
-
-/// Parses `args`, splitting off `--` and everything after it first.
-///
-/// Returns the parsed value plus the `--` separator and the words that followed
-/// it, or `None` if no separator was present. The first word is the program name
-/// and is not an argument.
-fn try_parse_known(
-    args: impl IntoIterator<Item = String>,
-) -> Result<(CommandLineArgs, Option<Vec<String>>), ParseError> {
-    let args: Vec<String> = args.into_iter().collect();
-    let words = args.split_first().map_or(&[][..], |(_, rest)| rest);
-
-    let mut before = Vec::new();
-    let mut hyphen = None;
-    let mut after = Vec::new();
-    for word in words {
-        if hyphen.is_none() && word == "--" {
-            hyphen = Some(word.clone());
-            continue;
-        }
-        if hyphen.is_some() {
-            after.push(word.clone());
-        } else {
-            before.push(word.clone());
-        }
-    }
-
-    let parsed = parse_words(&before)?;
-    let raw = hyphen.map(|marker| {
-        let mut tail = vec![marker];
-        tail.extend(after);
-        tail
-    });
-    Ok((parsed, raw))
-}
 
 fn parse_words(words: &[String]) -> Result<CommandLineArgs, ParseError> {
     CommandLineArgs::parse_words(&winnow_args::words(words)).map_err(|err| render_parse_error(&err))
@@ -105,7 +72,8 @@ impl CommandLineArgs {
     pub(crate) fn parse_shell_args(
         itr: impl IntoIterator<Item = String>,
     ) -> Result<Self, ParseError> {
-        let (mut this, script_args) = try_parse_known(itr)?;
+        let (prefix, deferred) = argv::split_shell_argv(itr);
+        let mut this = parse_words(&prefix)?;
 
         if this.version {
             return Err(ParseError {
@@ -114,19 +82,8 @@ impl CommandLineArgs {
             });
         }
 
-        // Collect any args from after `--` (handled by try_parse_known) into
-        // script_args, which become positional parameters ($0, $1, ...).
-        if let Some(args) = script_args {
-            let mut args = args.into_iter().peekable();
-
-            // Bash stops option parsing at the first non-option word: a script path
-            // or the `-c` command string. A `--` seen before either is the option
-            // terminator and is dropped (`bash -s -- a`, `bash -- script.sh`); one
-            // seen after is an ordinary positional (`bash script.sh -- a`).
-            if this.script_args.is_empty() {
-                args.next_if(|a| a == "--");
-            }
-            this.script_args.extend(args);
+        if let Some(deferred) = deferred {
+            deferred.append_to(&mut this.script_args);
         }
 
         // With `-c`, bash takes the command string from the first operand; the
@@ -1059,8 +1016,7 @@ mod tests {
 
     #[test]
     fn parse_c_with_double_dash_and_later_double_dash() -> Result<()> {
-        // After removing the first --, -c gets "echo". The second -- is
-        // handled by try_parse_known and appears in script_args.
+        // The second separator is an operand; only the first ends options.
         let parsed_args =
             CommandLineArgs::parse_shell_args(args(&["brush", "-c", "--", "echo", "--", "more"]))?;
         assert_eq!(parsed_args.command, Some("echo".to_string()));
