@@ -914,6 +914,11 @@ async fn initial_command_spec_completes_explicit_paths() -> Result<()> {
     let mut test_shell = TestShell::new().await?;
     let root = test_shell.temp_dir.path();
     let cwd = root.join("working");
+    let path_bin = root.join("path-bin");
+    std::fs::create_dir(&path_bin)?;
+    let hidden_command = path_bin.join(".fixture-hidden");
+    std::fs::write(&hidden_command, "")?;
+    std::fs::set_permissions(hidden_command, std::fs::Permissions::from_mode(0o755))?;
     std::fs::create_dir(&cwd)?;
     std::fs::create_dir(cwd.join("directory"))?;
     std::fs::write(cwd.join("plain"), "")?;
@@ -929,6 +934,7 @@ async fn initial_command_spec_completes_explicit_paths() -> Result<()> {
     let absolute_prefix = format!("{}/", cwd.display());
 
     test_shell.shell.set_working_dir(&cwd)?;
+    test_shell.set_var("PATH", &path_bin.to_string_lossy())?;
     test_shell
         .run("complete -I -A command -X 'omarchy-*'; alias fixture-visible=':'; alias omarchy-test=':'")
         .await?;
@@ -952,7 +958,10 @@ async fn initial_command_spec_completes_explicit_paths() -> Result<()> {
         assert_eq!(completions.insertion_index, 0);
         assert_eq!(completions.delete_count, prefix.len());
     }
-    assert_eq!(test_shell.complete_end_of_line(".").await?, ["."]);
+    assert_eq!(
+        test_shell.complete_end_of_line(".").await?,
+        [".", ".fixture-hidden"],
+    );
     assert_eq!(
         test_shell.complete_end_of_line("fixture-vis").await?,
         ["fixture-visible"]
