@@ -9,7 +9,12 @@ FROM buildpack-deps:26.04-curl AS trusted-certs
 FROM apt-official AS apt-azure
 COPY --from=trusted-certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN test "$(dpkg --print-architecture)" = amd64 && \
-    sed -i -E '/^URIs:/ s#https?://(archive|security)[.]ubuntu[.]com/ubuntu([[:space:]]|$)#https://azure.archive.ubuntu.com/ubuntu\2#g' /etc/apt/sources.list.d/ubuntu.sources && \
+    grep -E '^[[:space:]]*URIs:' /etc/apt/sources.list.d/ubuntu.sources && \
+    sed -i -E '/^[[:space:]]*URIs:/ { :again; s#(^|[[:space:]]|URIs:)https?://(archive|security)[.]ubuntu[.]com/ubuntu/?([[:space:]]|$)#\1https://azure.archive.ubuntu.com/ubuntu\3#; t again; }' /etc/apt/sources.list.d/ubuntu.sources && \
+    apt-get --print-uris update > /tmp/brush-apt-uris && \
+    ! grep -Eq 'https?://(archive|security)[.]ubuntu[.]com/' /tmp/brush-apt-uris && \
+    grep -E 'https://azure[.]archive[.]ubuntu[.]com/ubuntu/dists/[^/[:space:]]+-security/' /tmp/brush-apt-uris && \
+    rm -f /tmp/brush-apt-uris && \
     printf '%s\n' 'Acquire::Retries "3";' 'Acquire::https::Timeout "10";' 'APT::Update::Error-Mode "any";' > /etc/apt/apt.conf.d/80brush-network && \
     apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
