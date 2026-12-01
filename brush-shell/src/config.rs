@@ -276,20 +276,51 @@ pub enum ConfigLoadError {
 const CONFIG_SUBDIR_NAME: &str = "brush";
 const CONFIG_FILE_NAME: &str = "config.toml";
 
-/// Returns the default configuration file path for the current platform.
-///
-/// Uses the XDG Base Directory specification on Linux/macOS and appropriate
-/// platform conventions on other systems via the `etcetera` crate.
-///
-/// Returns `None` if the platform's config directory cannot be determined.
+/// Returns the preferred default configuration file path, regardless of whether it exists.
+/// On Windows, loading may additionally fall back to the platform's legacy configuration path.
 pub fn default_config_path() -> Option<PathBuf> {
     let strategy = etcetera::choose_base_strategy().ok()?;
-    Some(
-        strategy
-            .config_dir()
-            .join(CONFIG_SUBDIR_NAME)
-            .join(CONFIG_FILE_NAME),
-    )
+    #[cfg(windows)]
+    return Some(windows_config_path(
+        strategy.home_dir(),
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+    ));
+    #[cfg(not(windows))]
+    Some(config_path_in(strategy.config_dir()))
+}
+
+fn config_path_in(config_dir: PathBuf) -> PathBuf {
+    config_dir.join(CONFIG_SUBDIR_NAME).join(CONFIG_FILE_NAME)
+}
+
+#[cfg(any(windows, test))]
+fn windows_config_path(home: &Path, xdg_config_home: Option<&std::ffi::OsStr>) -> PathBuf {
+    // Like XDG on Unix, ignore empty and relative environment values.
+    let dir = xdg_config_home
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+        .map_or_else(|| home.join(".config"), Path::to_path_buf);
+    config_path_in(dir)
+}
+
+fn load_default_candidates(preferred: PathBuf, fallback: Option<PathBuf>) -> ConfigLoadResult {
+    for candidate in
+        std::iter::once(&preferred).chain(fallback.as_ref().filter(|p| *p != &preferred))
+    {
+        let result = load_from_path(candidate);
+        if !matches!(&result.error, Some(ConfigLoadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return result;
+        }
+        // Do not hide a dangling explicit symlink by reading a different configuration.
+        if std::fs::symlink_metadata(candidate).is_ok() {
+            return result;
+        }
+    }
+    ConfigLoadResult {
+        path: Some(preferred),
+        ..Default::default()
+    }
 }
 
 /// Loads configuration from the specified path.
@@ -344,35 +375,86 @@ pub fn load_config(disabled: bool, explicit_path: Option<&Path>) -> ConfigLoadRe
         return ConfigLoadResult::default();
     }
 
-    let is_explicit = explicit_path.is_some();
-
-    let path = match explicit_path {
-        Some(p) => p.to_path_buf(),
-        None => match default_config_path() {
-            Some(p) => p,
-            None => {
-                // Can't determine config path; use defaults silently
-                return ConfigLoadResult::default();
-            }
-        },
-    };
-
-    // If using default path and file doesn't exist, silently use defaults
-    if !is_explicit && !path.exists() {
-        return ConfigLoadResult {
-            path: Some(path),
-            ..Default::default()
-        };
+    if let Some(path) = explicit_path {
+        let mut result = load_from_path(path);
+        result.explicit_path = true;
+        return result;
     }
 
-    let mut result = load_from_path(&path);
-    result.explicit_path = is_explicit;
-    result
+    let Some(preferred) = default_config_path() else {
+        return ConfigLoadResult::default();
+    };
+    #[cfg(windows)]
+    let fallback = etcetera::choose_base_strategy()
+        .ok()
+        .map(|strategy| config_path_in(strategy.config_dir()));
+    #[cfg(not(windows))]
+    let fallback = None;
+    load_default_candidates(preferred, fallback)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferred_config_overrides_legacy_only_if_present() {
+        let temp = tempfile::tempdir().unwrap();
+        let preferred = temp.path().join("preferred.toml");
+        let legacy = temp.path().join("legacy.toml");
+        std::fs::write(&legacy, "[ui]\nitalics = true\n").unwrap();
+
+        let load = || load_default_candidates(preferred.clone(), Some(legacy.clone()));
+        let result = load();
+        assert_eq!(result.path.as_deref(), Some(legacy.as_path()));
+        assert_eq!(result.config.ui.italics, Some(true));
+
+        std::fs::write(&preferred, "[ui]\nitalics = false\n").unwrap();
+        let result = load();
+        assert_eq!(result.path.as_deref(), Some(preferred.as_path()));
+        assert_eq!(result.config.ui.italics, Some(false));
+
+        std::fs::write(&preferred, "[not-closed").unwrap();
+        let result = load();
+        assert_eq!(result.path.as_deref(), Some(preferred.as_path()));
+        assert!(matches!(result.error, Some(ConfigLoadError::Parse(_))));
+    }
+
+    #[test]
+    fn windows_config_path_falls_back_to_dot_config_for_invalid_xdg_values() {
+        use std::ffi::OsStr;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let expected = home.join(".config").join("brush").join("config.toml");
+        for value in [None, Some(OsStr::new("")), Some(OsStr::new("relative"))] {
+            assert_eq!(windows_config_path(home, value), expected);
+        }
+        let xdg = home.join("xdg");
+        assert_eq!(
+            windows_config_path(home, Some(xdg.as_os_str())),
+            xdg.join("brush").join("config.toml"),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preferred_link_continues_to_work_and_dangling_links_do_not_fall_back() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let preferred = temp.path().join("preferred.toml");
+        let legacy = temp.path().join("legacy.toml");
+        std::fs::write(&legacy, "[ui]\nitalics = true\n").unwrap();
+        symlink(&legacy, &preferred).unwrap();
+        let load = || load_default_candidates(preferred.clone(), Some(legacy.clone()));
+        assert_eq!(load().path.as_deref(), Some(preferred.as_path()));
+        assert_eq!(load().config.ui.italics, Some(true));
+
+        std::fs::remove_file(&preferred).unwrap();
+        symlink(temp.path().join("missing"), &preferred).unwrap();
+        let result = load();
+        assert_eq!(result.path.as_deref(), Some(preferred.as_path()));
+        assert!(matches!(result.error, Some(ConfigLoadError::Io(_))));
+    }
 
     #[test]
     fn empty_config() {

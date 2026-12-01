@@ -6,11 +6,10 @@ brush supports an optional TOML configuration file that allows you to customize 
 
 `brush` looks for the configuration file at:
 
-- **Linux/macOS**: `${XDG_CONFIG_HOME}/brush/config.toml`*
-- **Windows**: `%APPDATA%\brush\config.toml`
-
-> [!NOTE]
-> On Linux/macOS falls back to `~/.config/brush/config.toml` if `XDG_CONFIG_HOME` is undefined.
+- **Linux/macOS**: `${XDG_CONFIG_HOME}/brush/config.toml`, or `~/.config/brush/config.toml` if unset.
+- **Windows**: an absolute `XDG_CONFIG_HOME` is used first, otherwise `~/.config`. If
+  `brush/config.toml` doesn't exist there, Brush falls back to `%APPDATA%\brush\config.toml`.
+  An unreadable or invalid preferred file is reported, not replaced by the legacy file.
 
 You can override this location with the `--config` flag:
 
