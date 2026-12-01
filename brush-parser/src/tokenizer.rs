@@ -256,6 +256,8 @@ struct CrossTokenParseState {
 enum NestedExpansion {
     /// `$(...)`
     CommandSubstitution,
+    /// Brace-delimited command substitution in the calling shell.
+    CurrentShellCommandSubstitution,
     /// `$((...))`
     ArithmeticExpansion,
     /// `$[...]`
@@ -270,7 +272,7 @@ impl NestedExpansion {
         match self {
             Self::CommandSubstitution | Self::ArithmeticExpansion => ')',
             Self::LegacyArithmeticExpansion => ']',
-            Self::ParameterExpansion => '}',
+            Self::ParameterExpansion | Self::CurrentShellCommandSubstitution => '}',
         }
     }
 
@@ -288,7 +290,7 @@ impl NestedExpansion {
         match self {
             Self::CommandSubstitution | Self::ArithmeticExpansion => Some('('),
             Self::LegacyArithmeticExpansion => Some('['),
-            Self::ParameterExpansion => None,
+            Self::ParameterExpansion | Self::CurrentShellCommandSubstitution => None,
         }
     }
 
@@ -335,6 +337,9 @@ struct ExpansionFrame {
     /// arithmetic expansion's contents, `<<` is always a shift; see
     /// [`NestedExpansion::is_arithmetic`].)
     arithmetic_command_parens: usize,
+    brace_groups: usize,
+    brace_may_close: bool,
+    brace_command_start: bool,
 }
 
 impl ExpansionFrame {
@@ -345,6 +350,9 @@ impl ExpansionFrame {
         let Some(expansion) = self.expansion else {
             return;
         };
+        if expansion == NestedExpansion::CurrentShellCommandSubstitution {
+            return;
+        }
         if expansion.opening_char() == Some(c) {
             self.closers_needed += 1;
         } else if expansion.closing_char() == c {
@@ -797,6 +805,17 @@ pub(crate) fn legacy_arithmetic_expansion_body<'a>(
     expansion_body(input, options, NestedExpansion::LegacyArithmeticExpansion)
 }
 
+pub(crate) fn current_shell_command_substitution_body<'a>(
+    input: &'a str,
+    options: &TokenizerOptions,
+) -> Result<&'a str, TokenizerError> {
+    expansion_body(
+        input,
+        options,
+        NestedExpansion::CurrentShellCommandSubstitution,
+    )
+}
+
 fn expansion_body<'a>(
     input: &'a str,
     options: &TokenizerOptions,
@@ -978,6 +997,7 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
             expansion: Some(expansion),
             depth,
             closers_needed: expansion.closers_after_opening(),
+            brace_command_start: true,
             ..ExpansionFrame::default()
         };
 
@@ -1031,6 +1051,32 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                 _ => (),
             }
 
+            if expansion == NestedExpansion::CurrentShellCommandSubstitution
+                && let Some(token) = &result.token
+                && !token.to_str().trim_start_matches(is_blank).is_empty()
+                && !matches!(
+                    result.reason,
+                    TokenEndReason::HereDocumentBodyStart
+                        | TokenEndReason::HereDocumentBodyEnd
+                        | TokenEndReason::HereDocumentEndTag
+                )
+            {
+                let frame = &mut self.cross_state.frame;
+                let text = token.to_str().trim_start_matches(is_blank);
+                if text == "{" && frame.brace_command_start {
+                    frame.brace_groups += 1;
+                } else if text == "}" && frame.brace_may_close && frame.brace_groups != 0 {
+                    frame.brace_groups -= 1;
+                }
+                frame.brace_may_close = matches!(text, ";" | "&" | "\n");
+                frame.brace_command_start = frame.brace_may_close
+                    || matches!(text, "(" | "&&" | "||" | "|")
+                    || frame.brace_command_start
+                        && matches!(
+                            text,
+                            "{" | "if" | "elif" | "while" | "until" | "then" | "do" | "else" | "!"
+                        );
+            }
             append_expansion_token(state, &mut bodies, &result);
         }
     }
@@ -1143,7 +1189,16 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                     // Consume the '{' and add it to the token.
                     state.append_char(self.next_char()?.unwrap());
 
-                    self.consume_nested_expansion(state, NestedExpansion::ParameterExpansion)?;
+                    let expansion = match self.peek_char()? {
+                        Some('|') => {
+                            self.consume_char()?;
+                            state.append_char('|');
+                            NestedExpansion::CurrentShellCommandSubstitution
+                        }
+                        Some(' ' | '\t' | '\n') => NestedExpansion::CurrentShellCommandSubstitution,
+                        _ => NestedExpansion::ParameterExpansion,
+                    };
+                    self.consume_nested_expansion(state, expansion)?;
                 }
                 // `$$` is a parameter of its own; whatever follows it starts nothing.
                 Some('$') => {
@@ -1374,6 +1429,10 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                 && !state.in_operator()
                 && closing_char == Some(c)
                 && self.cross_state.frame.closers_needed == 1
+                && (expansion != Some(NestedExpansion::CurrentShellCommandSubstitution)
+                    || ((!state.started_token() || state.only_blanks_so_far())
+                        && self.cross_state.frame.brace_may_close
+                        && self.cross_state.frame.brace_groups == 0))
             {
                 let reason = if state.started_token() {
                     TokenEndReason::Other

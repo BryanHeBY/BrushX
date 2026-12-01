@@ -471,7 +471,16 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         // Display the pre-command prompt on stderr (if there is one). Like the other prompts,
         // this is expanded only by a shell that's interactive in the `$-` sense.
         if shell.options().interactive {
-            let precmd_prompt = shell.compose_precmd_prompt().await?;
+            let precmd_prompt = match shell.compose_precmd_prompt().await {
+                Ok(prompt) => prompt,
+                Err(err) => {
+                    if let Some(result) = err.expansion_control_flow() {
+                        shell.set_last_exit_status(result.exit_code.into());
+                        return Ok(ControlFlow::Break(result));
+                    }
+                    return Err(err.into());
+                }
+            };
             if !precmd_prompt.is_empty() {
                 eprint!("{precmd_prompt}");
                 std::io::stderr().flush()?;
