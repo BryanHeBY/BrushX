@@ -78,6 +78,8 @@ fn ps2_exits_only_at_an_actual_terminal_continuation() -> anyhow::Result<()> {
     let config = tempfile::NamedTempFile::new()?;
     for backend in [
         "vt",
+        #[cfg(reedline_backend)]
+        "reedline",
         #[cfg(basic_backend)]
         "basic",
         #[cfg(minimal_backend)]
@@ -123,5 +125,50 @@ fn ps2_exits_only_at_an_actual_terminal_continuation() -> anyhow::Result<()> {
             "{backend}: {status:?}"
         );
     }
+    Ok(())
+}
+
+#[cfg(reedline_backend)]
+#[test]
+fn reedline_expands_ps2_on_submit_not_paste_or_repaint() -> anyhow::Result<()> {
+    let config = tempfile::NamedTempFile::new()?;
+    let inputrc = tempfile::NamedTempFile::new()?;
+    std::fs::write(inputrc.path(), "set enable-bracketed-paste on\n")?;
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin!("brush"));
+    cmd.args([
+        "--norc",
+        "--noprofile",
+        "--input-backend",
+        "reedline",
+        "--config",
+    ])
+    .arg(config.path())
+    .env("INPUTRC", inputrc.path())
+    .env_remove("PROMPT_COMMAND")
+    .env("TERM", "xterm-256color")
+    .env("PS1", "brush> ")
+    .env("PS2", "${| n=$((n+1)); REPLY=cont_$n; }");
+    let mut session = expectrl::Session::spawn(cmd)?;
+    session.set_expect_timeout(Some(Duration::from_secs(8)));
+    session.expect("brush> ")?;
+    // A complete multiline paste doesn't submit incomplete input.
+    session.send("\x1b[200~if true\nthen\ntrue\nfi\x1b[201~")?;
+    session.send("\r")?;
+    session.expect("brush> ")?;
+    session.send_line(r"printf 'COUNT_%s\n' $((n))")?;
+    session.expect("COUNT_0")?;
+    session.expect("brush> ")?;
+
+    session.send_line("if true")?;
+    session.expect("cont_1")?;
+    session.send_line("then")?;
+    session.expect("cont_2")?;
+    session.send("\x03")?;
+    session.expect("brush> ")?;
+    session.send_line(r"printf 'COUNT_%s\n' $((n))")?;
+    session.expect("COUNT_2")?;
+    session.expect("brush> ")?;
+    session.send("\x04")?;
+    session.expect(expectrl::Eof)?;
     Ok(())
 }

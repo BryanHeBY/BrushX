@@ -274,6 +274,13 @@ pub trait Prompt: Send {
     fn render_prompt_indicator(&self, prompt_mode: PromptEditMode) -> Cow<'_, str>;
     /// Indicator to show before explicit new lines
     fn render_prompt_multiline_indicator(&self) -> Cow<'_, str>;
+    /// Called when a submitted command is incomplete and needs another physical line.
+    ///
+    /// Returning false aborts the read. This is not called for repaint, paste, or
+    /// a newline inserted solely as an edit.
+    fn on_incomplete_submit(&self) -> bool {
+        true
+    }
     /// Render the prompt indicator for `Ctrl-R` history search
     fn render_prompt_history_search_indicator(
         &self,

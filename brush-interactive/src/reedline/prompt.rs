@@ -73,6 +73,17 @@ pub(super) struct ReadlinePrompt<'a> {
     pub prompt: &'a InteractivePrompt,
     pub options: &'a brush_core::ReadlineOptions,
     pub keymaps: &'a tokio::sync::Mutex<super::edit_mode::BindingMaps>,
+    pub expand_continuation: &'a (dyn Fn() -> Result<String, crate::ShellError> + Sync),
+    pub continuation: std::cell::RefCell<Option<Result<String, crate::ShellError>>>,
+}
+
+impl ReadlinePrompt<'_> {
+    pub fn continuation_error(self) -> crate::ShellError {
+        match self.continuation.into_inner() {
+            Some(Err(error)) => error,
+            _ => crate::ShellError::UnexpectedInputFailure,
+        }
+    }
 }
 
 fn mode_text(text: &str) -> String {
@@ -121,7 +132,24 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
     }
 
     fn render_prompt_multiline_indicator(&self) -> std::borrow::Cow<'_, str> {
-        self.prompt.render_prompt_multiline_indicator()
+        if !self.prompt.expand_continuation_prompt {
+            return self.prompt.render_prompt_multiline_indicator();
+        }
+        self.continuation
+            .borrow()
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .map_or_else(|| "> ".into(), |value| value.clone().into())
+    }
+
+    fn on_incomplete_submit(&self) -> bool {
+        if !self.prompt.expand_continuation_prompt {
+            return true;
+        }
+        let result = (self.expand_continuation)();
+        let keep_reading = result.is_ok();
+        self.continuation.replace(Some(result));
+        keep_reading
     }
 
     fn render_prompt_history_search_indicator(

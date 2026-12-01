@@ -226,6 +226,10 @@ impl InputBackend for ReedlineInputBackend {
     /// # Arguments
     ///
     /// * `prompt` - The prompt to display to the user.
+    fn expands_continuation_prompt_lazily(&self) -> bool {
+        true
+    }
+
     async fn read_line(
         &mut self,
         shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
@@ -294,10 +298,17 @@ impl InputBackend for ReedlineInputBackend {
             revert_history_on_submit: options.revert_all_at_newline,
         });
         let _terminal_modes = TerminalModes::enter(&options).map_err(ShellError::InputError)?;
+        let expand_continuation = || {
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(prompt.continuation(shell))
+            })
+        };
         let prompt = super::prompt::ReadlinePrompt {
             prompt: &prompt,
             options: &options,
             keymaps: &self.keymaps,
+            expand_continuation: &expand_continuation,
+            continuation: std::cell::RefCell::new(None),
         };
         let signal = reedline.read_line(&prompt);
         super::terminal_input::pause_crossterm_reader();
@@ -305,6 +316,7 @@ impl InputBackend for ReedlineInputBackend {
             Ok(reedline::Signal::Success(s)) => Ok(ReadResult::Input(s)),
             Ok(reedline::Signal::CtrlC(_)) => Ok(ReadResult::Interrupted),
             Ok(reedline::Signal::CtrlD) => Ok(ReadResult::Eof),
+            Ok(reedline::Signal::ContinuationAborted) => Err(prompt.continuation_error()),
             Ok(reedline::Signal::HostCommand(cmd)) if cmd == RELOAD_INPUTRC => {
                 let command = options
                     .init_file

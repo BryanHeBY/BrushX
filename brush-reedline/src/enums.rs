@@ -55,6 +55,9 @@ pub enum Signal {
     /// An external signal requested that `read_line()` return.
     /// Contains the current buffer contents at the time of interruption.
     ExternalBreak(String),
+
+    /// The prompt provider aborted after an incomplete submission.
+    ContinuationAborted,
 }
 
 /// Scope of text object operation ("i" inner or "a" around)

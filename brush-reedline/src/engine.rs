@@ -2517,9 +2517,12 @@ impl Reedline {
                 match self.validator.as_mut().map(|v| v.validate(&buffer)) {
                     None | Some(ValidationResult::Complete) => Ok(self.submit_buffer(prompt)?),
                     Some(ValidationResult::Incomplete) => {
-                        self.run_edit_commands(&[EditCommand::InsertNewline]);
-
-                        Ok(EventStatus::Handled)
+                        if prompt.on_incomplete_submit() {
+                            self.run_edit_commands(&[EditCommand::InsertNewline]);
+                            Ok(EventStatus::Handled)
+                        } else {
+                            Ok(EventStatus::Exits(Signal::ContinuationAborted))
+                        }
                     }
                 }
             }
@@ -2563,9 +2566,12 @@ impl Reedline {
                 match self.validator.as_mut().map(|v| v.validate(&buffer)) {
                     None | Some(ValidationResult::Complete) => Ok(self.submit_buffer(prompt)?),
                     Some(ValidationResult::Incomplete) => {
-                        self.run_edit_commands(&[EditCommand::InsertNewline]);
-
-                        Ok(EventStatus::Handled)
+                        if prompt.on_incomplete_submit() {
+                            self.run_edit_commands(&[EditCommand::InsertNewline]);
+                            Ok(EventStatus::Handled)
+                        } else {
+                            Ok(EventStatus::Exits(Signal::ContinuationAborted))
+                        }
                     }
                 }
             }
