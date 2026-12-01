@@ -604,6 +604,44 @@ fn read_history_file(home: &std::path::Path) -> String {
     std::fs::read_to_string(home.join("history")).unwrap_or_default()
 }
 
+/// The interactive shell survives termination sent to the shell itself, while an
+/// external command still receives the default termination disposition after exec.
+#[test]
+fn interactive_sigterm_does_not_kill_shell_or_change_external_commands() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut session = start_history_session(Some("basic"), None, home.path())?;
+    session.expect_prompt()?;
+    session.send_line(": before-termination")?;
+    session.expect_prompt()?;
+
+    session
+        .get_session_mut()
+        .get_process_mut()
+        .kill(Signal::SIGTERM)
+        .context("sending SIGTERM to the interactive shell")?;
+
+    session.send_line(r#"sh -c 'kill -TERM $$; exit 42'; echo "child-status=$?""#)?;
+    session.expect("child-status=143")?;
+    session.expect_prompt()?;
+    session.send_line("history")?;
+    session.expect(": before-termination")?;
+    session.expect_prompt()?;
+    session.exit()?;
+    Ok(())
+}
+
+/// An ordinary script still terminates on untrapped SIGTERM.
+#[test]
+fn noninteractive_sigterm_keeps_default_action() -> anyhow::Result<()> {
+    use std::os::unix::process::ExitStatusExt as _;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_brush"))
+        .args(["--no-config", "-c", "kill -TERM $$; echo unexpected"])
+        .output()?;
+    assert_eq!(output.status.signal(), Some(libc::SIGTERM));
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    Ok(())
+}
+
 /// Closing a terminal hangs the shell up. The commands this session already recorded must not
 /// disappear with it, whether the default (reedline) backend or the minimal one is reading.
 #[test]

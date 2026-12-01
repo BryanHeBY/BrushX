@@ -119,6 +119,32 @@ pub(crate) fn chld_signal_listener() -> Result<tokio::signal::unix::Signal, erro
 
 pub use tokio::signal::ctrl_c as await_ctrl_c;
 
+/// Installs the default Bash-compatible SIGTERM behavior for a standalone interactive shell.
+///
+/// Unlike SIG_IGN, a caught disposition resets to SIG_DFL across exec, so the shell's
+/// default does not make the programs it runs ignore termination as well. An ignore
+/// inherited from the parent must remain an actual ignore.
+#[doc(hidden)]
+pub fn initialize_interactive_sigterm() -> Result<(), error::Error> {
+    const extern "C" fn ignore_for_shell(_signal: nix::libc::c_int) {}
+
+    use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, sigaction};
+
+    let action = SigAction::new(
+        SigHandler::Handler(ignore_for_shell),
+        SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    // SAFETY: the handler does no work and touches no state. The standalone CLI
+    // calls this before starting its runtime or spawning any children.
+    let inherited = unsafe { sigaction(Signal::SIGTERM, &action) }?;
+    if matches!(inherited.handler(), SigHandler::SigIgn) {
+        // SAFETY: this reinstalls the kernel-provided, previously active disposition.
+        unsafe { sigaction(Signal::SIGTERM, &inherited) }?;
+    }
+    Ok(())
+}
+
 pub(crate) fn mask_sigttou() -> Result<(), error::Error> {
     let ignore = nix::sys::signal::SigAction::new(
         nix::sys::signal::SigHandler::SigIgn,

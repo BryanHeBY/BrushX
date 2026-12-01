@@ -158,6 +158,14 @@ pub fn run() {
         }
     };
 
+    #[cfg(unix)]
+    if parsed_args.is_interactive()
+        && let Err(error) = brush_core::sys::signal::initialize_interactive_sigterm()
+    {
+        tracing::error!("failed to initialize interactive SIGTERM behavior: {error}");
+        std::process::exit(1);
+    }
+
     //
     // Run.
     //
