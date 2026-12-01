@@ -106,15 +106,15 @@ Command history settings.
 | Setting               | Type    | Default | Description                                              |
 |-----------------------|---------|---------|----------------------------------------------------------|
 | `append-immediately`  | boolean | `false` | Append each command to the history file as it finishes   |
-| `share`               | boolean | `false` | Import other sessions' new entries and append this session's |
+| `share`               | boolean | `true`  | Import other sessions' new entries and append this session's |
 | `write-mode`          | string  | `"portable"` | `"portable"` locks and atomically replaces; `"bash"` uses unlocked in-place writes |
 
-By default, an interactive shell appends the commands it recorded when the session ends
-normally. This is a Brush choice: Bash defaults to overwriting the file unless `histappend`
-is enabled. If the terminal is closed, brush saves the history before exiting; commands still
-running at that moment may not have been appended yet.
+The interactive Brush CLI shares history by default. When starting in `--sh` or `--posix`
+mode, sharing defaults to off. Set `share = false` explicitly to disable cross-session imports.
+If neither setting is enabled, Brush appends history at session exit, including after a terminal
+hangup. Bash defaults to overwriting on exit unless `histappend` is enabled.
 
-With `append-immediately = true`, brush appends the command right after it finishes instead
+With `share = false` and `append-immediately = true`, Brush appends the command right after it finishes instead
 of waiting for the session to end. zsh's `INC_APPEND_HISTORY` and `SHARE_HISTORY` write while
 the command is running; Brush's timing is closer to `INC_APPEND_HISTORY_TIME` and is
 intentionally kept.
@@ -139,7 +139,7 @@ values do not affect the lock because it lives next to the resolved history targ
 
 `share = true` is the zsh `SHARE_HISTORY` style: before each prompt brush imports entries
 other sessions appended to the file, and after each command it appends this session's new
-entries. It implies immediate appending. Only entries added since the last read are imported,
+entries. It implies immediate appending even when `append-immediately = false`. Only entries added since the last read are imported,
 so repeated identical commands are preserved; normal prompts read only the newly appended
 tail of the history file.
 

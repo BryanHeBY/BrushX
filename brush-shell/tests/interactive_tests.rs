@@ -600,6 +600,12 @@ fn start_history_session(
     Ok(session)
 }
 
+fn exit_only_history_config(home: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let config = home.join("exit-only-history.toml");
+    std::fs::write(&config, "[history]\nshare = false\n")?;
+    Ok(config)
+}
+
 fn read_history_file(home: &std::path::Path) -> String {
     std::fs::read_to_string(home.join("history")).unwrap_or_default()
 }
@@ -648,7 +654,8 @@ fn noninteractive_sigterm_keeps_default_action() -> anyhow::Result<()> {
 fn history_survives_hangup() -> anyhow::Result<()> {
     for backend in [None, Some("minimal"), Some("basic")] {
         let home = tempfile::tempdir()?;
-        let mut session = start_history_session(backend, None, home.path())?;
+        let config = exit_only_history_config(home.path())?;
+        let mut session = start_history_session(backend, Some(&config), home.path())?;
         session.expect_prompt()?;
 
         // Match command output, not the editor repainting the same text while typing.
@@ -694,7 +701,10 @@ fn history_survives_hangup() -> anyhow::Result<()> {
 fn append_immediately_persists_without_clean_exit() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let config = home.path().join("config.toml");
-    std::fs::write(&config, "[history]\nappend-immediately = true\n")?;
+    std::fs::write(
+        &config,
+        "[history]\nshare = false\nappend-immediately = true\n",
+    )?;
 
     let mut session = start_history_session(Some("basic"), Some(&config), home.path())?;
     session.expect_prompt()?;
@@ -764,7 +774,8 @@ fn set_plus_o_history_toggles_recording() -> anyhow::Result<()> {
 #[test]
 fn hangup_stops_foreground_job_and_saves_history() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
-    let mut session = start_history_session(None, None, home.path())?;
+    let config = exit_only_history_config(home.path())?;
+    let mut session = start_history_session(None, Some(&config), home.path())?;
     session.expect_prompt()?;
 
     session.send_line(r#"sh -c 'printf "foreground-%s\n" ready; exec sleep 30'"#)?;
@@ -841,15 +852,12 @@ fn hangup_runs_exit_trap() -> anyhow::Result<()> {
 
 /// Share mode imports entries another session appended before drawing the next prompt.
 #[test]
-fn share_imports_other_sessions_commands() -> anyhow::Result<()> {
+fn default_history_shares_and_appends_before_exit() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
-    let config = home.path().join("config.toml");
-    std::fs::write(&config, "[history]\nshare = true\n")?;
-
     let mut first =
-        start_history_session(Some("basic"), Some(&config), home.path()).context("first shell")?;
+        start_history_session(Some("basic"), None, home.path()).context("first shell")?;
     let mut second =
-        start_history_session(Some("basic"), Some(&config), home.path()).context("second shell")?;
+        start_history_session(Some("basic"), None, home.path()).context("second shell")?;
     first.set_echo(true);
     second.set_echo(true);
     first.expect_prompt().context("first prompt")?;
@@ -861,6 +869,13 @@ fn share_imports_other_sessions_commands() -> anyhow::Result<()> {
     first.send_line("echo duplicate-entry")?;
     first.expect("duplicate-entry")?;
     first.expect_prompt().context("first repeat")?;
+
+    assert_eq!(
+        read_history_file(home.path())
+            .matches("echo duplicate-entry")
+            .count(),
+        2
+    );
 
     // Move the second shell through a prompt so share mode imports both executions.
     second.send_line(": share-sync")?;
@@ -1127,7 +1142,7 @@ fn history_survives_closed_pty() -> anyhow::Result<()> {
 fn immediate_append_does_not_overwrite_other_sessions() -> anyhow::Result<()> {
     use std::io::Write as _;
 
-    for setting in ["append-immediately = true", "share = true"] {
+    for setting in ["share = false\nappend-immediately = true", "share = true"] {
         let home = tempfile::tempdir()?;
         let config = home.path().join("config.toml");
         std::fs::write(&config, format!("[history]\n{setting}\n"))?;
@@ -1228,10 +1243,11 @@ fn history_n_starts_after_startup_import() -> anyhow::Result<()> {
     use std::io::Write as _;
 
     let home = tempfile::tempdir()?;
+    let config = exit_only_history_config(home.path())?;
     let history_path = home.path().join("history");
     std::fs::write(&history_path, "old-entry\n")?;
 
-    let mut session = start_history_session(Some("basic"), None, home.path())?;
+    let mut session = start_history_session(Some("basic"), Some(&config), home.path())?;
     session.expect_prompt()?;
 
     let snapshot = |session: &mut RawShellSession, name: &str| -> anyhow::Result<String> {
