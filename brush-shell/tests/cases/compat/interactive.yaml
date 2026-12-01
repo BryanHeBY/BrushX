@@ -339,3 +339,12 @@ cases:
       #expect-prompt
       printf 'unreachable\n'
       #send:Enter
+
+  - name: "PS1 current-shell substitution can exit before reading"
+    pty: true
+    ignore_stdout: true
+    min_oracle_version: "5.3"
+    stdin: |
+      #expect-prompt
+      PS1='${| exit 8; }'
+      #send:Enter

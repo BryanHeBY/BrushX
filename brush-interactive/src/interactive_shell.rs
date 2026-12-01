@@ -304,7 +304,17 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             }
 
             // Compose the prompt.
-            Self::compose_prompt(&mut shell, &self.terminal_integration).await?
+            let primary = match shell.compose_prompt().await {
+                Ok(prompt) => prompt,
+                Err(err) => {
+                    if let Some(result) = err.expansion_control_flow() {
+                        shell.set_last_exit_status(result.exit_code.into());
+                        return Ok(InteractiveExecutionResult::Executed(result));
+                    }
+                    return Err(err.into());
+                }
+            };
+            Self::compose_prompt(&mut shell, &self.terminal_integration, primary).await?
         } else {
             InteractivePrompt::default()
         };
@@ -341,10 +351,11 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
     async fn compose_prompt(
         shell: &mut brush_core::Shell<SE>,
         terminal_integration: &crate::term_integration::TerminalIntegration,
+        primary: String,
     ) -> Result<InteractivePrompt, ShellError> {
         // Now that we've done that, compose the prompt.
         let mut prompt = InteractivePrompt {
-            prompt: shell.compose_prompt().await?,
+            prompt: primary,
             alt_side_prompt: shell.compose_alt_side_prompt().await?,
             continuation_prompt: shell.compose_continuation_prompt().await?,
         };

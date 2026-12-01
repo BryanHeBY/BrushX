@@ -340,6 +340,43 @@ struct ExpansionFrame {
     brace_groups: usize,
     brace_may_close: bool,
     brace_command_start: bool,
+    brace_function: BraceFunctionHead,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+enum BraceFunctionHead {
+    #[default]
+    None,
+    Keyword,
+    Name,
+    KeywordName,
+    OpenParen,
+    Body,
+}
+
+impl BraceFunctionHead {
+    fn after_token(self, text: &str, command_start: bool) -> Self {
+        let name = || {
+            let mut chars = text.bytes();
+            chars
+                .next()
+                .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
+                && chars.all(|b| b == b'_' || b.is_ascii_alphanumeric())
+        };
+        match (self, text) {
+            (Self::Name | Self::KeywordName, "(") => Self::OpenParen,
+            (Self::OpenParen, ")") => Self::Body,
+            (Self::Body | Self::KeywordName, "\n") => self,
+            (Self::Keyword, _) if name() => Self::KeywordName,
+            (_, "function") if command_start => Self::Keyword,
+            (_, _) if command_start && name() => Self::Name,
+            _ => Self::None,
+        }
+    }
+
+    const fn before_body(self) -> bool {
+        matches!(self, Self::KeywordName | Self::Body)
+    }
 }
 
 impl ExpansionFrame {
@@ -1063,13 +1100,19 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
             {
                 let frame = &mut self.cross_state.frame;
                 let text = token.to_str().trim_start_matches(is_blank);
-                if text == "{" && frame.brace_command_start {
+                let opens_group = text == "{"
+                    && (frame.brace_command_start || frame.brace_function.before_body());
+                if opens_group {
                     frame.brace_groups += 1;
                 } else if text == "}" && frame.brace_may_close && frame.brace_groups != 0 {
                     frame.brace_groups -= 1;
                 }
                 frame.brace_may_close = matches!(text, ";" | "&" | "\n");
-                frame.brace_command_start = frame.brace_may_close
+                frame.brace_function = frame
+                    .brace_function
+                    .after_token(text, frame.brace_command_start);
+                frame.brace_command_start = opens_group
+                    || frame.brace_may_close
                     || matches!(text, "(" | "&&" | "||" | "|")
                     || frame.brace_command_start
                         && matches!(

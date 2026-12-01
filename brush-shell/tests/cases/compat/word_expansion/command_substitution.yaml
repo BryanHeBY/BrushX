@@ -483,3 +483,13 @@ cases:
     stdin: |
       value=abc
       printf '%s:%s:%s:%s\n' "${value}" "${#value}" "${value: 1}" "${missing:-fallback}"
+
+  - name: "Current-shell substitution recognizes function bodies"
+    min_oracle_version: "5.3"
+    stdin: |
+      printf '<%s>\n' "${ f() { printf posix; }; f; }"
+      printf '<%s>\n' "${ function g { printf keyword; }; g; }"
+      printf '<%s>\n' "${ function h() {
+        { printf mixed; }
+      }; h; }"
+      printf '<%s>\n' "${ printf '%s' '{'; }"
