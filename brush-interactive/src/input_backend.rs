@@ -2,6 +2,11 @@ use crate::ShellError;
 
 /// Represents an input backend for reading lines of input.
 pub trait InputBackend: Send {
+    /// Whether this backend expands PS2 only when it requests a continuation line.
+    fn expands_continuation_prompt_lazily(&self) -> bool {
+        false
+    }
+
     /// Reads a line of input, using the given prompt.
     ///
     /// # Arguments
@@ -49,4 +54,19 @@ pub struct InteractivePrompt {
     pub alt_side_prompt: String,
     /// Prompt to display on a continuation line of input.
     pub continuation_prompt: String,
+    /// Whether the backend must expand PS2 when another physical line is needed.
+    pub expand_continuation_prompt: bool,
+}
+
+impl InteractivePrompt {
+    pub(crate) async fn continuation(
+        &self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+    ) -> Result<String, ShellError> {
+        if self.expand_continuation_prompt {
+            Ok(shell.lock().await.compose_continuation_prompt().await?)
+        } else {
+            Ok(self.continuation_prompt.clone())
+        }
+    }
 }

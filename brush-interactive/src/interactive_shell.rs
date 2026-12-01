@@ -314,7 +314,13 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                     return Err(err.into());
                 }
             };
-            Self::compose_prompt(&mut shell, &self.terminal_integration, primary).await?
+            Self::compose_prompt(
+                &mut shell,
+                &self.terminal_integration,
+                primary,
+                self.input.expands_continuation_prompt_lazily(),
+            )
+            .await?
         } else {
             InteractivePrompt::default()
         };
@@ -322,7 +328,20 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         drop(shell);
 
         // Read input.
-        match self.input.read_line(&self.shell, prompt).await? {
+        let read_result = match self.input.read_line(&self.shell, prompt).await {
+            Err(ShellError::ShellError(err)) => {
+                if let Some(result) = err.expansion_control_flow() {
+                    self.shell
+                        .lock()
+                        .await
+                        .set_last_exit_status(result.exit_code.into());
+                    return Ok(InteractiveExecutionResult::Executed(result));
+                }
+                return Err(err.into());
+            }
+            other => other?,
+        };
+        match read_result {
             ReadResult::Input(read_result) => {
                 // We got a line of input -- execute it.
                 self.execute_line(read_result, true /* user input */).await
@@ -352,12 +371,18 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         shell: &mut brush_core::Shell<SE>,
         terminal_integration: &crate::term_integration::TerminalIntegration,
         primary: String,
+        lazy_continuation: bool,
     ) -> Result<InteractivePrompt, ShellError> {
         // Now that we've done that, compose the prompt.
         let mut prompt = InteractivePrompt {
             prompt: primary,
             alt_side_prompt: shell.compose_alt_side_prompt().await?,
-            continuation_prompt: shell.compose_continuation_prompt().await?,
+            continuation_prompt: if lazy_continuation {
+                String::new()
+            } else {
+                shell.compose_continuation_prompt().await?
+            },
+            expand_continuation_prompt: lazy_continuation,
         };
 
         prompt.prompt = terminal_integration.decorate_prompt(prompt.prompt, shell.working_dir());

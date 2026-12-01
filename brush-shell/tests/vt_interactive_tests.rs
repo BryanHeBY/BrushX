@@ -70,3 +70,58 @@ fn vt_highlighting_respects_cli_and_config() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn ps2_exits_only_at_an_actual_terminal_continuation() -> anyhow::Result<()> {
+    use expectrl::process::unix::WaitStatus;
+
+    let config = tempfile::NamedTempFile::new()?;
+    for backend in [
+        "vt",
+        #[cfg(basic_backend)]
+        "basic",
+        #[cfg(minimal_backend)]
+        "minimal",
+    ] {
+        let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin!("brush"));
+        cmd.args([
+            "--norc",
+            "--noprofile",
+            "--input-backend",
+            backend,
+            "--config",
+        ])
+        .arg(config.path())
+        .env_remove("PROMPT_COMMAND")
+        .env("TERM", "xterm-256color")
+        .env("PS1", "brush> ")
+        .env("PS2", "${| exit 8; }");
+        let mut session = expectrl::Session::spawn(cmd)?;
+        session.set_expect_timeout(Some(Duration::from_secs(8)));
+        session
+            .expect("brush> ")
+            .with_context(|| format!("{backend}: first prompt"))?;
+        session.send_line(r"printf 'READY_%s\n' FLOW")?;
+        session
+            .expect("READY_FLOW")
+            .with_context(|| format!("{backend}: complete command"))?;
+        session
+            .expect("brush> ")
+            .with_context(|| format!("{backend}: second prompt"))?;
+        session.send_line("if true")?;
+        session
+            .expect(expectrl::Eof)
+            .with_context(|| format!("{backend}: exit at PS2"))?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut status = session.get_process().status()?;
+        while matches!(status, WaitStatus::StillAlive) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+            status = session.get_process().status()?;
+        }
+        assert!(
+            matches!(status, WaitStatus::Exited(_, 8)),
+            "{backend}: {status:?}"
+        );
+    }
+    Ok(())
+}

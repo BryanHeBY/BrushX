@@ -10,10 +10,10 @@ use crate::{
 pub struct MinimalInputBackend;
 
 impl InputBackend for MinimalInputBackend {
-    #[allow(
-        clippy::unused_async_trait_impl,
-        reason = "this backend reads synchronously; the trait is async for those that don't"
-    )]
+    fn expands_continuation_prompt_lazily(&self) -> bool {
+        true
+    }
+
     async fn read_line(
         &mut self,
         shell_ref: &crate::ShellRef<impl brush_core::ShellExtensions>,
@@ -25,7 +25,8 @@ impl InputBackend for MinimalInputBackend {
         Self::read_program_from_with_wait(
             shell_ref,
             prompt,
-            &mut stdin.lock(),
+            // Do not retain the stdin guard across PS2; a substitution may read it.
+            || Self::read_input_line(&mut stdin.lock()),
             &mut std::io::stderr(),
             || {
                 loop {
@@ -44,6 +45,7 @@ impl InputBackend for MinimalInputBackend {
                 }
             },
         )
+        .await
     }
 }
 
@@ -59,21 +61,28 @@ impl MinimalInputBackend {
     /// * `reader` - The source to read lines from.
     /// * `writer` - Where prompts are written.
     #[cfg(test)]
-    fn read_program_from<R: BufRead, W: Write>(
+    async fn read_program_from<R: BufRead, W: Write>(
         shell_ref: &crate::ShellRef<impl brush_core::ShellExtensions>,
         prompt: Option<&InteractivePrompt>,
         reader: &mut R,
         writer: &mut W,
     ) -> Result<ReadResult, ShellError> {
-        Self::read_program_from_with_wait(shell_ref, prompt, reader, writer, || true)
+        Self::read_program_from_with_wait(
+            shell_ref,
+            prompt,
+            || Self::read_input_line(reader),
+            writer,
+            || true,
+        )
+        .await
     }
 
     /// Like [`Self::read_program_from`], but `wait_for_input` is consulted before each blocking
     /// read. The minimal backend uses it to notice a hangup while waiting for a terminal.
-    fn read_program_from_with_wait<R: BufRead, W: Write>(
+    async fn read_program_from_with_wait<W: Write>(
         shell_ref: &crate::ShellRef<impl brush_core::ShellExtensions>,
         prompt: Option<&InteractivePrompt>,
-        reader: &mut R,
+        mut read_line: impl FnMut() -> Result<Option<String>, ShellError>,
         writer: &mut W,
         mut wait_for_input: impl FnMut() -> bool,
     ) -> Result<ReadResult, ShellError> {
@@ -82,9 +91,9 @@ impl MinimalInputBackend {
         loop {
             if let Some(prompt) = prompt {
                 let to_display = if result.is_empty() {
-                    &prompt.prompt
+                    prompt.prompt.clone()
                 } else {
-                    &prompt.continuation_prompt
+                    prompt.continuation(shell_ref).await?
                 };
 
                 write!(writer, "{to_display}")?;
@@ -98,7 +107,7 @@ impl MinimalInputBackend {
 
             // Nothing more is coming; run what we have and let the parser complain if
             // it's still incomplete.
-            let Some(line) = Self::read_input_line(reader)? else {
+            let Some(line) = read_line()? else {
                 break;
             };
 
@@ -143,6 +152,7 @@ mod tests {
             prompt: String::from("$ "),
             alt_side_prompt: String::new(),
             continuation_prompt: String::from("> "),
+            ..Default::default()
         }
     }
 
@@ -152,6 +162,7 @@ mod tests {
         let mut reader = Cursor::new(input.as_bytes());
 
         MinimalInputBackend::read_program_from(&shell_ref, None, &mut reader, &mut Vec::new())
+            .await
             .unwrap()
     }
 
@@ -210,9 +221,45 @@ mod tests {
             &mut Cursor::new(b"if true\nthen\necho hi\nfi\n".as_slice()),
             &mut prompts,
         )
+        .await
         .unwrap();
 
         assert_eq!(String::from_utf8(prompts).unwrap(), "$ > > > ");
+    }
+
+    #[tokio::test]
+    async fn expands_ps2_only_for_actual_continuations() {
+        let shell = test_shell_ref().await;
+        {
+            let mut shell = shell.lock().await;
+            let params = shell.default_exec_params();
+            let setup = shell
+                .run_string(
+                    "n=0; PS2='${| n=$((n+1)); REPLY=$n; }'".to_owned(),
+                    &brush_core::SourceInfo::from("PS2 fixture"),
+                    &params,
+                )
+                .await
+                .unwrap();
+            drop(shell);
+            assert_eq!(u8::from(setup.exit_code), 0);
+        }
+        let prompt = InteractivePrompt {
+            expand_continuation_prompt: true,
+            ..test_prompt()
+        };
+        for (input, expected) in [("true\n", "$ "), ("if true\nthen\ntrue\nfi\n", "$ 123")] {
+            let mut output = Vec::new();
+            MinimalInputBackend::read_program_from(
+                &shell,
+                Some(&prompt),
+                &mut Cursor::new(input),
+                &mut output,
+            )
+            .await
+            .unwrap();
+            assert_eq!(String::from_utf8(output).unwrap(), expected);
+        }
     }
 
     #[tokio::test]
@@ -226,6 +273,7 @@ mod tests {
             &mut Cursor::new(b"if true\nthen\necho hi\nfi\n".as_slice()),
             &mut prompts,
         )
+        .await
         .unwrap();
 
         assert_eq!(prompts, Vec::<u8>::new());

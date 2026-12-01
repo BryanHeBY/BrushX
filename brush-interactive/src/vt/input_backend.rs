@@ -87,6 +87,10 @@ impl<T: Terminal> VtInputBackend<T> {
 }
 
 impl<T: Terminal> InputBackend for VtInputBackend<T> {
+    fn expands_continuation_prompt_lazily(&self) -> bool {
+        true
+    }
+
     async fn read_line(
         &mut self,
         shell: &crate::ShellRef<impl brush_core::ShellExtensions>,

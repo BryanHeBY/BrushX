@@ -42,6 +42,7 @@ pub(crate) struct LineReader {
     /// The lines of a program entered before a bound key was pressed, to go on
     /// with once its command has run.
     unfinished_program: String,
+    unfinished_prompt: String,
     /// Whether the line was erased for a bound command, to be drawn again in its
     /// place once the command has run.
     redraw_in_place: bool,
@@ -76,9 +77,9 @@ impl LineReader {
         // A program that a bound command interrupted goes on where it left off.
         let mut program = std::mem::take(&mut self.unfinished_program);
         let mut prompt_text = if program.is_empty() {
-            prompt.prompt.as_str()
+            prompt.prompt.clone()
         } else {
-            prompt.continuation_prompt.as_str()
+            std::mem::take(&mut self.unfinished_prompt)
         };
 
         loop {
@@ -87,7 +88,7 @@ impl LineReader {
             }
 
             match self
-                .read_one_line(shell, &program, prompt_text, terminal, out)
+                .read_one_line(shell, &program, &prompt_text, terminal, out)
                 .await?
             {
                 LineResult::Line(line) => {
@@ -96,13 +97,14 @@ impl LineReader {
                     if !completeness::needs_more_input(shell, &program) {
                         return Ok(ReadResult::Input(program));
                     }
-                    prompt_text = prompt.continuation_prompt.as_str();
+                    prompt_text = prompt.continuation(shell).await?;
                 }
                 LineResult::Eof if program.is_empty() => return Ok(ReadResult::Eof),
                 LineResult::Eof => return Ok(ReadResult::Input(program)),
                 LineResult::Interrupted => return Ok(ReadResult::Interrupted),
                 LineResult::Bound(command) => {
                     self.unfinished_program = program;
+                    self.unfinished_prompt = prompt_text;
                     return Ok(ReadResult::BoundCommand(command));
                 }
             }
