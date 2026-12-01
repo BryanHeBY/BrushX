@@ -96,17 +96,34 @@ impl<T: Terminal> InputBackend for VtInputBackend<T> {
         shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
         prompt: InteractivePrompt,
     ) -> Result<ReadResult, ShellError> {
+        self.read_line_with_continuation(shell, prompt, false).await
+    }
+
+    async fn read_line_with_continuation(
+        &mut self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+        lazy_continuation: bool,
+    ) -> Result<ReadResult, ShellError> {
         self.reader.bound_line = None;
 
         // Without a terminal, there's nothing to edit on; just read lines.
         if !self.terminal.is_terminal() {
-            return crate::MinimalInputBackend.read_line(shell, prompt).await;
+            return crate::MinimalInputBackend
+                .read_line_with_continuation(shell, prompt, lazy_continuation)
+                .await;
         }
 
         let mut terminal = RawMode::enable(&mut self.terminal)?;
         let result = self
             .reader
-            .read_program(shell, &prompt, &mut *terminal, &mut std::io::stderr())
+            .read_program(
+                shell,
+                &prompt,
+                &mut *terminal,
+                &mut std::io::stderr(),
+                lazy_continuation,
+            )
             .await;
         let restored = terminal.restore();
 

@@ -221,19 +221,28 @@ impl Drop for ReedlineInputBackend {
 }
 
 impl InputBackend for ReedlineInputBackend {
+    fn expands_continuation_prompt_lazily(&self) -> bool {
+        true
+    }
+
     /// Reads a line of input, using the given prompt.
     ///
     /// # Arguments
     ///
     /// * `prompt` - The prompt to display to the user.
-    fn expands_continuation_prompt_lazily(&self) -> bool {
-        true
-    }
-
     async fn read_line(
         &mut self,
         shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
         prompt: InteractivePrompt,
+    ) -> Result<ReadResult, ShellError> {
+        self.read_line_with_continuation(shell, prompt, false).await
+    }
+
+    async fn read_line_with_continuation(
+        &mut self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+        lazy_continuation: bool,
     ) -> Result<ReadResult, ShellError> {
         if crate::hangup::requested() {
             return Ok(ReadResult::Eof);
@@ -300,7 +309,8 @@ impl InputBackend for ReedlineInputBackend {
         let _terminal_modes = TerminalModes::enter(&options).map_err(ShellError::InputError)?;
         let expand_continuation = || {
             tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(prompt.continuation(shell))
+                tokio::runtime::Handle::current()
+                    .block_on(prompt.continuation(shell, lazy_continuation))
             })
         };
         let prompt = super::prompt::ReadlinePrompt {
@@ -309,6 +319,7 @@ impl InputBackend for ReedlineInputBackend {
             keymaps: &self.keymaps,
             expand_continuation: &expand_continuation,
             continuation: std::cell::RefCell::new(None),
+            lazy_continuation,
         };
         let signal = reedline.read_line(&prompt);
         super::terminal_input::pause_crossterm_reader();

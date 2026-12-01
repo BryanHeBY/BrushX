@@ -75,6 +75,7 @@ pub(super) struct ReadlinePrompt<'a> {
     pub keymaps: &'a tokio::sync::Mutex<super::edit_mode::BindingMaps>,
     pub expand_continuation: &'a (dyn Fn() -> Result<String, crate::ShellError> + Sync),
     pub continuation: std::cell::RefCell<Option<Result<String, crate::ShellError>>>,
+    pub lazy_continuation: bool,
 }
 
 impl ReadlinePrompt<'_> {
@@ -132,7 +133,7 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
     }
 
     fn render_prompt_multiline_indicator(&self) -> std::borrow::Cow<'_, str> {
-        if !self.prompt.expand_continuation_prompt {
+        if !self.lazy_continuation {
             return self.prompt.render_prompt_multiline_indicator();
         }
         self.continuation
@@ -143,7 +144,7 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
     }
 
     fn on_incomplete_submit(&self) -> bool {
-        if !self.prompt.expand_continuation_prompt {
+        if !self.lazy_continuation {
             return true;
         }
         let result = (self.expand_continuation)();

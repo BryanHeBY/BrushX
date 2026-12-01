@@ -19,6 +19,17 @@ pub trait InputBackend: Send {
         prompt: InteractivePrompt,
     ) -> impl Future<Output = Result<ReadResult, ShellError>>;
 
+    /// Reads with an optional lazy PS2 policy. The default preserves the original
+    /// pre-rendered-prompt behavior for existing input backends.
+    fn read_line_with_continuation(
+        &mut self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+        _lazy_continuation: bool,
+    ) -> impl Future<Output = Result<ReadResult, ShellError>> {
+        self.read_line(shell, prompt)
+    }
+
     /// Returns the current contents of the read buffer and the current cursor
     /// position within the buffer; None is returned if the read buffer is
     /// empty or cannot be read by this implementation.
@@ -54,16 +65,15 @@ pub struct InteractivePrompt {
     pub alt_side_prompt: String,
     /// Prompt to display on a continuation line of input.
     pub continuation_prompt: String,
-    /// Whether the backend must expand PS2 when another physical line is needed.
-    pub expand_continuation_prompt: bool,
 }
 
 impl InteractivePrompt {
     pub(crate) async fn continuation(
         &self,
         shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        lazy_continuation: bool,
     ) -> Result<String, ShellError> {
-        if self.expand_continuation_prompt {
+        if lazy_continuation {
             Ok(shell.lock().await.compose_continuation_prompt().await?)
         } else {
             Ok(self.continuation_prompt.clone())

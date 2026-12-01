@@ -295,6 +295,8 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         // no prompt does none of it: `script | brush -s` reads commands through this loop but
         // isn't interactive in the `$-` sense, so bash runs no PROMPT_COMMAND and expands no
         // PS1 there.
+        let lazy_continuation =
+            shell.options().interactive && self.input.expands_continuation_prompt_lazily();
         let prompt = if shell.options().interactive {
             // Run any pre-prompt actions.
             if let ControlFlow::Break(exit) =
@@ -318,7 +320,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                 &mut shell,
                 &self.terminal_integration,
                 primary,
-                self.input.expands_continuation_prompt_lazily(),
+                lazy_continuation,
             )
             .await?
         } else {
@@ -328,7 +330,11 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         drop(shell);
 
         // Read input.
-        let read_result = match self.input.read_line(&self.shell, prompt).await {
+        let read_result = match self
+            .input
+            .read_line_with_continuation(&self.shell, prompt, lazy_continuation)
+            .await
+        {
             Err(ShellError::ShellError(err)) => {
                 if let Some(result) = err.expansion_control_flow() {
                     self.shell
@@ -382,7 +388,6 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             } else {
                 shell.compose_continuation_prompt().await?
             },
-            expand_continuation_prompt: lazy_continuation,
         };
 
         prompt.prompt = terminal_integration.decorate_prompt(prompt.prompt, shell.working_dir());

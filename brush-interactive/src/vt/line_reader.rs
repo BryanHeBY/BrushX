@@ -73,6 +73,7 @@ impl LineReader {
         prompt: &InteractivePrompt,
         terminal: &mut impl Terminal,
         out: &mut (impl Write + Send),
+        lazy_continuation: bool,
     ) -> Result<ReadResult, ShellError> {
         // A program that a bound command interrupted goes on where it left off.
         let mut program = std::mem::take(&mut self.unfinished_program);
@@ -97,7 +98,7 @@ impl LineReader {
                     if !completeness::needs_more_input(shell, &program) {
                         return Ok(ReadResult::Input(program));
                     }
-                    prompt_text = prompt.continuation(shell).await?;
+                    prompt_text = prompt.continuation(shell, lazy_continuation).await?;
                 }
                 LineResult::Eof if program.is_empty() => return Ok(ReadResult::Eof),
                 LineResult::Eof => return Ok(ReadResult::Input(program)),
@@ -486,7 +487,7 @@ mod tests {
         let mut terminal = FakeTerminal::new(chunks);
         let mut out = vec![];
         let result = reader
-            .read_program(shell, &prompt, &mut terminal, &mut out)
+            .read_program(shell, &prompt, &mut terminal, &mut out, false)
             .await
             .unwrap();
         (result.into(), String::from_utf8(out).unwrap())

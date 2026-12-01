@@ -19,6 +19,16 @@ impl InputBackend for MinimalInputBackend {
         shell_ref: &crate::ShellRef<impl brush_core::ShellExtensions>,
         prompt: InteractivePrompt,
     ) -> Result<ReadResult, ShellError> {
+        self.read_line_with_continuation(shell_ref, prompt, false)
+            .await
+    }
+
+    async fn read_line_with_continuation(
+        &mut self,
+        shell_ref: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+        lazy_continuation: bool,
+    ) -> Result<ReadResult, ShellError> {
         let stdin = std::io::stdin();
         let prompt = stdin.is_terminal().then_some(&prompt);
 
@@ -28,6 +38,7 @@ impl InputBackend for MinimalInputBackend {
             // Do not retain the stdin guard across PS2; a substitution may read it.
             || Self::read_input_line(&mut stdin.lock()),
             &mut std::io::stderr(),
+            lazy_continuation,
             || {
                 loop {
                     if crate::hangup::requested() {
@@ -66,12 +77,14 @@ impl MinimalInputBackend {
         prompt: Option<&InteractivePrompt>,
         reader: &mut R,
         writer: &mut W,
+        lazy_continuation: bool,
     ) -> Result<ReadResult, ShellError> {
         Self::read_program_from_with_wait(
             shell_ref,
             prompt,
             || Self::read_input_line(reader),
             writer,
+            lazy_continuation,
             || true,
         )
         .await
@@ -84,6 +97,7 @@ impl MinimalInputBackend {
         prompt: Option<&InteractivePrompt>,
         mut read_line: impl FnMut() -> Result<Option<String>, ShellError>,
         writer: &mut W,
+        lazy_continuation: bool,
         mut wait_for_input: impl FnMut() -> bool,
     ) -> Result<ReadResult, ShellError> {
         let mut result = String::new();
@@ -93,7 +107,7 @@ impl MinimalInputBackend {
                 let to_display = if result.is_empty() {
                     prompt.prompt.clone()
                 } else {
-                    prompt.continuation(shell_ref).await?
+                    prompt.continuation(shell_ref, lazy_continuation).await?
                 };
 
                 write!(writer, "{to_display}")?;
@@ -152,7 +166,6 @@ mod tests {
             prompt: String::from("$ "),
             alt_side_prompt: String::new(),
             continuation_prompt: String::from("> "),
-            ..Default::default()
         }
     }
 
@@ -161,9 +174,15 @@ mod tests {
         let shell_ref = test_shell_ref().await;
         let mut reader = Cursor::new(input.as_bytes());
 
-        MinimalInputBackend::read_program_from(&shell_ref, None, &mut reader, &mut Vec::new())
-            .await
-            .unwrap()
+        MinimalInputBackend::read_program_from(
+            &shell_ref,
+            None,
+            &mut reader,
+            &mut Vec::new(),
+            false,
+        )
+        .await
+        .unwrap()
     }
 
     async fn assert_reads(input: &str, expected: &str) {
@@ -220,6 +239,7 @@ mod tests {
             Some(&prompt),
             &mut Cursor::new(b"if true\nthen\necho hi\nfi\n".as_slice()),
             &mut prompts,
+            false,
         )
         .await
         .unwrap();
@@ -244,10 +264,7 @@ mod tests {
             drop(shell);
             assert_eq!(u8::from(setup.exit_code), 0);
         }
-        let prompt = InteractivePrompt {
-            expand_continuation_prompt: true,
-            ..test_prompt()
-        };
+        let prompt = test_prompt();
         for (input, expected) in [("true\n", "$ "), ("if true\nthen\ntrue\nfi\n", "$ 123")] {
             let mut output = Vec::new();
             MinimalInputBackend::read_program_from(
@@ -255,6 +272,7 @@ mod tests {
                 Some(&prompt),
                 &mut Cursor::new(input),
                 &mut output,
+                true,
             )
             .await
             .unwrap();
@@ -272,6 +290,7 @@ mod tests {
             None,
             &mut Cursor::new(b"if true\nthen\necho hi\nfi\n".as_slice()),
             &mut prompts,
+            false,
         )
         .await
         .unwrap();
