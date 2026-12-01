@@ -162,7 +162,7 @@ pub(crate) fn open_null() -> Result<crate::openfiles::OpenFile, error::Error> {
 
 /// Gives the platform an opportunity to handle a special file path (e.g. `/dev/null`).
 pub fn try_open_special_file(path: &Path) -> Option<Result<std::fs::File, std::io::Error>> {
-    if path.ends_with("dev/null") && path.is_absolute() {
+    if path == Path::new("/dev/null") {
         Some(open_null_file().map_err(std::io::Error::other))
     } else {
         None
@@ -562,6 +562,27 @@ pub fn create_new_private_file(path: &std::path::Path) -> std::io::Result<std::f
 /// Preserves a file's group across an atomic replacement where the platform has POSIX groups.
 pub const fn set_file_group(_file: &std::fs::File, _gid: u32) -> std::io::Result<()> {
     Ok(())
+}
+
+pub(crate) fn display_virtual_drive(path: &std::path::Path) -> Option<String> {
+    use std::path::{Component, Prefix};
+    let mut parts = path.components();
+    let Component::Prefix(prefix) = parts.next()? else {
+        return None;
+    };
+    let drive = match prefix.kind() {
+        Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive.to_ascii_lowercase(),
+        _ => return None,
+    };
+    if !matches!(parts.next(), Some(Component::RootDir)) {
+        return None;
+    }
+    let mut output = format!("/{}", char::from(drive));
+    for part in parts {
+        output.push('/');
+        output.push_str(&part.as_os_str().to_string_lossy());
+    }
+    Some(output)
 }
 
 /// The drive letters exported by the shell's virtual root.

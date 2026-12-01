@@ -22,8 +22,14 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
 
     /// Composes the shell's prompt, applying all appropriate expansions.
     pub async fn compose_prompt(&mut self) -> Result<String, error::Error> {
-        self.expand_prompt_var("PS1", self.default_prompt(), &self.default_exec_params())
-            .await
+        let prompt = self
+            .expand_prompt_var("PS1", self.default_prompt(), &self.default_exec_params())
+            .await?;
+        if self.at_windows_virtual_root() && prompt.trim().is_empty() {
+            Ok("brush:/$ ".to_owned())
+        } else {
+            Ok(prompt)
+        }
     }
 
     /// Composes the shell's alternate-side prompt, applying all appropriate expansions.
@@ -63,6 +69,13 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         // Expand it. We must own the spec here: it borrows `self` (via the
         // returned `Cow`), and `expand_prompt` needs `&mut self`.
         let prompt_spec = prompt_spec.into_owned();
+        let hook_params;
+        let params = if self.at_windows_virtual_root() {
+            hook_params = params.clone().for_prompt_hook();
+            &hook_params
+        } else {
+            params
+        };
         let result = prompt::expand_prompt(self, params, &prompt_spec).await;
 
         self.restore_command_status(saved_status);

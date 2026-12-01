@@ -3,7 +3,11 @@ use itertools::Itertools;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::arithmetic::{self, ExpandAndEvaluate};
 use crate::commands::{self, CommandArg};
@@ -40,9 +44,35 @@ pub struct ExecutionParameters {
     /// Whether `errexit` (exit on error) behavior should be
     /// suppressed in this execution context. Defaults to `false`.
     pub suppress_errexit: bool,
+    /// Treat an unavailable external process as an ordinary failure in a
+    /// prompt hook, without reporting it on every synthetic-root redraw.
+    prompt_blocked_external: Option<Arc<AtomicBool>>,
 }
 
 impl ExecutionParameters {
+    /// Mark an automatic prompt or hook evaluation, not a typed command.
+    #[must_use]
+    pub fn for_prompt_hook(mut self) -> Self {
+        self.prompt_blocked_external
+            .get_or_insert_with(Arc::default);
+        self
+    }
+
+    pub(crate) fn note_blocked_prompt_command(&self) -> bool {
+        self.prompt_blocked_external
+            .as_ref()
+            .is_some_and(|blocked| {
+                blocked.store(true, Ordering::Relaxed);
+                true
+            })
+    }
+
+    pub(crate) fn prompt_command_was_blocked(&self) -> bool {
+        self.prompt_blocked_external
+            .as_ref()
+            .is_some_and(|blocked| blocked.load(Ordering::Relaxed))
+    }
+
     /// Returns the standard input file; usable with `write!` et al.
     ///
     /// # Arguments
@@ -1786,8 +1816,8 @@ pub(crate) async fn setup_redirect(
                         return Err(error::ErrorKind::InvalidRedirection.into());
                     }
 
-                    let expanded_file_path: PathBuf =
-                        shell.absolute_path(Path::new(expanded_fields.remove(0).as_str()));
+                    let expanded_file_path = expanded_fields.remove(0);
+                    let target = Path::new(&expanded_file_path);
 
                     let default_fd_if_unspecified = get_default_fd_for_redirect_kind(kind);
                     match kind {
@@ -1801,7 +1831,10 @@ pub(crate) async fn setup_redirect(
                             {
                                 // First check to see if the path points to an existing regular
                                 // file.
-                                if !expanded_file_path.is_file() {
+                                if !shell
+                                    .native_file_path(target)
+                                    .is_ok_and(|path| path.is_file())
+                                {
                                     options.create(true);
                                 } else {
                                     options.create_new(true);
@@ -1838,14 +1871,9 @@ pub(crate) async fn setup_redirect(
 
                     let fd_num = specified_fd_num.unwrap_or(default_fd_if_unspecified);
 
-                    let opened_file = shell
-                        .open_file(&options, &expanded_file_path, params)
-                        .map_err(|err| {
-                            error::ErrorKind::RedirectionFailure(
-                                expanded_file_path.to_string_lossy().to_string(),
-                                err.to_string(),
-                            )
-                        })?;
+                    let opened_file = shell.open_file(&options, target, params).map_err(|err| {
+                        error::ErrorKind::RedirectionFailure(expanded_file_path, err.to_string())
+                    })?;
 
                     params.open_files.set_fd(fd_num, opened_file);
                 }
@@ -1998,8 +2026,6 @@ fn setup_redirect_output_and_error_to(
     file_path: &str,
     append: bool,
 ) -> Result<(), error::Error> {
-    let abs_file_path: PathBuf = shell.absolute_path(Path::new(file_path));
-
     let mut file_options = std::fs::File::options();
     file_options
         .create(true)
@@ -2008,12 +2034,9 @@ fn setup_redirect_output_and_error_to(
         .append(append);
 
     let stdout_file = shell
-        .open_file(&file_options, &abs_file_path, params)
+        .open_file(&file_options, Path::new(file_path), params)
         .map_err(|err| {
-            error::ErrorKind::RedirectionFailure(
-                abs_file_path.to_string_lossy().to_string(),
-                err.to_string(),
-            )
+            error::ErrorKind::RedirectionFailure(file_path.to_owned(), err.to_string())
         })?;
 
     let stderr_file = stdout_file.clone();

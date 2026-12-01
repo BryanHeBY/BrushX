@@ -263,7 +263,7 @@ impl Pattern {
         let virtual_absolute = first == Some('/') && leading.next() != Some('/');
         // The native pattern walker does not yet model UNC prefixes. In virtual-root
         // mode, do not let a native rooted pattern silently search a host drive.
-        if cfg!(windows)
+        if sys::fs::HAS_WINDOWS_DRIVES
             && windows_virtual_root
             && !virtual_absolute
             && matches!(first, Some('/' | '\\'))
@@ -271,8 +271,9 @@ impl Pattern {
             return Ok(PatternExpansionResult::Expanded(vec![]));
         }
         let virtual_relative = at_virtual_root && absolute_root.is_none();
-        let virtual_paths =
-            cfg!(windows) && windows_virtual_root && (virtual_absolute || virtual_relative);
+        let virtual_paths = sys::fs::HAS_WINDOWS_DRIVES
+            && windows_virtual_root
+            && (virtual_absolute || virtual_relative);
 
         let prefix_to_remove;
         let mut paths_so_far = if virtual_paths {
@@ -288,27 +289,22 @@ impl Pattern {
             {
                 components.remove(0);
             }
-            #[cfg(windows)]
-            {
-                if components.is_empty() {
-                    return Ok(PatternExpansionResult::Expanded(vec![]));
-                }
-                let drive = components.remove(0);
-                let matcher = Self::from(drive)
-                    .set_extended_globbing(self.enable_extended_globbing)
-                    .set_case_insensitive(true)
-                    .to_regex(true, true)?;
-                sys::fs::virtual_drive_letters()
-                    .filter(|letter| {
-                        matcher
-                            .is_match(&char::from(*letter).to_string())
-                            .unwrap_or(false)
-                    })
-                    .map(sys::fs::drive_root)
-                    .collect::<Vec<_>>()
+            if components.is_empty() {
+                return Ok(PatternExpansionResult::Expanded(vec![]));
             }
-            #[cfg(not(windows))]
-            Vec::new()
+            let drive = components.remove(0);
+            let matcher = Self::from(drive)
+                .set_extended_globbing(self.enable_extended_globbing)
+                .set_case_insensitive(true)
+                .to_regex(true, true)?;
+            sys::fs::virtual_drives()
+                .filter(|(letter, _)| {
+                    matcher
+                        .is_match(&char::from(*letter).to_string())
+                        .unwrap_or(false)
+                })
+                .map(|(_, path)| path)
+                .collect::<Vec<_>>()
         } else if let Some(root) = absolute_root {
             prefix_to_remove = None;
             // Skip the first component; it was consumed to determine the root.
@@ -409,7 +405,6 @@ impl Pattern {
                     return None;
                 }
 
-                #[cfg(windows)]
                 if virtual_paths {
                     let displayed = crate::path_display::virtual_drive(&path)?;
                     if virtual_relative {

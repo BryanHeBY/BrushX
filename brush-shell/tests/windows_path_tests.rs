@@ -118,3 +118,86 @@ fn forward_slashes_can_be_changed_without_enabling_the_virtual_root() -> anyhow:
     }
     Ok(())
 }
+
+#[test]
+fn unix_null_redirects_work_before_and_inside_the_virtual_root() -> anyhow::Result<()> {
+    let (dir, _) = temp_target()?;
+    let stdout = invoke(
+        dir.path(),
+        None,
+        "echo hidden >/dev/null && cd / && echo hidden >>/dev/null && echo hidden &>/dev/null && ! read -r line </dev/null && pwd",
+    )?;
+    assert_eq!(stdout.trim(), "/");
+    Ok(())
+}
+
+#[test]
+fn native_dev_null_filename_is_not_a_device_alias() -> anyhow::Result<()> {
+    let (dir, _) = temp_target()?;
+    std::fs::create_dir(dir.path().join("dev"))?;
+    let null = dir.path().join("dev/null");
+    let path = null
+        .to_str()
+        .context("test path must be Unicode")?
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "/");
+    let script = format!("printf 'preserved' > \"{path}\"");
+    invoke(dir.path(), None, &script)?;
+    assert_eq!(std::fs::read(null)?, b"preserved");
+    Ok(())
+}
+
+#[test]
+fn interactive_rc_hooks_keep_the_virtual_root_prompt_usable() -> anyhow::Result<()> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let (dir, drive) = temp_target()?;
+    let rcfile = dir.path().join("rc");
+    std::fs::write(
+        &rcfile,
+        r#"trap 'timestamp=$(cmd.exe /d /c echo time)' DEBUG
+PROMPT_COMMAND=': >/dev/null; PS1="$(cmd.exe /d /c echo external-prompt)"'
+PS0='${prompt_time:$((prompt_time="$(cmd.exe /d /c echo 1)",0)):0}'
+printf 'rc-loaded\n'
+"#,
+    )?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brush"))
+        .current_dir(dir.path())
+        .args([
+            "--noprofile",
+            "--no-config",
+            "--noediting",
+            "-i",
+            "--rcfile",
+        ])
+        .arg(rcfile)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .context("interactive stdin should be piped")?;
+    stdin.write_all(format!("cd /\npwd\nls\ncd /{drive}\npwd\nexit\n").as_bytes())?;
+    drop(stdin);
+    let out = child.wait_with_output()?;
+    let stdout = String::from_utf8(out.stdout)?;
+    let stderr = String::from_utf8(out.stderr)?;
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.lines().any(|line| line == "rc-loaded"), "{stdout}");
+    assert!(stdout.lines().any(|line| line == "/"), "{stdout}");
+    assert!(
+        stdout.lines().any(|line| line == format!("/{drive}")),
+        "{stdout}"
+    );
+    assert!(
+        !stderr.contains("working directory does not exist"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("failed to redirect"), "{stderr}");
+    assert!(!stderr.contains("arithmetic evaluation error"), "{stderr}");
+    assert!(!stderr.contains('\0'), "{stderr}");
+    Ok(())
+}

@@ -2,6 +2,49 @@
 
 pub use super::platform::fs::*;
 
+pub(crate) const HAS_WINDOWS_DRIVES: bool = cfg!(windows);
+
+pub(crate) fn virtual_drives() -> impl Iterator<Item = (u8, std::path::PathBuf)> {
+    #[cfg(windows)]
+    return virtual_drive_letters().map(|letter| (letter, drive_root(letter)));
+    #[cfg(not(windows))]
+    std::iter::empty()
+}
+
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "the Windows implementation resolves drive paths at runtime"
+    )
+)]
+pub(crate) fn native_virtual_drive(relative: &str) -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    return from_virtual_drive(relative);
+    #[cfg(not(windows))]
+    {
+        let _ = relative;
+        None
+    }
+}
+
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "the Windows implementation resolves drive paths at runtime"
+    )
+)]
+pub(crate) fn display_virtual_drive(path: &std::path::Path) -> Option<String> {
+    #[cfg(windows)]
+    return super::windows::fs::display_virtual_drive(path);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Extension trait for path-related filesystem operations.
 pub trait PathExt {
     /// Returns true if the path exists and is readable by the current user.

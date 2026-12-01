@@ -544,7 +544,10 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let saved_status = shell.save_command_status();
 
         // Run the command.
-        let params = shell.default_exec_params();
+        let mut params = shell.default_exec_params();
+        if shell.at_windows_virtual_root() {
+            params = params.for_prompt_hook();
+        }
         let source_info = brush_core::SourceInfo::from("PROMPT_COMMAND");
         let result = shell.run_string(prompt_cmd, &source_info, &params).await?;
         if result.is_exit() {

@@ -452,11 +452,10 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             }
         }
 
-        #[cfg(windows)]
         if self.shell.at_windows_virtual_root() && self.command_name == "ls" && self.args.len() == 1
         {
             let mut stdout = self.params.stdout(&self.shell);
-            for drive in sys::fs::virtual_drive_letters() {
+            for (drive, _) in sys::fs::virtual_drives() {
                 std::io::Write::write_all(&mut stdout, &[drive, b'\n'])?;
             }
             self.shell.update_last_arg_variable(Some(self.command_name));
@@ -464,7 +463,14 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         }
 
         if self.shell.at_windows_virtual_root() {
-            return Err(ErrorKind::WorkingDirMissing(PathBuf::from("/")).into());
+            if !self.params.note_blocked_prompt_command() {
+                let error = ErrorKind::WorkingDirMissing(PathBuf::from("/")).into();
+                self.shell
+                    .display_error(&mut self.params.stderr(&self.shell), &error)?;
+            }
+            let last_arg = Self::take_last_arg(&self.args);
+            self.shell.update_last_arg_variable(last_arg);
+            return Ok(ExecutionResult::from(ExecutionExitCode::CannotExecute).into());
         }
 
         // We still haven't found a command to invoke. We'll need to look for an external command.

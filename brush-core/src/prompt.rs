@@ -53,6 +53,11 @@ pub(crate) async fn expand_prompt(
             // because every prompt (PS0-PS2, PS4, `${x@P}`) wants it and only here is the
             // unexpanded text at hand.
             Err(err) if err.expansion_control_flow().is_some() => return Err(err),
+            // A prompt may consume an external helper's result in arithmetic
+            // or another expansion. At the synthetic root no helper can
+            // produce a value; prefer the ordinary fallback to a noisy or
+            // literal, unexpanded prompt.
+            Err(_) if params.prompt_command_was_blocked() => return Ok(String::new()),
             Err(err) => {
                 let _ = shell.display_error(&mut params.stderr(shell), &err);
             }
@@ -184,7 +189,6 @@ fn format_current_working_directory(
         working_dir_str = filename.to_string_lossy().to_string();
     }
 
-    #[cfg(windows)]
     if (shell.at_windows_virtual_root() || !basename && !working_dir_str.starts_with('~'))
         && let Some(path) = shell.windows_virtual_display_path()
     {

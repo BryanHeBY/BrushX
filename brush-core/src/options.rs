@@ -230,7 +230,7 @@ impl RuntimeOptions {
             exit_after_one_command: create_options.exit_after_one_command,
             read_commands_from_stdin: create_options.read_commands_from_stdin,
             command_string_mode: create_options.command_string_mode,
-            windows_forward_slashes: cfg!(windows),
+            windows_forward_slashes: crate::sys::fs::HAS_WINDOWS_DRIVES,
             sh_mode: create_options.sh_mode,
             posix_mode: create_options.posix,
             print_commands_and_arguments: create_options.print_commands_and_arguments,
