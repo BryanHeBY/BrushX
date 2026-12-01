@@ -1976,7 +1976,6 @@ impl std::ops::DerefMut for IsolatedSession {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn expect_with_terminal_answers(session: &mut ShellSession, expected: &str) -> anyhow::Result<()> {
     loop {
         let found = session.expect(expectrl::Any([expected, DSR_QUERY]))?;
@@ -2015,6 +2014,13 @@ fn start_reedline_session() -> anyhow::Result<IsolatedSession> {
 fn start_reedline_session_with(
     configure: impl FnOnce(&mut std::process::Command),
 ) -> anyhow::Result<IsolatedSession> {
+    start_configured_reedline_session(false, configure)
+}
+
+fn start_configured_reedline_session(
+    bracketed_paste: bool,
+    configure: impl FnOnce(&mut std::process::Command),
+) -> anyhow::Result<IsolatedSession> {
     let shell_path = assert_cmd::cargo::cargo_bin!("brush");
 
     let mut cmd = std::process::Command::new(shell_path);
@@ -2022,10 +2028,12 @@ fn start_reedline_session_with(
         "--norc",
         "--noprofile",
         "--no-config",
-        "--disable-bracketed-paste",
         "--disable-color",
         "--input-backend=reedline",
     ]);
+    if !bracketed_paste {
+        cmd.arg("--disable-bracketed-paste");
+    }
     cmd.env("PS1", PROMPT);
     cmd.env("TERM", "xterm-256color");
 
@@ -2053,4 +2061,63 @@ fn start_reedline_session_with(
         session,
         _home: test_home,
     })
+}
+
+#[test]
+fn reedline_expands_ps2_on_submit_not_paste_or_repaint() -> anyhow::Result<()> {
+    let inputrc = tempfile::NamedTempFile::new()?;
+    std::fs::write(inputrc.path(), "set enable-bracketed-paste on\n")?;
+    let mut session = start_configured_reedline_session(true, |cmd| {
+        cmd.env("INPUTRC", inputrc.path())
+            .env_remove("PROMPT_COMMAND")
+            .env("PS2", "${| n=$((n+1)); REPLY=cont_$n; }");
+    })?;
+    session.set_expect_timeout(Some(Duration::from_secs(3)));
+    expect_next_prompt(&mut session, 0).context("initial PS1 before paste")?;
+
+    session.send("\x1b[200~if true\nthen\ntrue\nfi\x1b[201~\r")?;
+    expect_next_prompt(&mut session, 0).context("PS1 after complete paste")?;
+    session.send_line(r"printf 'COUNT_%s\n' $((n))")?;
+    expect_with_terminal_answers(&mut session, "COUNT_0").context("paste must not expand PS2")?;
+    expect_next_prompt(&mut session, 0).context("PS1 before incomplete input")?;
+
+    session.send_line("if true")?;
+    expect_with_terminal_answers(&mut session, "cont_1").context("first continuation")?;
+    session.send_line("then")?;
+    expect_with_terminal_answers(&mut session, "cont_2").context("second continuation")?;
+    session.send("\x03")?;
+    expect_next_prompt(&mut session, 0).context("PS1 after Ctrl-C")?;
+    session.send_line(r"printf 'COUNT_%s\n' $((n))")?;
+    expect_with_terminal_answers(&mut session, "COUNT_2")
+        .context("exactly two expansions after repaint and Ctrl-C")?;
+    expect_next_prompt(&mut session, 0).context("PS1 before EOF")?;
+    session.send("\x04")?;
+    session.expect(expectrl::Eof).context("EOF after Ctrl-D")?;
+    Ok(())
+}
+
+#[test]
+fn reedline_ps2_exits_only_at_an_actual_terminal_continuation() -> anyhow::Result<()> {
+    use expectrl::process::unix::WaitStatus;
+
+    let mut session = start_reedline_session_with(|cmd| {
+        cmd.env_remove("PROMPT_COMMAND").env("PS2", "${| exit 8; }");
+    })?;
+    session.set_expect_timeout(Some(Duration::from_secs(3)));
+    expect_next_prompt(&mut session, 0).context("PS1 before complete input")?;
+    session.send_line(r"printf 'READY_%s\n' FLOW")?;
+    expect_with_terminal_answers(&mut session, "READY_FLOW").context("complete command ran")?;
+    expect_next_prompt(&mut session, 0).context("PS1 before incomplete input")?;
+    session.send_line("if true")?;
+    session
+        .expect(expectrl::Eof)
+        .context("PS2 exits on incomplete input")?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut status = session.get_process().status()?;
+    while matches!(status, WaitStatus::StillAlive) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+        status = session.get_process().status()?;
+    }
+    assert!(matches!(status, WaitStatus::Exited(_, 8)), "{status:?}");
+    Ok(())
 }
