@@ -63,6 +63,12 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
             return cmd_cmd.execute(context).await;
         }
 
+        if context.shell.at_windows_virtual_root() {
+            return Err(
+                brush_core::ErrorKind::WorkingDirMissing(std::path::PathBuf::from("/")).into(),
+            );
+        }
+
         let mut argv0 = Cow::Borrowed(self.name_for_argv0.as_ref().unwrap_or(&self.args[0]));
 
         if self.exec_as_login {

@@ -30,6 +30,27 @@ pub struct Config {
 
     /// Command history configuration.
     pub history: HistoryConfig,
+
+    /// Windows path formatting and navigation configuration.
+    pub windows: WindowsConfig,
+}
+
+/// Controls the native Windows CLI's path conventions.
+#[derive(Debug, Default, Clone, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, rename_all = "kebab-case")]
+pub struct WindowsConfig {
+    /// Format native paths in the prompt and pwd with forward slashes.
+    pub forward_slashes: Option<bool>,
+    /// Use a virtual root containing drive-letter directories.
+    pub virtual_drive_root: Option<bool>,
+}
+
+impl WindowsConfig {
+    pub(crate) fn virtual_drive_root(&self, args: &CommandLineArgs) -> bool {
+        self.virtual_drive_root
+            .unwrap_or(!args.sh_mode && !args.posix)
+    }
 }
 
 /// User interface configuration options.
@@ -289,8 +310,10 @@ pub fn default_config_path() -> Option<PathBuf> {
     Some(config_path_in(strategy.config_dir()))
 }
 
-fn config_path_in(config_dir: PathBuf) -> PathBuf {
-    config_dir.join(CONFIG_SUBDIR_NAME).join(CONFIG_FILE_NAME)
+fn config_path_in(mut config_dir: PathBuf) -> PathBuf {
+    config_dir.push(CONFIG_SUBDIR_NAME);
+    config_dir.push(CONFIG_FILE_NAME);
+    config_dir
 }
 
 #[cfg(any(windows, test))]
@@ -303,9 +326,9 @@ fn windows_config_path(home: &Path, xdg_config_home: Option<&std::ffi::OsStr>) -
     config_path_in(dir)
 }
 
-fn load_default_candidates(preferred: PathBuf, fallback: Option<PathBuf>) -> ConfigLoadResult {
+fn load_default_candidates(preferred: PathBuf, fallback: Option<&Path>) -> ConfigLoadResult {
     for candidate in
-        std::iter::once(&preferred).chain(fallback.as_ref().filter(|p| *p != &preferred))
+        std::iter::once(preferred.as_path()).chain(fallback.filter(|p| *p != preferred))
     {
         let result = load_from_path(candidate);
         if !matches!(&result.error, Some(ConfigLoadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound)
@@ -389,8 +412,8 @@ pub fn load_config(disabled: bool, explicit_path: Option<&Path>) -> ConfigLoadRe
         .ok()
         .map(|strategy| config_path_in(strategy.config_dir()));
     #[cfg(not(windows))]
-    let fallback = None;
-    load_default_candidates(preferred, fallback)
+    let fallback: Option<PathBuf> = None;
+    load_default_candidates(preferred, fallback.as_deref())
 }
 
 #[cfg(test)]
@@ -404,7 +427,7 @@ mod tests {
         let legacy = temp.path().join("legacy.toml");
         std::fs::write(&legacy, "[ui]\nitalics = true\n").unwrap();
 
-        let load = || load_default_candidates(preferred.clone(), Some(legacy.clone()));
+        let load = || load_default_candidates(preferred.clone(), Some(legacy.as_path()));
         let result = load();
         assert_eq!(result.path.as_deref(), Some(legacy.as_path()));
         assert_eq!(result.config.ui.italics, Some(true));
@@ -445,7 +468,7 @@ mod tests {
         let legacy = temp.path().join("legacy.toml");
         std::fs::write(&legacy, "[ui]\nitalics = true\n").unwrap();
         symlink(&legacy, &preferred).unwrap();
-        let load = || load_default_candidates(preferred.clone(), Some(legacy.clone()));
+        let load = || load_default_candidates(preferred.clone(), Some(legacy.as_path()));
         assert_eq!(load().path.as_deref(), Some(preferred.as_path()));
         assert_eq!(load().config.ui.italics, Some(true));
 

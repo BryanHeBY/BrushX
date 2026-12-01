@@ -170,12 +170,26 @@ impl Pattern {
     ///
     /// * `working_dir` - The current working directory, used for relative paths.
     /// * `path_filter` - Optionally provides a function that filters paths after expansion.
-    #[expect(clippy::too_many_lines)]
+    #[cfg(test)]
     pub(crate) fn expand<PF>(
         &self,
         working_dir: &Path,
         path_filter: Option<&PF>,
         options: &FilenameExpansionOptions,
+    ) -> Result<PatternExpansionResult, error::Error>
+    where
+        PF: Fn(&Path) -> bool,
+    {
+        self.expand_in_shell(working_dir, path_filter, options, false)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(crate) fn expand_in_shell<PF>(
+        &self,
+        working_dir: &Path,
+        path_filter: Option<&PF>,
+        options: &FilenameExpansionOptions,
+        windows_virtual_root: bool,
     ) -> Result<PatternExpansionResult, error::Error>
     where
         PF: Fn(&Path) -> bool,
@@ -241,8 +255,61 @@ impl Pattern {
             sys::fs::pattern_path_root(&flattened)
         });
 
+        // In the Windows virtual namespace, the first component selects a logical drive;
+        // all remaining components are expanded by the native filesystem walker below.
+        let at_virtual_root = working_dir.as_os_str() == "/";
+        let mut leading = self.pieces.iter().flat_map(|piece| piece.as_str().chars());
+        let first = leading.next();
+        let virtual_absolute = first == Some('/') && leading.next() != Some('/');
+        // The native pattern walker does not yet model UNC prefixes. In virtual-root
+        // mode, do not let a native rooted pattern silently search a host drive.
+        if cfg!(windows)
+            && windows_virtual_root
+            && !virtual_absolute
+            && matches!(first, Some('/' | '\\'))
+        {
+            return Ok(PatternExpansionResult::Expanded(vec![]));
+        }
+        let virtual_relative = at_virtual_root && absolute_root.is_none();
+        let virtual_paths =
+            cfg!(windows) && windows_virtual_root && (virtual_absolute || virtual_relative);
+
         let prefix_to_remove;
-        let mut paths_so_far = if let Some(root) = absolute_root {
+        let mut paths_so_far = if virtual_paths {
+            prefix_to_remove = None;
+            if virtual_absolute {
+                components.remove(0);
+            }
+            if virtual_relative
+                && components
+                    .first()
+                    .is_some_and(|parts| parts.len() == 1 && parts[0].as_str() == ".")
+                && components.len() > 1
+            {
+                components.remove(0);
+            }
+            #[cfg(windows)]
+            {
+                if components.is_empty() {
+                    return Ok(PatternExpansionResult::Expanded(vec![]));
+                }
+                let drive = components.remove(0);
+                let matcher = Self::from(drive)
+                    .set_extended_globbing(self.enable_extended_globbing)
+                    .set_case_insensitive(true)
+                    .to_regex(true, true)?;
+                sys::fs::virtual_drive_letters()
+                    .filter(|letter| {
+                        matcher
+                            .is_match(&char::from(*letter).to_string())
+                            .unwrap_or(false)
+                    })
+                    .map(sys::fs::drive_root)
+                    .collect::<Vec<_>>()
+            }
+            #[cfg(not(windows))]
+            Vec::new()
+        } else if let Some(root) = absolute_root {
             prefix_to_remove = None;
             // Skip the first component; it was consumed to determine the root.
             components.remove(0);
@@ -340,6 +407,24 @@ impl Pattern {
                     && !filter(path.as_path())
                 {
                     return None;
+                }
+
+                #[cfg(windows)]
+                if virtual_paths {
+                    let displayed = crate::path_display::virtual_drive(&path)?;
+                    if virtual_relative {
+                        let relative = displayed.strip_prefix('/')?;
+                        let dot_prefix = self
+                            .pieces
+                            .first()
+                            .is_some_and(|piece| piece.as_str().starts_with("./"));
+                        return Some(if dot_prefix {
+                            format!("./{relative}")
+                        } else {
+                            relative.to_owned()
+                        });
+                    }
+                    return Some(displayed);
                 }
 
                 // Normalize separators *before* stripping the working-dir

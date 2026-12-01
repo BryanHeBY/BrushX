@@ -249,7 +249,12 @@ async fn run_async(
     // Instantiate an appropriately configured shell and wrap it in an `Arc`. Note that we do
     // *not* run any code in the shell yet. We'll delay loading profiles and such until after
     // we've set up everything else (in `run_in_shell`).
-    let shell: BrushShell = instantiate_shell(&args, cli_args).await?;
+    let mut shell: BrushShell = instantiate_shell(&args, cli_args).await?;
+    // Set the presentation and virtual namespace before executing profile or rc commands.
+    shell.options_mut().windows_forward_slashes =
+        cfg!(windows) && file_config.windows.forward_slashes.unwrap_or(true);
+    shell.options_mut().windows_virtual_root =
+        cfg!(windows) && file_config.windows.virtual_drive_root(&args);
     let shell = Arc::new(Mutex::new(shell));
 
     // Run with the selected input backend. Each branch instantiates the concrete

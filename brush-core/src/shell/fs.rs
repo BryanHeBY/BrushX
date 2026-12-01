@@ -13,27 +13,75 @@ use crate::{
 };
 
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
+    /// Whether this Windows shell is at the virtual directory containing drive roots.
+    pub fn at_windows_virtual_root(&self) -> bool {
+        cfg!(windows)
+            && self.options().windows_virtual_root
+            && self.working_dir().as_os_str() == "/"
+    }
+
+    /// The shell-facing virtual path, or None for paths outside the drive namespace.
+    #[cfg(windows)]
+    pub fn windows_virtual_display_path(&self) -> Option<String> {
+        if self.options().windows_virtual_root {
+            return if self.at_windows_virtual_root() {
+                Some("/".into())
+            } else {
+                crate::path_display::virtual_drive(self.working_dir())
+            };
+        }
+        None
+    }
+
+    /// Non-Windows shells do not project drive paths into a virtual namespace.
+    #[cfg(not(windows))]
+    pub const fn windows_virtual_display_path(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether changing directory to this name enters (or stays at) the virtual root.
+    pub fn targets_windows_virtual_root(&self, path: &Path) -> bool {
+        if !cfg!(windows) || !self.options().windows_virtual_root {
+            return false;
+        }
+        path.as_os_str() == "/"
+            || (matches!(path.to_str(), Some(".." | "../"))
+                && (self.at_windows_virtual_root()
+                    || self
+                        .windows_virtual_display_path()
+                        .is_some_and(|path| path.len() == 2)))
+            || (self.at_windows_virtual_root() && path.as_os_str() == ".")
+    }
+
     /// Sets the shell's current working directory to the given path.
     ///
     /// # Arguments
     ///
     /// * `target_dir` - The path to set as the working directory.
     pub fn set_working_dir(&mut self, target_dir: impl AsRef<Path>) -> Result<(), error::Error> {
-        let abs_path = self.absolute_path(target_dir.as_ref());
+        let target = target_dir.as_ref();
+        let virtual_root = self.targets_windows_virtual_root(target);
+        let abs_path = self.absolute_path(target);
 
-        match std::fs::metadata(&abs_path) {
-            Ok(m) => {
-                if !m.is_dir() {
-                    return Err(error::ErrorKind::NotADirectory(abs_path).into());
+        if !virtual_root {
+            match std::fs::metadata(&abs_path) {
+                Ok(m) => {
+                    if !m.is_dir() {
+                        return Err(error::ErrorKind::NotADirectory(abs_path).into());
+                    }
                 }
-            }
-            Err(e) => {
-                return Err(e.into());
+                Err(e) => {
+                    return Err(e.into());
+                }
             }
         }
 
         // Normalize the path (but don't canonicalize it).
-        let cleaned_path = abs_path.normalize();
+        let cleaned_path = if virtual_root {
+            PathBuf::from("/")
+        } else {
+            abs_path.normalize()
+        };
 
         let pwd = cleaned_path.to_string_lossy().to_string();
 
@@ -204,8 +252,19 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// * `name` - The name of the command.
     pub fn resolve_external_command(&mut self, name: &str) -> Option<PathBuf> {
         if crate::sys::fs::contains_path_separator(name) {
+            #[cfg(windows)]
+            let name = if self.options().windows_virtual_root
+                && name.starts_with('/')
+                && !name.starts_with("//")
+            {
+                self.absolute_path(name)
+            } else {
+                PathBuf::from(name)
+            };
+            #[cfg(not(windows))]
+            let name = PathBuf::from(name);
             Some(crate::sys::fs::resolve_executable_path(
-                PathBuf::from(name),
+                name,
                 self.working_dir(),
             ))
         } else {
@@ -220,6 +279,29 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// * `path` - The path to get the absolute form of.
     pub fn absolute_path(&self, path: impl AsRef<Path>) -> PathBuf {
         let path = path.as_ref();
+        #[cfg(windows)]
+        if self.options().windows_virtual_root
+            && !path.as_os_str().is_empty()
+            && !path.is_absolute()
+        {
+            let text = path.to_string_lossy();
+            let virtual_relative = if let Some(rest) = text.strip_prefix('/') {
+                Some(rest.into())
+            } else if self.at_windows_virtual_root() {
+                Some(crate::sys::fs::normalize_path_separators(&text))
+            } else {
+                None
+            };
+            if let Some(relative) = virtual_relative {
+                let relative = relative.strip_prefix("./").unwrap_or(&relative);
+                if let Some(native) = crate::sys::fs::from_virtual_drive(relative) {
+                    return native;
+                }
+                // A non-drive path has no backing filesystem object. In particular, never
+                // return Windows' drive-relative slash root and access the process's drive.
+                return PathBuf::from("C:/\0");
+            }
+        }
         if path.as_os_str().is_empty() || path.is_absolute() {
             path.to_owned()
         } else {

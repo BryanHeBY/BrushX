@@ -452,6 +452,21 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             }
         }
 
+        #[cfg(windows)]
+        if self.shell.at_windows_virtual_root() && self.command_name == "ls" && self.args.len() == 1
+        {
+            let mut stdout = self.params.stdout(&self.shell);
+            for drive in sys::fs::virtual_drive_letters() {
+                std::io::Write::write_all(&mut stdout, &[drive, b'\n'])?;
+            }
+            self.shell.update_last_arg_variable(Some(self.command_name));
+            return Ok(ExecutionResult::success().into());
+        }
+
+        if self.shell.at_windows_virtual_root() {
+            return Err(ErrorKind::WorkingDirMissing(PathBuf::from("/")).into());
+        }
+
         // We still haven't found a command to invoke. We'll need to look for an external command.
         // If we were given path directories to search, look through them for a match.
         // Otherwise, use our default search logic.
@@ -679,6 +694,9 @@ pub(crate) fn execute_external_command(
     argv0_override: Option<&str>,
     args: &[CommandArg],
 ) -> Result<ExecutionSpawnResult, error::Error> {
+    if context.shell.at_windows_virtual_root() {
+        return Err(ErrorKind::WorkingDirMissing(PathBuf::from("/")).into());
+    }
     // Filter out the args; we only want strings.
     let cmd_args = args
         .iter()

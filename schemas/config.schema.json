@@ -15,6 +15,10 @@
     "ui": {
       "description": "User interface configuration options.",
       "$ref": "#/$defs/UiConfig"
+    },
+    "windows": {
+      "description": "Windows path formatting and navigation configuration.",
+      "$ref": "#/$defs/WindowsConfig"
     }
   },
   "$defs": {
@@ -141,6 +145,28 @@
         },
         "syntax-highlighting": {
           "description": "Enable syntax highlighting in the input line (enabled by default).",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "WindowsConfig": {
+      "description": "Controls the native Windows CLI's path conventions.",
+      "type": "object",
+      "properties": {
+        "forward-slashes": {
+          "description": "Format native paths in the prompt and pwd with forward slashes.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "virtual-drive-root": {
+          "description": "Use a virtual root containing drive-letter directories.",
           "type": [
             "boolean",
             "null"

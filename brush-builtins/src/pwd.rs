@@ -28,6 +28,12 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PwdCommand {
         self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
+        #[cfg(windows)]
+        if context.shell.at_windows_virtual_root() {
+            writeln!(context.stdout(), "/")?;
+            return Ok(ExecutionResult::success());
+        }
+
         let mut cwd: Cow<'_, Path> = context.shell.working_dir().into();
 
         let should_canonicalize = self.physical
@@ -40,7 +46,16 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PwdCommand {
             cwd = cwd.canonicalize()?.into();
         }
 
-        writeln!(context.stdout(), "{}", cwd.to_string_lossy())?;
+        let options = context.shell.options();
+        #[cfg(windows)]
+        if options.windows_virtual_root
+            && let Some(path) = brush_core::path_display::virtual_drive(&cwd)
+        {
+            writeln!(context.stdout(), "{path}")?;
+            return Ok(ExecutionResult::success());
+        }
+        let path = brush_core::path_display::native(&cwd.to_string_lossy(), options);
+        writeln!(context.stdout(), "{path}")?;
 
         Ok(ExecutionResult::success())
     }

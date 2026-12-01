@@ -32,6 +32,7 @@ mod keywords;
 pub mod namedoptions;
 pub mod openfiles;
 pub mod options;
+pub mod path_display;
 pub mod pathcache;
 pub mod pathsearch;
 pub mod patterns;

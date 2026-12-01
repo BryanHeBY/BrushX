@@ -609,10 +609,11 @@ impl Spec {
             let pattern = shell_pattern(shell, glob_pattern.as_str());
 
             let expansions = pattern
-                .expand(
+                .expand_in_shell(
                     shell.working_dir(),
                     Some(&patterns::Pattern::accept_all_expand_filter),
                     &patterns::FilenameExpansionOptions::default(),
+                    shell.options().windows_virtual_root,
                 )?
                 .into_paths();
 
@@ -1352,7 +1353,7 @@ async fn get_file_completions(
     let pattern = shell_pattern(shell, glob);
 
     let mut completions: Vec<String> = pattern
-        .expand(
+        .expand_in_shell(
             shell.working_dir(),
             Some(&path_filter),
             &patterns::FilenameExpansionOptions {
@@ -1362,6 +1363,7 @@ async fn get_file_completions(
                     FileCompletionKind::CommandPath
                 ) && !readline.match_hidden_files,
             },
+            shell.options().windows_virtual_root,
         )
         .unwrap_or_default()
         .into_paths()

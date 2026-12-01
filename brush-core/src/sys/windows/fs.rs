@@ -564,6 +564,37 @@ pub const fn set_file_group(_file: &std::fs::File, _gid: u32) -> std::io::Result
     Ok(())
 }
 
+/// The drive letters exported by the shell's virtual root.
+pub(crate) fn virtual_drive_letters() -> impl Iterator<Item = u8> {
+    // SAFETY: GetLogicalDrives takes no arguments and returns a value bitmask.
+    let drives = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    (b'a'..=b'z').filter(move |drive| drives & (1 << (*drive - b'a')) != 0)
+}
+
+pub(crate) fn drive_root(drive: u8) -> PathBuf {
+    PathBuf::from(format!("{}:/", char::from(drive.to_ascii_uppercase())))
+}
+
+/// Maps a drive component plus optional descendants to its native path.
+pub(crate) fn from_virtual_drive(relative: &str) -> Option<PathBuf> {
+    let (drive, tail) = relative.split_once('/').unwrap_or((relative, ""));
+    let [letter] = *drive.as_bytes() else {
+        return None;
+    };
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    let mut path = drive_root(letter);
+    // Never hand PathBuf::push an unvalidated descendant that can replace the drive.
+    for part in tail.split('/') {
+        if part.contains([':', '\\']) {
+            return None;
+        }
+        path.push(part);
+    }
+    Some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

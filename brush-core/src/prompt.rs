@@ -184,12 +184,14 @@ fn format_current_working_directory(
         working_dir_str = filename.to_string_lossy().to_string();
     }
 
-    // ast-grep-ignore: platform-cfg-outside-sys
-    if cfg!(windows) {
-        working_dir_str = working_dir_str.replace('\\', "/");
+    #[cfg(windows)]
+    if (shell.at_windows_virtual_root() || !basename && !working_dir_str.starts_with('~'))
+        && let Some(path) = shell.windows_virtual_display_path()
+    {
+        return path;
     }
 
-    working_dir_str
+    crate::path_display::native(&working_dir_str, shell.options())
 }
 
 fn format_time(

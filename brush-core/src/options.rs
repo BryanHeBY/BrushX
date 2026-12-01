@@ -198,6 +198,12 @@ pub struct RuntimeOptions {
     pub sh_mode: bool,
     /// Whether to treat external commands as session leaders.
     pub external_cmd_leads_session: bool,
+    /// Whether to display native Windows paths with forward slashes.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub windows_forward_slashes: bool,
+    /// Whether to expose a virtual root above the drives on Windows.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub windows_virtual_root: bool,
     /// Whether externally spawned commands are killed when their spawning shell is dropped.
     pub kill_external_commands_on_drop: bool,
     /// Maximum function call depth.
@@ -224,6 +230,7 @@ impl RuntimeOptions {
             exit_after_one_command: create_options.exit_after_one_command,
             read_commands_from_stdin: create_options.read_commands_from_stdin,
             command_string_mode: create_options.command_string_mode,
+            windows_forward_slashes: cfg!(windows),
             sh_mode: create_options.sh_mode,
             posix_mode: create_options.posix,
             print_commands_and_arguments: create_options.print_commands_and_arguments,

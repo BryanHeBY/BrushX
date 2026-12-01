@@ -98,6 +98,27 @@ Case and whitespace remain significant for duplicate handling, even when a
 prefix search is case-insensitive. This does not affect Ctrl+R, suggestions,
 or commands saved to the history file.
 
+### `[windows]` Section
+
+Windows-specific shell path settings (ignored on other platforms):
+
+```toml
+[windows]
+forward-slashes = true
+virtual-drive-root = true
+```
+
+- `forward-slashes` defaults to true and affects native-looking paths displayed by the prompt
+  and `pwd`. It does not change the value the Windows filesystem receives.
+- `virtual-drive-root` defaults to true for ordinary Brush and false when invoked with `--sh`
+  or `--posix` (an explicit value can override this). It exposes the available drives as
+  lowercase directories under `/`. For example, `cd /`, `ls`, then `cd c` enters `C:\`.
+  At `/c`, `cd ..` goes back to `/`. Virtual paths use `/` regardless of the native display
+  preference. Native drive and UNC inputs remain available.
+- Windows processes still use a real working directory inside a drive. The virtual root itself
+  is not a Windows directory; enter a drive before running a program that needs one.
+  Arguments to external programs are not automatically rewritten from virtual paths.
+
 ### `[history]` Section
 
 Command history settings.
