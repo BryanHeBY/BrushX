@@ -57,11 +57,11 @@ impl ExecutionResult {
 
     /// Returns a new `ExecutionResult` reflecting a process that was stopped.
     pub fn stopped() -> Self {
-        // TODO(jobs): Decide how to sort this out in a platform-independent way.
-        const SIGTSTP: std::os::raw::c_int = 20;
+        Self::from_stop_signal(20)
+    }
 
-        #[expect(clippy::cast_possible_truncation)]
-        Self::new(128 + SIGTSTP as u8)
+    pub(crate) fn from_stop_signal(signal: i32) -> Self {
+        Self::new(128_u8.saturating_add(u8::try_from(signal).unwrap_or_default()))
     }
 
     /// Returns a new `ExecutionResult` with an exit code of 0.
@@ -300,35 +300,19 @@ impl ExecutionSpawnResult {
         self,
     ) -> Result<(ExecutionWaitResult, Option<i32>), error::Error> {
         Ok(match self {
-            Self::StartedProcess(mut child) => {
-                let (outcome, signal) = child.wait_with_signal().await?;
-                let result = match outcome {
-                    processes::ProcessWaitResult::Completed(result) => {
-                        ExecutionWaitResult::Completed(result)
-                    }
-                    processes::ProcessWaitResult::Stopped => ExecutionWaitResult::Stopped(child),
-                };
-                (result, signal)
-            }
+            Self::StartedProcess(mut child) => match child.wait_with_signal().await? {
+                processes::ChildWait::Completed(result, signal) => {
+                    (ExecutionWaitResult::Completed(result), signal)
+                }
+                processes::ChildWait::Stopped(signal) => {
+                    (ExecutionWaitResult::Stopped(child), Some(signal))
+                }
+            },
             Self::Completed(result) => (ExecutionWaitResult::Completed(result), None),
             Self::StartedTask(join_handle) => {
                 (ExecutionWaitResult::Completed(join_handle.await??), None)
             }
         })
-    }
-
-    pub(crate) async fn poll(self) -> Result<ExecutionWaitResult, error::Error> {
-        let result = match self {
-            Self::StartedProcess(child) => ExecutionWaitResult::Stopped(child),
-            Self::Completed(result) => ExecutionWaitResult::Completed(result),
-            Self::StartedTask(join_handle) => {
-                // TODO(jobs): This isn't right.
-                let result = join_handle.await?;
-                ExecutionWaitResult::Completed(result?)
-            }
-        };
-
-        Ok(result)
     }
 }
 

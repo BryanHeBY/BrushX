@@ -1,14 +1,13 @@
 //! Job management
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
 use std::fmt::Display;
 
 use futures::FutureExt;
 
-use crate::ExecutionResult;
 use crate::error;
 use crate::processes;
+use crate::results::{ExecutionResult, ExecutionSpawnResult};
 use crate::sys;
 use crate::tasks;
 use crate::trace_categories;
@@ -47,27 +46,27 @@ impl JobTask {
 
     /// Waits for the task to complete. Returns the result of the wait.
     pub async fn wait(&mut self) -> Result<JobTaskWaitResult, error::Error> {
-        self.wait_observed(None).await
+        Ok(match self.wait_observed(None).await? {
+            StageWait::Completed(result) => JobTaskWaitResult::Completed(result),
+            StageWait::Stopped(_) => JobTaskWaitResult::Stopped,
+        })
     }
 
     async fn wait_observed(
         &mut self,
         params: Option<&crate::ExecutionParameters>,
-    ) -> Result<JobTaskWaitResult, error::Error> {
+    ) -> Result<StageWait, error::Error> {
         match self {
-            Self::External(process) => {
-                let (wait_result, signal) = process.wait_with_signal().await?;
-                if let Some(params) = params {
-                    params.note_signal(signal);
-                }
-                match wait_result {
-                    processes::ProcessWaitResult::Completed(result) => {
-                        Ok(JobTaskWaitResult::Completed(result))
+            Self::External(process) => match process.wait_with_signal().await? {
+                processes::ChildWait::Completed(result, signal) => {
+                    if let Some(params) = params {
+                        params.note_signal(signal);
                     }
-                    processes::ProcessWaitResult::Stopped => Ok(JobTaskWaitResult::Stopped),
+                    Ok(StageWait::Completed(result))
                 }
-            }
-            Self::Internal(handle) => Ok(JobTaskWaitResult::Completed(handle.await??)),
+                processes::ChildWait::Stopped(signal) => Ok(StageWait::Stopped(signal)),
+            },
+            Self::Internal(handle) => Ok(StageWait::Completed(handle.await??)),
         }
     }
 
@@ -82,6 +81,35 @@ impl JobTask {
                 let checkable_handle = handle;
                 checkable_handle.now_or_never().and_then(|r| r.ok())
             }
+        }
+    }
+}
+
+enum StageWait {
+    Completed(ExecutionResult),
+    Stopped(i32),
+}
+
+enum JobStage {
+    Pending {
+        task: JobTask,
+        stopped_by: Option<i32>,
+    },
+    Completed(Result<ExecutionResult, error::Error>),
+}
+
+impl JobStage {
+    const fn pending(task: JobTask) -> Self {
+        Self::Pending {
+            task,
+            stopped_by: None,
+        }
+    }
+
+    const fn task(&self) -> Option<&JobTask> {
+        match self {
+            Self::Pending { task, .. } => Some(task),
+            Self::Completed(_) => None,
         }
     }
 }
@@ -206,7 +234,7 @@ impl JobManager {
 
         let mut i = 0;
         while i != self.jobs.len() {
-            if self.jobs[i].tasks.is_empty() {
+            if matches!(self.jobs[i].state, JobState::Done) {
                 completed_jobs.push(self.jobs.remove(i));
             } else {
                 i += 1;
@@ -265,7 +293,10 @@ impl Display for JobAnnotation {
 /// Encapsulates a set of processes managed by the shell as a single unit.
 pub struct Job {
     /// The tasks that make up the job.
-    tasks: VecDeque<JobTask>,
+    stages: Vec<JobStage>,
+
+    /// The pipeline's pipefail policy when it was launched.
+    pipefail: bool,
 
     /// The annotation of the job (e.g., current, previous).
     annotation: JobAnnotation,
@@ -304,11 +335,33 @@ impl Job {
     {
         Self {
             id: 0,
-            tasks: tasks.into_iter().collect(),
+            stages: tasks.into_iter().map(JobStage::pending).collect(),
+            pipefail: false,
             annotation: JobAnnotation::None,
             command_line,
             state,
         }
+    }
+
+    pub(crate) fn from_pipeline(
+        pipeline: impl IntoIterator<Item = ExecutionSpawnResult>,
+        pipefail: bool,
+    ) -> Self {
+        let mut job = Self::new([], String::new(), JobState::Running);
+        job.stages = pipeline
+            .into_iter()
+            .map(|stage| match stage {
+                ExecutionSpawnResult::Completed(result) => JobStage::Completed(Ok(result)),
+                ExecutionSpawnResult::StartedProcess(child) => {
+                    JobStage::pending(JobTask::External(child))
+                }
+                ExecutionSpawnResult::StartedTask(task) => {
+                    JobStage::pending(JobTask::Internal(task))
+                }
+            })
+            .collect();
+        job.pipefail = pipefail;
+        job
     }
 
     /// Returns a pid-style string for the job.
@@ -348,28 +401,22 @@ impl Job {
     pub fn poll_done(
         &mut self,
     ) -> Result<Option<Result<ExecutionResult, error::Error>>, error::Error> {
-        let mut result: Option<Result<ExecutionResult, error::Error>> = None;
-
-        tracing::debug!(target: trace_categories::JOBS, "Polling job {} for completion...", self.id);
-
-        while !self.tasks.is_empty() {
-            let task = &mut self.tasks[0];
-            match task.poll() {
-                Some(r) => {
-                    self.tasks.remove(0);
-                    result = Some(r);
-                }
-                None => {
-                    return Ok(None);
+        let mut running = false;
+        for stage in &mut self.stages {
+            if let JobStage::Pending { task, .. } = stage {
+                if let Some(result) = task.poll() {
+                    *stage = JobStage::Completed(result);
+                } else {
+                    running = true;
                 }
             }
         }
-
-        tracing::debug!(target: trace_categories::JOBS, "Job {} has completed.", self.id);
+        if running {
+            return Ok(None);
+        }
 
         self.state = JobState::Done;
-
-        Ok(result)
+        Ok((!self.stages.is_empty()).then(|| self.take_result(None)))
     }
 
     /// Waits for the job to complete.
@@ -390,26 +437,75 @@ impl Job {
         &mut self,
         params: Option<&crate::ExecutionParameters>,
     ) -> Result<ExecutionResult, error::Error> {
-        let mut result = ExecutionResult::success();
+        if let Some(signal) = self.wait_stages(params).await? {
+            if let Some(params) = params {
+                params.note_stopped_job(self.id);
+            }
+            Ok(ExecutionResult::from_stop_signal(signal))
+        } else {
+            self.take_result(None)
+        }
+    }
 
-        while let Some(task) = self.tasks.back_mut() {
-            match task.wait_observed(params).await? {
-                JobTaskWaitResult::Completed(execution_result) => {
-                    result = execution_result;
-                    self.tasks.pop_back();
-                }
-                JobTaskWaitResult::Stopped => {
-                    self.state = JobState::Stopped;
-                    if let Some(params) = params {
-                        params.note_stopped_job(self.id);
+    pub(crate) fn has_pending_stages(&self) -> bool {
+        self.stages.iter().any(|stage| stage.task().is_some())
+    }
+
+    pub(crate) async fn wait_stages(
+        &mut self,
+        params: Option<&crate::ExecutionParameters>,
+    ) -> Result<Option<i32>, error::Error> {
+        let mut stopped = None;
+        // Wait for every stage to settle. Keep both the stopped children and
+        // completed stages in pipeline order for the next fg.
+        for stage in &mut self.stages {
+            if let JobStage::Pending { task, stopped_by } = stage {
+                if stopped_by.is_none() {
+                    match task.wait_observed(params).await? {
+                        StageWait::Completed(result) => {
+                            *stage = JobStage::Completed(Ok(result));
+                            continue;
+                        }
+                        StageWait::Stopped(signal) => *stopped_by = Some(signal),
                     }
-                    return Ok(ExecutionResult::stopped());
                 }
+                stopped = stopped.or(*stopped_by);
             }
         }
+        self.state = if stopped.is_some() {
+            JobState::Stopped
+        } else {
+            JobState::Done
+        };
+        Ok(stopped)
+    }
 
-        self.state = JobState::Done;
-
+    pub(crate) fn take_result(
+        &mut self,
+        mut statuses: Option<&mut Vec<u8>>,
+    ) -> Result<ExecutionResult, error::Error> {
+        if let Some(statuses) = statuses.as_mut() {
+            statuses.clear();
+        }
+        let mut result = ExecutionResult::success();
+        let mut last_failure = None;
+        for stage in self.stages.drain(..) {
+            if let JobStage::Completed(completed) = stage {
+                let completed = completed?;
+                if let Some(statuses) = statuses.as_mut() {
+                    statuses.push(completed.exit_code.into());
+                }
+                if !completed.is_success() {
+                    last_failure = Some(completed.exit_code);
+                }
+                result = completed;
+            }
+        }
+        if self.pipefail
+            && let Some(failure) = last_failure
+        {
+            result.exit_code = failure;
+        }
         Ok(result)
     }
 
@@ -436,6 +532,11 @@ impl Job {
     fn continue_job(&mut self) -> Result<(), error::Error> {
         if matches!(self.state, JobState::Stopped) {
             self.continue_processes()?;
+            for stage in &mut self.stages {
+                if let JobStage::Pending { stopped_by, .. } = stage {
+                    *stopped_by = None;
+                }
+            }
             self.state = JobState::Running;
         } else {
             // As bash does for `fg`, continue it anyway: it may have been stopped without the
@@ -494,7 +595,7 @@ impl Job {
 
     /// Tries to retrieve a "representative" pid for the job.
     pub fn representative_pid(&self) -> Option<sys::process::ProcessId> {
-        for task in &self.tasks {
+        for task in self.stages.iter().filter_map(JobStage::task) {
             match task {
                 JobTask::External(p) => {
                     if let Some(pid) = p.pid() {
@@ -517,9 +618,12 @@ impl Job {
     /// Returns the job's own process group, if it has one: under job control, its processes
     /// run in a group of their own, which needn't be led by the first of them.
     fn own_process_group(&self) -> Option<sys::process::ProcessId> {
-        self.tasks.iter().find_map(|task| match task {
-            JobTask::External(child) => child.pgid(),
-            JobTask::Internal(_) => None,
-        })
+        self.stages
+            .iter()
+            .filter_map(JobStage::task)
+            .find_map(|task| match task {
+                JobTask::External(child) => child.pgid(),
+                JobTask::Internal(_) => None,
+            })
     }
 }

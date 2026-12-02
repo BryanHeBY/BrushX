@@ -609,3 +609,82 @@ cases:
       #expect:S[130]
       #expect-prompt
       #send:Ctrl+D
+
+  - name: "A self-stopped foreground command preserves PIPESTATUS"
+    pty: true
+    timeout_in_seconds: 8
+    ignore_stdout: true # Prompts and job notifications are presented differently.
+    stdin: |
+      #expect-prompt
+      false | true
+      #send:Enter
+      #expect-prompt
+      sh -c 'kill -STOP "$$"; exec sleep 30'
+      #send:Enter
+      #expect:Stopped
+      #expect-prompt
+      printf 'status=%s pipeline=%s\n' "$?" "${PIPESTATUS[*]}" > stopped.txt
+      #send:Enter
+      #expect-prompt
+      fg
+      #send:Enter
+      #expect:exec sleep 30
+      #send:Ctrl+C
+      #expect-prompt
+      exit 0
+      #send:Enter
+
+  - name: "A foreground pipeline waits for a stage that ignores suspend"
+    pty: true
+    timeout_in_seconds: 8
+    ignore_stdout: true # Prompts and job notifications are presented differently.
+    stdin: |
+      #expect-prompt
+      false | true
+      #send:Enter
+      #expect-prompt
+      sleep 30 | sh -c 'trap "" TSTP; printf "stage-%s\n" ready; sleep 0.5; : > finished'
+      #send:Enter
+      #expect:stage-ready
+      #send:Ctrl+Z
+      #expect:Stopped
+      #expect-prompt
+      printf 'status=%s pipeline=%s\n' "$?" "${PIPESTATUS[*]}" > stopped.txt; if test -f finished; then echo finished >> stopped.txt; fi
+      #send:Enter
+      #expect-prompt
+      set -o pipefail
+      #send:Enter
+      #expect-prompt
+      fg
+      #send:Enter
+      #expect:sleep 30
+      #send:Ctrl+C
+      #expect-prompt
+      printf 'status=%s\n' "$?" > resumed.txt; exit 0
+      #send:Enter
+
+  - name: "A resumed pipeline retains pipefail from when the job started"
+    pty: true
+    timeout_in_seconds: 8
+    ignore_stdout: true # Prompts and job notifications are presented differently.
+    stdin: |
+      #expect-prompt
+      set -o pipefail
+      #send:Enter
+      #expect-prompt
+      sh -c 'printf "stage-%s\n" ready >&2; exec sleep 30' | true
+      #send:Enter
+      #expect:stage-ready
+      #send:Ctrl+Z
+      #expect:Stopped
+      #expect-prompt
+      printf 'status=%s pipeline=%s\n' "$?" "${PIPESTATUS[*]}" > stopped.txt; set +o pipefail
+      #send:Enter
+      #expect-prompt
+      fg
+      #send:Enter
+      #expect:exec sleep 30
+      #send:Ctrl+C
+      #expect-prompt
+      printf 'status=%s\n' "$?" > resumed.txt; exit 0
+      #send:Enter

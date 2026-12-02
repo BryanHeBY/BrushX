@@ -68,59 +68,43 @@ impl ChildProcess {
 
     /// Waits for the process to exit.
     pub async fn wait(&mut self) -> Result<ProcessWaitResult, error::Error> {
-        self.wait_with_signal().await.map(|(outcome, _)| outcome)
+        Ok(match self.wait_with_signal().await? {
+            ChildWait::Completed(result, _) => ProcessWaitResult::Completed(result),
+            ChildWait::Stopped(_) => ProcessWaitResult::Stopped,
+        })
     }
 
-    pub(crate) async fn wait_with_signal(
-        &mut self,
-    ) -> Result<(ProcessWaitResult, Option<i32>), error::Error> {
-        #[allow(unused_mut, reason = "only mutated on some platforms")]
-        let mut sigtstp = sys::signal::tstp_signal_listener()?;
-        #[allow(unused_mut, reason = "only mutated on some platforms")]
-        let mut sigchld = sys::signal::chld_signal_listener()?;
+    pub(crate) async fn wait_with_signal(&mut self) -> Result<ChildWait, error::Error> {
+        #[allow(unused_mut, reason = "the stub listener has no state")]
+        let mut child_state = sys::signal::child_state_listener()?;
 
-        // The child may have stopped before there were listeners to hear about it
-        // (e.g., straight after `fg` resumed it).
+        // Install the listener before the initial check so a stop can be
+        // observed whether it happened before or after registration.
         if let Some(pid) = self.pid
-            && sys::signal::poll_for_stopped_child(pid)?
+            && let Some(signal) = sys::signal::poll_for_stopped_child(pid)?
         {
-            return Ok((ProcessWaitResult::Stopped, None));
+            return Ok(ChildWait::Stopped(signal));
         }
 
-        #[allow(clippy::ignored_unit_patterns)]
         loop {
             tokio::select! {
                 output = self.exec_future.get_mut().unwrap_or_else(PoisonError::into_inner) => {
                     let (result, signal) = output?;
-                    break Ok((ProcessWaitResult::Completed(result), signal))
+                    return Ok(ChildWait::Completed(result, signal));
                 },
-                // Only this child's stop counts: another wait may be under way at the same time
-                // (e.g., a background job's), for a child of its own, and the terminal's stop
-                // may reach the shell without stopping this child.
-                _ = sigtstp.recv() => {
-                    if self.poll_for_stop()? {
-                        break Ok((ProcessWaitResult::Stopped, None));
-                    }
-                },
-                _ = sigchld.recv() => {
-                    if self.poll_for_stop()? {
-                        break Ok((ProcessWaitResult::Stopped, None));
+                wake = child_state.recv() => {
+                    wake?;
+                    if let Some(pid) = self.pid
+                        && let Some(signal) = sys::signal::poll_for_stopped_children(pid)?
+                    {
+                        return Ok(ChildWait::Stopped(signal));
                     }
                 },
                 _ = sys::signal::await_ctrl_c() => {
-                    // SIGINT got thrown. Handle it and continue looping. The child should
-                    // have received it as well, and either handled it or ended up getting
-                    // terminated (in which case we'll see the child exit).
+                    // The foreground process receives SIGINT from the terminal.
+                    // Its eventual status tells us whether it handled the signal.
                 },
             }
-        }
-    }
-
-    /// Returns whether the process has stopped, consuming its stop status.
-    fn poll_for_stop(&self) -> Result<bool, error::Error> {
-        match self.pid {
-            Some(pid) => sys::signal::poll_for_stopped_children(pid),
-            None => Ok(false),
         }
     }
 
@@ -133,6 +117,11 @@ impl ChildProcess {
             .now_or_never()
             .map(|result| result.map(|(value, _)| value).map_err(Into::into))
     }
+}
+
+pub(crate) enum ChildWait {
+    Completed(ExecutionResult, Option<i32>),
+    Stopped(i32),
 }
 
 /// Represents the result of waiting for an executing process.

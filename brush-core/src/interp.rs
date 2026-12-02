@@ -477,12 +477,18 @@ impl Execute for ast::Pipeline {
 
         // Spawn all the processes required for the pipeline, connecting outputs/inputs with pipes
         // as needed.
+        let pipefail = shell.options().return_last_failure_from_pipeline;
         let spawn_results = spawn_pipeline_processes(self, shell, &params).await?;
 
         // Wait for the processes. This also has a side effect of updating pipeline status.
-        let mut result =
-            wait_for_pipeline_processes_and_update_status(self, spawn_results, shell, &params)
-                .await?;
+        let mut result = wait_for_pipeline_processes_and_update_status(
+            self,
+            spawn_results,
+            shell,
+            &params,
+            pipefail,
+        )
+        .await?;
 
         // Invert the exit code if requested.
         if self.bang {
@@ -662,79 +668,39 @@ async fn spawn_pipeline_processes(
 
 async fn wait_for_pipeline_processes_and_update_status(
     pipeline: &ast::Pipeline,
-    mut process_spawn_results: VecDeque<ExecutionSpawnResult>,
+    process_spawn_results: VecDeque<ExecutionSpawnResult>,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
+    pipefail: bool,
 ) -> Result<ExecutionResult, error::Error> {
-    let mut result = ExecutionResult::success();
-    let mut stopped_children = vec![];
-    let mut last_failure_exit_code: Option<ExecutionExitCode> = None;
+    // Most single-stage builtins return immediately. Only keep an allocated
+    // wait future for executions that may suspend.
+    let mut job = jobs::Job::from_pipeline(process_spawn_results, pipefail);
+    let waited = if job.has_pending_stages() {
+        Box::pin(job.wait_stages(Some(params))).await
+    } else {
+        Ok(None)
+    };
+    let restored = if shell.options().interactive {
+        sys::terminal::move_self_to_foreground()
+    } else {
+        Ok(())
+    };
+    let stopped = waited?;
+    restored?;
 
-    // Clear our the pipeline status so we can start filling it out.
-    shell.last_pipeline_statuses_mut().clear();
-
-    while let Some(child) = process_spawn_results.pop_front() {
-        let wait_result = if !stopped_children.is_empty() {
-            child.poll().await?
-        } else {
-            let (result, signal) = child.wait_with_signal().await?;
-            params.note_signal(signal);
-            result
-        };
-
-        match wait_result {
-            ExecutionWaitResult::Completed(current_result) => {
-                result = current_result;
-                shell.set_last_exit_status(result.exit_code.into());
-                shell
-                    .last_pipeline_statuses_mut()
-                    .push(result.exit_code.into());
-
-                // Track the last failure for pipefail option
-                if !result.is_success() {
-                    last_failure_exit_code = Some(result.exit_code);
-                }
-            }
-            ExecutionWaitResult::Stopped(child) => {
-                result = ExecutionResult::stopped();
-                shell.set_last_exit_status(result.exit_code.into());
-                shell
-                    .last_pipeline_statuses_mut()
-                    .push(result.exit_code.into());
-
-                stopped_children.push(jobs::JobTask::External(child));
-            }
-        }
-    }
-
-    // Apply pipefail semantics if enabled
-    if shell.options().return_last_failure_from_pipeline {
-        if let Some(failure_exit_code) = last_failure_exit_code {
-            result.exit_code = failure_exit_code;
-        }
-    }
-
-    if shell.options().interactive {
-        sys::terminal::move_self_to_foreground()?;
-    }
-
-    // If there were stopped jobs, then encapsulate the pipeline as a managed job and hand it
-    // off to the job manager.
-    if !stopped_children.is_empty() {
-        let job = shell.jobs_mut().add_as_current(jobs::Job::new(
-            stopped_children,
-            pipeline.to_string(),
-            jobs::JobState::Stopped,
-        ));
-
+    if let Some(signal) = stopped {
+        job.command_line = pipeline.to_string();
+        let mut stderr = params.stderr(shell);
+        let job = shell.jobs_mut().add_as_current(job);
         params.note_stopped_job(job.id);
-        let formatted = job.to_string();
 
-        // N.B. We use the '\r' to overwrite any ^Z output.
-        writeln!(params.stderr(shell), "\r{formatted}")?;
+        // The carriage return overwrites the terminal's ^Z echo.
+        writeln!(stderr, "\r{job}")?;
+        Ok(ExecutionResult::from_stop_signal(signal))
+    } else {
+        job.take_result(Some(shell.last_pipeline_statuses_mut()))
     }
-
-    Ok(result)
 }
 
 #[async_trait::async_trait]
@@ -876,19 +842,22 @@ impl Execute for ast::CoprocessCommand {
             .set_fd(OpenFiles::STDOUT_FD, stdout_writer.into());
 
         let body = self.body.clone();
-        let join_handle = shell.task_spawner().spawn(async move {
-            let pipeline_context = PipelineExecutionContext {
-                shell: commands::ShellForCommand::ParentShell(&mut child_shell),
-                process_group_id: None,
-            };
-            let spawn_result = body
-                .execute_in_pipeline(pipeline_context, child_params)
-                .await?;
-            match spawn_result.wait().await? {
-                ExecutionWaitResult::Completed(result) => Ok(result),
-                ExecutionWaitResult::Stopped(_) => Ok(ExecutionResult::stopped()),
-            }
-        });
+        let join_handle =
+            shell.task_spawner().spawn(async move {
+                let pipeline_context = PipelineExecutionContext {
+                    shell: commands::ShellForCommand::ParentShell(&mut child_shell),
+                    process_group_id: None,
+                };
+                let spawn_result = body
+                    .execute_in_pipeline(pipeline_context, child_params)
+                    .await?;
+                let (outcome, signal) = spawn_result.wait_with_signal().await?;
+                match outcome {
+                    ExecutionWaitResult::Completed(result) => Ok(result),
+                    ExecutionWaitResult::Stopped(_) => Ok(signal
+                        .map_or_else(ExecutionResult::stopped, ExecutionResult::from_stop_signal)),
+                }
+            });
 
         let job = shell.jobs_mut().add_as_current(jobs::Job::new(
             [jobs::JobTask::Internal(join_handle)],

@@ -78,30 +78,21 @@ pub(crate) fn lead_new_process_group() -> Result<(), error::Error> {
     Ok(())
 }
 
-pub(crate) struct FakeSignal {}
+pub(crate) struct ChildStateListener;
 
-impl FakeSignal {
-    fn new() -> Self {
-        Self {}
-    }
-
-    pub async fn recv(&self) {
-        futures::future::pending::<()>().await;
+impl ChildStateListener {
+    pub async fn recv(&self) -> std::io::Result<()> {
+        futures::future::pending().await
     }
 }
 
-pub(crate) fn tstp_signal_listener() -> Result<FakeSignal, error::Error> {
-    Ok(FakeSignal::new())
-}
-
-pub(crate) fn chld_signal_listener() -> Result<FakeSignal, error::Error> {
-    Ok(FakeSignal::new())
+pub(crate) fn child_state_listener() -> std::io::Result<ChildStateListener> {
+    Ok(ChildStateListener)
 }
 
 /// Waits for Ctrl-C; on this platform, it never arrives.
 pub async fn await_ctrl_c() -> std::io::Result<()> {
-    FakeSignal::new().recv().await;
-    Ok(())
+    futures::future::pending().await
 }
 
 pub(crate) fn mask_sigttou() -> Result<(), error::Error> {
@@ -110,10 +101,12 @@ pub(crate) fn mask_sigttou() -> Result<(), error::Error> {
 
 pub(crate) fn poll_for_stopped_children(
     _pid: sys::process::ProcessId,
-) -> Result<bool, error::Error> {
-    Ok(false)
+) -> Result<Option<i32>, error::Error> {
+    Ok(None)
 }
 
-pub(crate) fn poll_for_stopped_child(_pid: sys::process::ProcessId) -> Result<bool, error::Error> {
-    Ok(false)
+pub(crate) fn poll_for_stopped_child(
+    _pid: sys::process::ProcessId,
+) -> Result<Option<i32>, error::Error> {
+    Ok(None)
 }

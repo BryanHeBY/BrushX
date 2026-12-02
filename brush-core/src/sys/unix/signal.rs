@@ -105,16 +105,48 @@ pub(crate) fn lead_new_process_group() -> Result<(), error::Error> {
     Ok(())
 }
 
-pub(crate) fn tstp_signal_listener() -> Result<tokio::signal::unix::Signal, error::Error> {
-    let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(
-        nix::libc::SIGTSTP,
-    ))?;
-    Ok(signal)
+pub(crate) struct ChildStateListener {
+    reader: tokio::net::unix::pipe::Receiver,
+    chld: signal_hook::SigId,
+    tstp: signal_hook::SigId,
 }
 
-pub(crate) fn chld_signal_listener() -> Result<tokio::signal::unix::Signal, error::Error> {
-    let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
-    Ok(signal)
+impl ChildStateListener {
+    pub(crate) async fn recv(&mut self) -> std::io::Result<()> {
+        use tokio::io::AsyncReadExt as _;
+        let mut bytes = [0; 64];
+        if self.reader.read(&mut bytes).await? == 0 {
+            return Err(std::io::Error::other(
+                "child status notification pipe closed",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ChildStateListener {
+    fn drop(&mut self) {
+        signal_hook::low_level::unregister(self.chld);
+        signal_hook::low_level::unregister(self.tstp);
+    }
+}
+
+pub(crate) fn child_state_listener() -> std::io::Result<ChildStateListener> {
+    let (reader, writer) = std::io::pipe()?;
+    let reader = tokio::net::unix::pipe::Receiver::from_file(std::fs::File::from(
+        std::os::fd::OwnedFd::from(reader),
+    ))?;
+    // Use an anonymous pipe, whose signal wakeup works with write(2) even
+    // when socket sends are unavailable. The registry cooperates with
+    // Tokio's SIGCHLD handler for process exit.
+    let chld = signal_hook::low_level::pipe::register(nix::libc::SIGCHLD, writer.try_clone()?)?;
+    match signal_hook::low_level::pipe::register(nix::libc::SIGTSTP, writer) {
+        Ok(tstp) => Ok(ChildStateListener { reader, chld, tstp }),
+        Err(error) => {
+            signal_hook::low_level::unregister(chld);
+            Err(error)
+        }
+    }
 }
 
 pub use tokio::signal::ctrl_c as await_ctrl_c;
@@ -172,38 +204,27 @@ pub(crate) fn mask_sigttou() -> Result<(), error::Error> {
 /// * `pid` - The child's process ID.
 pub(crate) fn poll_for_stopped_children(
     pid: sys::process::ProcessId,
-) -> Result<bool, error::Error> {
-    let mut found_stopped = false;
-
-    loop {
-        let wait_status = waitid_for(
-            pid,
-            nix::sys::wait::WaitPidFlag::WUNTRACED | nix::sys::wait::WaitPidFlag::WNOHANG,
-        );
-        match wait_status {
-            Ok(nix::sys::wait::WaitStatus::Stopped(_stopped_pid, _signal)) => {
-                found_stopped = true;
-            }
-            Ok(_) => break,
-            Err(nix::errno::Errno::ECHILD) => break,
-            Err(e) => return Err(e.into()),
-        }
-    }
-
-    Ok(found_stopped)
+) -> Result<Option<i32>, error::Error> {
+    stopped_signal(waitid_for(pid, stop_flags()))
 }
 
-/// Returns whether the given child process has stopped since that was last
-/// reported. Doesn't reap the child if it has exited.
-///
-/// # Arguments
-///
-/// * `pid` - The child's process ID.
-pub(crate) fn poll_for_stopped_child(pid: sys::process::ProcessId) -> Result<bool, error::Error> {
-    let flags = nix::sys::wait::WaitPidFlag::WUNTRACED | nix::sys::wait::WaitPidFlag::WNOHANG;
-    match waitid_one(pid, flags) {
-        Ok(nix::sys::wait::WaitStatus::Stopped(..)) => Ok(true),
-        Ok(_) | Err(nix::errno::Errno::ECHILD) => Ok(false),
+/// Checks this child's pending stop status without reaping an exit.
+pub(crate) fn poll_for_stopped_child(
+    pid: sys::process::ProcessId,
+) -> Result<Option<i32>, error::Error> {
+    stopped_signal(waitid_one(pid, stop_flags()))
+}
+
+fn stop_flags() -> nix::sys::wait::WaitPidFlag {
+    nix::sys::wait::WaitPidFlag::WUNTRACED | nix::sys::wait::WaitPidFlag::WNOHANG
+}
+
+fn stopped_signal(
+    status: Result<nix::sys::wait::WaitStatus, nix::errno::Errno>,
+) -> Result<Option<i32>, error::Error> {
+    match status {
+        Ok(nix::sys::wait::WaitStatus::Stopped(_, signal)) => Ok(Some(signal as i32)),
+        Ok(_) | Err(nix::errno::Errno::ECHILD) => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
