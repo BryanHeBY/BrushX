@@ -10,9 +10,12 @@ use crate::InteractivePrompt;
 
 mod contributions;
 mod editing;
+mod recording;
 pub use contributions::*;
 pub(crate) use editing::EditorState;
 pub use editing::{CandidateId, CompletionSnapshot, EditAction, EditRequest, SubmissionMetadata};
+use recording::EventObservers;
+pub use recording::{RecordedSessionEvent, SessionEventSubscription};
 
 /// Identifies a session within the process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -238,7 +241,7 @@ pub(crate) struct Configuration {
 
 struct SessionState {
     id: SessionId,
-    observers: Mutex<Vec<mpsc::Sender<Arc<SessionEvent>>>>,
+    observers: Mutex<EventObservers>,
     configuration: Mutex<Configuration>,
     editor: Mutex<EditorState>,
 }
@@ -275,9 +278,16 @@ impl SessionExtensions {
     /// Subscribes to future events. A full queue drops new events for that
     /// subscriber. Dropping the receiver unsubscribes without affecting the shell.
     pub fn subscribe(&self, capacity: std::num::NonZeroUsize) -> mpsc::Receiver<Arc<SessionEvent>> {
-        let (sender, receiver) = mpsc::channel(capacity.get());
-        lock(&self.0.observers).push(sender);
-        receiver
+        lock(&self.0.observers).subscribe(capacity)
+    }
+
+    /// Subscribes to future events with sequence numbers and a per-subscriber
+    /// loss count. The queue closes when the session finishes.
+    pub fn subscribe_recording(
+        &self,
+        capacity: std::num::NonZeroUsize,
+    ) -> SessionEventSubscription {
+        lock(&self.0.observers).subscribe_recording(capacity)
     }
 
     /// Returns the latest published edit state, while a supported editor is reading.
@@ -514,13 +524,7 @@ impl SessionExtensions {
     }
 
     pub(crate) fn emit(&self, event: SessionEvent) {
-        let event = Arc::new(event);
-        lock(&self.0.observers).retain(|sender| {
-            !matches!(
-                sender.try_send(event.clone()),
-                Err(mpsc::error::TrySendError::Closed(_))
-            )
-        });
+        lock(&self.0.observers).emit(event);
     }
 }
 

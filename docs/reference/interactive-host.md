@@ -27,9 +27,13 @@ cargo run -p brush-shell --example interactive_host
 
 ## Observing execution
 
-Call `subscribe` before starting the session. Each subscriber has a bounded
-queue. A subscriber that falls behind misses new events until it has space
-again. Dropping a subscription does not affect other listeners or the shell.
+Use `subscribe_recording` before starting the session to receive events with
+session-local sequence numbers. Start comparing them at the subscription's
+`first_sequence`. Each queue is bounded. When it fills, new events count toward
+that subscriber's `dropped_events` total until space is available. The queue
+closes after session cleanup. Read the count after draining it to detect a
+gap at the end, including a dropped `Ended` event. The simpler `subscribe`
+method provides the events on their own.
 
 Use the session ID and command ID to correlate start and return events. A
 record covers the foreground execution from one direct interactive submission.

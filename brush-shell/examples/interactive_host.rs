@@ -55,7 +55,8 @@ async fn run() -> anyhow::Result<()> {
         &shell,
     )?;
     let extensions = SessionExtensions::new();
-    let mut events = extensions.subscribe(NonZeroUsize::new(128).context("event queue capacity")?);
+    let mut events =
+        extensions.subscribe_recording(NonZeroUsize::new(128).context("event queue capacity")?);
     let raw_texts = Arc::new(Mutex::new(Vec::new()));
     let _ = extensions.register(
         extensions.config_version(),
@@ -91,8 +92,12 @@ async fn run() -> anyhow::Result<()> {
     update.await?;
     drop(interactive);
     // The host owns its terminal output. Print the events after editing ends.
-    while let Ok(event) = events.try_recv() {
-        eprintln!("{event:?}");
+    while let Ok(record) = events.try_recv() {
+        eprintln!("{:?}", record.event);
+    }
+    let dropped = events.dropped_events();
+    if dropped > 0 {
+        eprintln!("recording missed {dropped} session events");
     }
     for text in raw_texts
         .lock()
