@@ -172,6 +172,14 @@
             "null"
           ],
           "default": null
+        },
+        "virtual-root-prompt": {
+          "description": "Optional Bash-style primary prompt to display only at the Windows virtual root.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       }
     }

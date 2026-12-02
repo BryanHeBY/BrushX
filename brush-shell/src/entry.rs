@@ -253,8 +253,13 @@ async fn run_async(
     // Set the presentation and virtual namespace before executing profile or rc commands.
     shell.options_mut().windows_forward_slashes =
         cfg!(windows) && file_config.windows.forward_slashes.unwrap_or(true);
-    shell.options_mut().windows_virtual_root =
-        cfg!(windows) && file_config.windows.virtual_drive_root(&args);
+    let virtual_drive_root = cfg!(windows) && file_config.windows.virtual_drive_root(&args);
+    let opts = shell.options_mut();
+    opts.windows_virtual_root = virtual_drive_root;
+    if virtual_drive_root {
+        opts.windows_virtual_root_prompt
+            .clone_from(&file_config.windows.virtual_root_prompt);
+    }
     let shell = Arc::new(Mutex::new(shell));
 
     // Run with the selected input backend. Each branch instantiates the concrete

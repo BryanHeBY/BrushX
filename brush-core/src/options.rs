@@ -204,6 +204,9 @@ pub struct RuntimeOptions {
     /// Whether to expose a virtual root above the drives on Windows.
     #[cfg_attr(feature = "serde", serde(default))]
     pub windows_virtual_root: bool,
+    /// Optional primary prompt override for the Windows virtual root.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub windows_virtual_root_prompt: Option<String>,
     /// Whether externally spawned commands are killed when their spawning shell is dropped.
     pub kill_external_commands_on_drop: bool,
     /// Maximum function call depth.

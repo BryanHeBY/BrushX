@@ -22,14 +22,15 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
 
     /// Composes the shell's prompt, applying all appropriate expansions.
     pub async fn compose_prompt(&mut self) -> Result<String, error::Error> {
-        let prompt = self
-            .expand_prompt_var("PS1", self.default_prompt(), &self.default_exec_params())
-            .await?;
-        if self.at_windows_virtual_root() && prompt.trim().is_empty() {
-            Ok("brush:/$ ".to_owned())
-        } else {
-            Ok(prompt)
+        let params = self.default_exec_params();
+        if self.at_windows_virtual_root()
+            && let Some(spec) = self.options().windows_virtual_root_prompt.clone()
+        {
+            // An explicit, even empty, override takes precedence over PS1.
+            return self.expand_prompt_spec(&spec, &params).await;
         }
+        self.expand_prompt_var("PS1", self.default_prompt(), &params)
+            .await
     }
 
     /// Composes the shell's alternate-side prompt, applying all appropriate expansions.
@@ -56,19 +57,20 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         // if that's required.
         //
 
-        // Retrieve the spec.
-        let prompt_spec = self.parameter_or_default(var_name, default);
-        if prompt_spec.is_empty() {
+        // Own the spec because expanding it requires a mutable shell.
+        let spec = self.parameter_or_default(var_name, default).into_owned();
+        self.expand_prompt_spec(&spec, params).await
+    }
+
+    async fn expand_prompt_spec(
+        &mut self,
+        spec: &str,
+        params: &crate::interp::ExecutionParameters,
+    ) -> Result<String, error::Error> {
+        if spec.is_empty() {
             return Ok(String::new());
         }
-
-        // Save (and later restore) the state the last command left behind, so that
-        // expanding here is invisible to it.
         let saved_status = self.save_command_status();
-
-        // Expand it. We must own the spec here: it borrows `self` (via the
-        // returned `Cow`), and `expand_prompt` needs `&mut self`.
-        let prompt_spec = prompt_spec.into_owned();
         let hook_params;
         let params = if self.at_windows_virtual_root() {
             hook_params = params.clone().for_prompt_hook();
@@ -76,7 +78,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         } else {
             params
         };
-        let result = prompt::expand_prompt(self, params, &prompt_spec).await;
+        let result = prompt::expand_prompt(self, params, spec).await;
 
         self.restore_command_status(saved_status);
 

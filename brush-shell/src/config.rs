@@ -44,6 +44,8 @@ pub struct WindowsConfig {
     pub forward_slashes: Option<bool>,
     /// Use a virtual root containing drive-letter directories.
     pub virtual_drive_root: Option<bool>,
+    /// Optional Bash-style primary prompt to display only at the Windows virtual root.
+    pub virtual_root_prompt: Option<String>,
 }
 
 impl WindowsConfig {
@@ -441,6 +443,23 @@ mod tests {
         let result = load();
         assert_eq!(result.path.as_deref(), Some(preferred.as_path()));
         assert!(matches!(result.error, Some(ConfigLoadError::Parse(_))));
+    }
+
+    #[test]
+    fn virtual_root_prompt_preserves_bash_escapes_and_is_opt_in() {
+        let defaults = toml::from_str::<Config>("").unwrap();
+        assert!(defaults.windows.virtual_root_prompt.is_none());
+        let config = toml::from_str::<Config>(
+            r"[windows]
+virtual-drive-root = true
+virtual-root-prompt = 'root \w> '",
+        )
+        .unwrap();
+        assert_eq!(config.windows.virtual_drive_root, Some(true));
+        assert_eq!(
+            config.windows.virtual_root_prompt.as_deref(),
+            Some(r"root \w> ")
+        );
     }
 
     #[test]

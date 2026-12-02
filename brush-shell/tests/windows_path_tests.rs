@@ -201,3 +201,39 @@ printf 'rc-loaded\n'
     assert!(!stderr.contains('\0'), "{stderr}");
     Ok(())
 }
+
+#[tokio::test]
+async fn explicit_virtual_root_prompt_never_changes_native_directory_prompts() -> anyhow::Result<()>
+{
+    let (dir, _) = temp_target()?;
+    let mut shell = brush_core::Shell::builder()
+        .profile(brush_core::ProfileLoadBehavior::Skip)
+        .rc(brush_core::RcLoadBehavior::Skip)
+        .build()
+        .await?;
+    shell
+        .env_mut()
+        .set_global("PS1", brush_core::ShellVariable::new("native> "))?;
+    let opts = shell.options_mut();
+    opts.windows_virtual_root = true;
+    opts.windows_virtual_root_prompt = Some(r"root \w> ".into());
+    shell.set_working_dir(dir.path())?;
+    assert_eq!(shell.compose_prompt().await?, "native> ");
+    shell.set_working_dir("/")?;
+    assert_eq!(shell.compose_prompt().await?, "root /> ");
+    shell.options_mut().windows_virtual_root_prompt = None;
+    assert_eq!(shell.compose_prompt().await?, "native> ");
+    shell
+        .env_mut()
+        .set_global("PS1", brush_core::ShellVariable::new(""))?;
+    assert_eq!(shell.compose_prompt().await?, "");
+    shell
+        .env_mut()
+        .set_global("PS1", brush_core::ShellVariable::new("native> "))?;
+    shell.options_mut().windows_virtual_root_prompt = Some(String::new());
+    assert_eq!(shell.compose_prompt().await?, "");
+    shell.set_working_dir(dir.path())?;
+    shell.options_mut().windows_virtual_root = false;
+    assert_eq!(shell.compose_prompt().await?, "native> ");
+    Ok(())
+}

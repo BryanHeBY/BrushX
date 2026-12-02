@@ -106,6 +106,8 @@ Windows-specific shell path settings (ignored on other platforms):
 [windows]
 forward-slashes = true
 virtual-drive-root = true
+# Optional: override the primary prompt only at the virtual root.
+virtual-root-prompt = 'brush:\w\$ '
 ```
 
 - `forward-slashes` defaults to true and affects native-looking paths displayed by the prompt
@@ -115,6 +117,12 @@ virtual-drive-root = true
   lowercase directories under `/`. For example, `cd /`, `ls`, then `cd c` enters `C:\`.
   At `/c`, `cd ..` goes back to `/`. Virtual paths use `/` regardless of the native display
   preference. Native drive and UNC inputs remain available.
+- `virtual-root-prompt` is optional. It uses the same prompt escapes as `PS1`
+  (for example, `\w` renders `/`). Use a TOML single-quoted string so
+  backslashes are passed through. It is ignored outside the virtual root and
+  when `virtual-drive-root = false`. At the virtual root, an external prompt
+  helper cannot run without a native working directory. Without an override,
+  Brush uses `PS1`, including an explicitly empty value.
 - Windows processes still use a real working directory inside a drive. The virtual root itself
   is not a Windows directory; enter a drive before running a program that needs one.
   Arguments to external programs are not automatically rewritten from virtual paths.
