@@ -188,7 +188,7 @@ what they would otherwise each reinvent:
 
 # Native Windows pseudo-terminal smoke
 
-On Windows with Python 3.12 and `pywinpty==2.0.10`, run:
+On Windows with Python 3.12 and `pywinpty==2.0.15`, run:
 
 ```powershell
 cargo test --locked -p brush-shell --test windows_path_tests
