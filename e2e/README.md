@@ -185,3 +185,16 @@ what they would otherwise each reinvent:
 | oh-my-git | our own suite in `oh-my-git/tests/` (pytest + direct PTY); upstream has no tests or releases, so the scripts are cloned at a pinned commit |
 | starship | our own suite in `starship/tests/` (pytest + direct PTY) |
 | zoxide | our own suite in `zoxide/tests/` (pytest + direct PTY) |
+
+# Native Windows pseudo-terminal smoke
+
+On Windows with Python 3.12 and `pywinpty==2.0.10`, run:
+
+```powershell
+cargo test --locked -p brush-shell --test windows_path_tests
+python e2e/windows_virtual_root.py target/debug/brush.exe
+```
+
+The ConPTY test uses only fixture rc and config files, and verifies the loaded
+startup script, configurable root prompt, input coloring, `/dev/null`,
+drive navigation, completion and `pwd` / `pwd -P` in real directories.
