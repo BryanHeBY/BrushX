@@ -115,8 +115,11 @@ virtual-root-prompt = 'brush:\w\$ '
 - `virtual-drive-root` defaults to true for ordinary Brush and false when invoked with `--sh`
   or `--posix` (an explicit value can override this). It exposes the available drives as
   lowercase directories under `/`. For example, `cd /`, `ls`, then `cd c` enters `C:\`.
-  At `/c`, `cd ..` goes back to `/`. Virtual paths use `/` regardless of the native display
-  preference. Native drive and UNC inputs remain available.
+  At `/c`, `cd ..` goes back to `/`. In a real directory, `pwd` and Brush's
+  built-in prompt display a drive-letter or UNC path (with home abbreviation
+  in the prompt as usual). At the virtual drive picker, they show `/`.
+  Path completion and globbing still honor explicitly typed virtual paths;
+  native drive and UNC inputs remain available.
 - `virtual-root-prompt` is optional. It uses the same prompt escapes as `PS1`
   (for example, `\w` renders `/`). Use a TOML single-quoted string so
   backslashes are passed through. It is ignored outside the virtual root and

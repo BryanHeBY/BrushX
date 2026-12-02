@@ -44,8 +44,9 @@ fn temp_target() -> anyhow::Result<(tempfile::TempDir, char)> {
 #[test]
 fn default_virtual_root_lists_and_enters_real_drives() -> anyhow::Result<()> {
     let (dir, drive) = temp_target()?;
-    let script =
-        format!("cd / && pwd && ls && cd {drive} && pwd && cmd.exe /d /c cd && cd .. && pwd");
+    let script = format!(
+        "cd / && pwd && ls && cd {drive} && pwd && pwd -P && cmd.exe /d /c cd && cd .. && pwd"
+    );
     let stdout = invoke(dir.path(), None, &script)?;
     let lines: Vec<_> = stdout.lines().collect();
     assert_eq!(lines.first(), Some(&"/"));
@@ -53,7 +54,14 @@ fn default_virtual_root_lists_and_enters_real_drives() -> anyhow::Result<()> {
         line.split_whitespace()
             .any(|word| word == drive.to_string())
     }));
-    assert!(lines.contains(&format!("/{drive}").as_str()));
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.eq_ignore_ascii_case(&format!("{drive}:/")))
+            .count(),
+        2,
+        "{stdout}",
+    );
     assert!(
         lines
             .iter()
@@ -78,11 +86,15 @@ fn globbing_and_completion_list_the_same_drive_root() -> anyhow::Result<()> {
     assert!(
         lines
             .iter()
-            .any(|line| line.strip_suffix('/') == Some(drive_dir.as_str()))
-            || lines.iter().filter(|line| **line == drive_dir).count() >= 2,
+            .any(|line| *line == drive_dir || line.strip_suffix('/') == Some(drive_dir.as_str())),
         "{stdout}"
     );
-    assert_eq!(lines.last(), Some(&drive_dir.as_str()));
+    assert!(
+        lines
+            .last()
+            .is_some_and(|line| line.eq_ignore_ascii_case(&format!("{drive}:/"))),
+        "{stdout}"
+    );
     Ok(())
 }
 
@@ -189,7 +201,9 @@ printf 'rc-loaded\n'
     assert!(stdout.lines().any(|line| line == "rc-loaded"), "{stdout}");
     assert!(stdout.lines().any(|line| line == "/"), "{stdout}");
     assert!(
-        stdout.lines().any(|line| line == format!("/{drive}")),
+        stdout
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case(&format!("{drive}:/"))),
         "{stdout}"
     );
     assert!(
@@ -205,7 +219,7 @@ printf 'rc-loaded\n'
 #[tokio::test]
 async fn explicit_virtual_root_prompt_never_changes_native_directory_prompts() -> anyhow::Result<()>
 {
-    let (dir, _) = temp_target()?;
+    let (dir, drive) = temp_target()?;
     let mut shell = brush_core::Shell::builder()
         .profile(brush_core::ProfileLoadBehavior::Skip)
         .rc(brush_core::RcLoadBehavior::Skip)
@@ -216,6 +230,7 @@ async fn explicit_virtual_root_prompt_never_changes_native_directory_prompts() -
         .set_global("PS1", brush_core::ShellVariable::new("native> "))?;
     let opts = shell.options_mut();
     opts.windows_virtual_root = true;
+    opts.windows_forward_slashes = true;
     opts.windows_virtual_root_prompt = Some(r"root \w> ".into());
     shell.set_working_dir(dir.path())?;
     assert_eq!(shell.compose_prompt().await?, "native> ");
@@ -235,5 +250,17 @@ async fn explicit_virtual_root_prompt_never_changes_native_directory_prompts() -
     shell.set_working_dir(dir.path())?;
     shell.options_mut().windows_virtual_root = false;
     assert_eq!(shell.compose_prompt().await?, "native> ");
+
+    shell.options_mut().windows_virtual_root = true;
+    shell
+        .env_mut()
+        .set_global("PS1", brush_core::ShellVariable::new(r"\w> "))?;
+    shell.set_working_dir(format!("/{drive}"))?;
+    assert!(
+        shell
+            .compose_prompt()
+            .await?
+            .eq_ignore_ascii_case(&format!("{drive}:/> "))
+    );
     Ok(())
 }

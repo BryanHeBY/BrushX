@@ -47,13 +47,6 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PwdCommand {
         }
 
         let options = context.shell.options();
-        #[cfg(windows)]
-        if options.windows_virtual_root
-            && let Some(path) = brush_core::path_display::virtual_drive(&cwd)
-        {
-            writeln!(context.stdout(), "{path}")?;
-            return Ok(ExecutionResult::success());
-        }
         let path = brush_core::path_display::native(&cwd.to_string_lossy(), options);
         writeln!(context.stdout(), "{path}")?;
 

@@ -179,6 +179,9 @@ fn format_current_working_directory(
     tilde_replaced: bool,
     basename: bool,
 ) -> String {
+    if shell.at_windows_virtual_root() {
+        return "/".to_owned();
+    }
     let mut working_dir_str = shell.working_dir().to_string_lossy().to_string();
 
     if tilde_replaced {
@@ -187,12 +190,6 @@ fn format_current_working_directory(
 
     if basename && let Some(filename) = Path::new(&working_dir_str).file_name() {
         working_dir_str = filename.to_string_lossy().to_string();
-    }
-
-    if (shell.at_windows_virtual_root() || !basename && !working_dir_str.starts_with('~'))
-        && let Some(path) = shell.windows_virtual_display_path()
-    {
-        return path;
     }
 
     crate::path_display::native(&working_dir_str, shell.options())

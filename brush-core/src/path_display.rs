@@ -1,13 +1,31 @@
 //! Formatting for shell-facing current-directory output. Never modifies OS paths.
 
 use crate::options::RuntimeOptions;
+use std::borrow::Cow;
 
 /// Render a path for the prompt or pwd, without changing the native value used by the shell.
 pub fn native(path: &str, options: &RuntimeOptions) -> String {
-    if crate::sys::fs::HAS_WINDOWS_DRIVES && options.windows_forward_slashes {
+    if !crate::sys::fs::HAS_WINDOWS_DRIVES {
+        return path.to_owned();
+    }
+
+    // Windows canonicalization returns a verbatim path. Use familiar drive
+    // and UNC spelling in shell output, without changing the actual OS path.
+    let path = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        Cow::Owned(format!(r"\\{unc}"))
+    } else if let Some(drive) = path.strip_prefix(r"\\?\")
+        && let [letter, b':', b'\\', ..] = drive.as_bytes()
+        && letter.is_ascii_alphabetic()
+    {
+        Cow::Borrowed(drive)
+    } else {
+        Cow::Borrowed(path)
+    };
+
+    if options.windows_forward_slashes {
         path.replace('\\', "/")
     } else {
-        path.to_owned()
+        path.into_owned()
     }
 }
 
