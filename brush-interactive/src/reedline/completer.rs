@@ -1,10 +1,14 @@
 use nu_ansi_term::{Color, Style};
 use std::borrow::BorrowMut;
 
+use crate::session::{
+    CompletionCandidate, ConfigVersion, EditSnapshot, SessionContributions, SessionExtensions,
+};
 use crate::{completion, refs};
 
 pub(crate) struct ReedlineCompleter<SE: brush_core::ShellExtensions> {
     pub shell: refs::ShellRef<SE>,
+    pub extensions: super::input_backend::ActiveExtensions,
 }
 
 impl<SE: brush_core::ShellExtensions> reedline::Completer for ReedlineCompleter<SE> {
@@ -18,6 +22,7 @@ impl<SE: brush_core::ShellExtensions> reedline::Completer for ReedlineCompleter<
 
 impl<SE: brush_core::ShellExtensions> ReedlineCompleter<SE> {
     async fn complete_async(&self, line: &str, pos: usize) -> Vec<reedline::Suggestion> {
+        let request = CompletionRequest::capture(&self.extensions, line, pos);
         let mut shell_guard = self.shell.lock().await;
         let shell = shell_guard.borrow_mut().as_mut();
         let completions = completion::complete_async(shell, line, pos).await;
@@ -29,13 +34,47 @@ impl<SE: brush_core::ShellExtensions> ReedlineCompleter<SE> {
         let delete_count = completions.delete_count;
         let options = completions.options;
 
-        completions
+        let mut suggestions: Vec<_> = completions
             .candidates
             .into_iter()
             .map(|candidate| {
                 Self::to_suggestion(line, candidate, insertion_index, delete_count, &options)
             })
-            .collect()
+            .collect();
+        if let Some(request) = request {
+            let original = suggestions
+                .iter()
+                .map(|value| {
+                    let mut text = value.value.clone();
+                    if value.append_whitespace {
+                        text.push(' ');
+                    }
+                    CompletionCandidate::new(value.span.start..value.span.end, text)
+                })
+                .collect::<Vec<_>>();
+            let Some(candidates) = request.finish(original.clone()) else {
+                return Vec::new();
+            };
+            suggestions = candidates
+                .into_iter()
+                .map(|candidate| {
+                    if let Some(index) = original.iter().position(|item| *item == candidate)
+                        && let Some(suggestion) = suggestions.get(index)
+                    {
+                        return suggestion.clone();
+                    }
+                    reedline::Suggestion {
+                        value: candidate.text,
+                        span: reedline::Span {
+                            start: candidate.replacement.start,
+                            end: candidate.replacement.end,
+                        },
+                        ..reedline::Suggestion::default()
+                    }
+                })
+                .collect();
+        }
+        suggestions
     }
 
     #[allow(
@@ -88,5 +127,68 @@ impl<SE: brush_core::ShellExtensions> ReedlineCompleter<SE> {
             display_override: None,
             append_whitespace,
         }
+    }
+}
+
+pub(super) struct CompletionRequest {
+    extensions: SessionExtensions,
+    configuration: ConfigVersion,
+    edit: EditSnapshot,
+    bundles: Vec<std::sync::Arc<SessionContributions>>,
+}
+
+impl CompletionRequest {
+    pub(super) fn capture(
+        active: &super::input_backend::ActiveExtensions,
+        text: &str,
+        cursor: usize,
+    ) -> Option<Self> {
+        let extensions = crate::session::lock(active).clone()?;
+        let edit = extensions.edit_snapshot()?;
+        if edit.text != text || edit.cursor != cursor {
+            return None;
+        }
+        let (configuration, bundles) = extensions.contributions();
+        Some(Self {
+            extensions,
+            configuration,
+            edit,
+            bundles,
+        })
+    }
+
+    pub(super) fn finish(
+        self,
+        mut candidates: Vec<CompletionCandidate>,
+    ) -> Option<Vec<CompletionCandidate>> {
+        for provider in self.bundles.iter().flat_map(|bundle| &bundle.completions) {
+            match provider(&self.edit, &candidates) {
+                Ok(replacement)
+                    if replacement.iter().all(|candidate| {
+                        self.edit.text.get(candidate.replacement.clone()).is_some()
+                    }) =>
+                {
+                    candidates = replacement;
+                }
+                Ok(_) => {
+                    tracing::debug!("interactive completion provider supplied invalid byte ranges");
+                }
+                Err(error) => tracing::debug!("interactive completion provider failed: {error}"),
+            }
+        }
+        let configuration = self.extensions.configuration();
+        let mut editor = self.extensions.editor();
+        if configuration.version != self.configuration
+            || editor
+                .snapshot
+                .as_ref()
+                .is_none_or(|edit| edit.version != self.edit.version)
+        {
+            return None;
+        }
+        editor.offer_completions(self.configuration, candidates.iter().cloned());
+        drop(editor);
+        drop(configuration);
+        Some(candidates)
     }
 }

@@ -274,7 +274,9 @@ pub use painting::{Painter, StyledText, TerminalTakenSignal};
 
 mod byte_buffer;
 mod engine;
-pub use engine::{EditorCommand, LineDisplay, MouseClickMode, Reedline, RepaintSignal};
+pub use engine::{
+    EditorCommand, HostEditHook, LineDisplay, MouseClickMode, Reedline, RepaintSignal,
+};
 
 #[cfg(feature = "system_clipboard")]
 mod paste_interceptor;

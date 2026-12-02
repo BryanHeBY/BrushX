@@ -371,6 +371,9 @@ pub struct Reedline {
     // Callback function that is called periodically while waiting for input.
     // Useful for processing external events (e.g., GUI updates) during idle time.
     idle_callback: Option<Box<dyn FnMut() + Send>>,
+    host_edit_hook: Option<HostEditHook>,
+    capture_submit_cursor: bool,
+    submit_cursor: Option<usize>,
 }
 
 /// A command to spawn a buffer editor. The arguments may contain template
@@ -624,6 +627,10 @@ fn is_pasted_newline(event: &Event) -> bool {
     )
 }
 
+/// A callback running between input events with access to the active editor.
+/// Return true to submit the current buffer without multiline validation.
+pub type HostEditHook = Box<dyn FnMut(&mut Reedline) -> bool + Send>;
+
 impl Reedline {
     /// Create a new [`Reedline`] engine with a local [`History`] that is not synchronized to a file:
     /// a [`FileBackedHistory`] without a file, kept in memory only.
@@ -701,6 +708,9 @@ impl Reedline {
             poll_interval: DEFAULT_POLL_INTERVAL,
             external_printer: None,
             idle_callback: None,
+            host_edit_hook: None,
+            capture_submit_cursor: false,
+            submit_cursor: None,
         }
     }
 
@@ -1461,6 +1471,71 @@ impl Reedline {
         self.pasted_region = None;
     }
 
+    /// Installs a callback invoked on the editing thread between input events.
+    /// A true return submits the current text without multiline validation.
+    pub fn set_host_edit_hook(&mut self, hook: Option<HostEditHook>) {
+        self.host_edit_hook = hook;
+    }
+
+    /// Records the byte cursor from the next successful submission for a host
+    /// that can return submitted text to the editor.
+    pub fn capture_submit_cursor(&mut self, capture: bool) {
+        self.capture_submit_cursor = capture;
+    }
+
+    /// Returns the recorded submission cursor and clears it.
+    pub fn take_submit_cursor(&mut self) -> Option<usize> {
+        self.submit_cursor.take()
+    }
+
+    /// Dismisses editor menus after the host replaces the completion configuration.
+    pub fn dismiss_host_completions(&mut self) {
+        self.deactivate_menus();
+    }
+
+    /// Replace a completion range, as one undoable edit, using the host
+    /// buffer's UTF-8 byte coordinates. Returns false for an invalid range.
+    pub fn insert_host_completion(&mut self, range: std::ops::Range<usize>, text: &str) -> bool {
+        let (buffer, _) = self.host_buffer();
+        if buffer.get(range.clone()).is_none() {
+            return false;
+        }
+        let (range, value) = if self.byte_oriented {
+            let encoded = self.editor.get_buffer();
+            // If the decoded view lost invalid bytes, its ranges cannot safely
+            // be mapped back into the original buffer.
+            if crate::byte_buffer::encode(&buffer) != encoded {
+                return false;
+            }
+            let position = |byte| {
+                encoded
+                    .char_indices()
+                    .nth(byte)
+                    .map_or(encoded.len(), |(index, _)| index)
+            };
+            (
+                position(range.start)..position(range.end),
+                crate::byte_buffer::encode(text),
+            )
+        } else {
+            (range, text.to_owned())
+        };
+        self.dismiss_host_completions();
+        crate::menu_functions::replace_in_buffer(
+            Some(crate::Suggestion {
+                value,
+                span: crate::Span {
+                    start: range.start,
+                    end: range.end,
+                },
+                ..crate::Suggestion::default()
+            }),
+            &mut self.editor,
+            None,
+        );
+        true
+    }
+
     /// Returns the text and the byte position for a host callback.
     pub fn host_buffer(&self) -> (String, usize) {
         let buffer = self.editor.get_buffer();
@@ -1579,6 +1654,7 @@ impl Reedline {
                 .as_ref()
                 .is_some_and(|printer| printer.needs_polling())
             || self.idle_callback.is_some()
+            || self.host_edit_hook.is_some()
     }
 
     /// Reset the per-call state at the start of a `read_line`, before anything
@@ -1609,6 +1685,7 @@ impl Reedline {
     /// Helper implementing the logic for [`Reedline::read_line()`] to be wrapped
     /// in a `raw_mode` context.
     fn read_line_helper(&mut self, prompt: &dyn Prompt) -> Result<Signal> {
+        self.submit_cursor = None;
         let suspended_state = self.begin_read();
         self.ordered_repaint = false;
         self.painter
@@ -1633,6 +1710,14 @@ impl Reedline {
                     self.suspended_state = Some(self.painter.state_before_suspension());
                     self.editor.reset_undo_stack();
                     return Ok(Signal::ExternalBreak(buffer));
+                }
+            }
+
+            if let Some(mut hook) = self.host_edit_hook.take() {
+                let submit = hook(self);
+                self.host_edit_hook = Some(hook);
+                if submit && let EventStatus::Exits(signal) = self.submit_buffer(prompt)? {
+                    return Ok(signal);
                 }
             }
 
@@ -3445,7 +3530,7 @@ impl Reedline {
 
     /// Repaint of either the buffer or the parts for reverse history search
     fn repaint(&mut self, prompt: &dyn Prompt) -> io::Result<()> {
-        // Repainting
+        prompt.prepare_render();
         if self.input_mode == InputMode::HistorySearch {
             self.history_search_paint(prompt)
         } else {
@@ -4212,7 +4297,10 @@ impl Reedline {
         // not stay active into the next line's editing.
         self.deactivate_menus();
         #[cfg_attr(not(feature = "system_clipboard"), allow(unused_mut))]
-        let mut buffer = self.host_buffer().0;
+        let (mut buffer, cursor) = self.host_buffer();
+        if self.capture_submit_cursor {
+            self.submit_cursor = Some(cursor);
+        }
         // Let an installed paste interceptor replace the line at submit (e.g.
         // expand paste-reference placeholders — the compact form is only for
         // composing). Done before the repaint below so reedline itself paints

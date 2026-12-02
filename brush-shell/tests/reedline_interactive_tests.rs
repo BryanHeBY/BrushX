@@ -2121,3 +2121,126 @@ fn reedline_ps2_exits_only_at_an_actual_terminal_continuation() -> anyhow::Resul
     assert!(matches!(status, WaitStatus::Exited(_, 8)), "{status:?}");
     Ok(())
 }
+
+#[cfg(reedline_backend)]
+#[path = "../examples/interactive_host.rs"]
+mod reference_host;
+
+#[cfg(reedline_backend)]
+#[test]
+fn embedded_host_child() -> anyhow::Result<()> {
+    if std::env::var_os("BRUSH_TEST_EMBEDDED_HOST").is_some() {
+        reference_host::main()?;
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", reedline_backend))]
+fn start_reference_host(home: &std::path::Path) -> anyhow::Result<ShellSession> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(["--exact", "embedded_host_child", "--nocapture"]);
+    command
+        .env("BRUSH_TEST_EMBEDDED_HOST", "1")
+        .env("TERM", "xterm-256color")
+        .env("HOME", home)
+        .env("HISTFILE", home.join("history"))
+        .env_remove("PROMPT_COMMAND")
+        .current_dir(home);
+
+    let child = Session::spawn(command)?;
+    let mut child = expectrl::session::log(child, std::io::stdout())?;
+    child.set_expect_timeout(Some(Duration::from_secs(10)));
+
+    Ok(child)
+}
+
+#[cfg(all(target_os = "linux", reedline_backend))]
+#[test]
+fn host_updates_live_prompt_and_submits_original_draft() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut child = start_reference_host(home.path())?;
+
+    expect_with_terminal_answers(&mut child, "host> ")?;
+    child.send("false")?;
+    expect_with_terminal_answers(&mut child, "false")?;
+    child.send("\x1b[D\x1b[D\x1b[D")?;
+    expect_with_terminal_answers(&mut child, "updated> ")?;
+    // Reedline saves the cursor between the two parts of the rendered buffer.
+    // The color is the default Brush style for the `false` builtin.
+    expect_with_terminal_answers(&mut child, "\x1b[1;32mfa\x1b[0m\x1b7\x1b[1;32mlse")?;
+    child.send("\r")?;
+    expect_with_terminal_answers(&mut child, "\x1b[?2004l")?;
+    expect_with_terminal_answers(&mut child, "updated> ")?;
+
+    child.send("ask '")?;
+    child.send("\x1bs")?;
+    expect_with_terminal_answers(&mut child, "\x1b[?2004l")?;
+    expect_with_terminal_answers(&mut child, "updated> ")?;
+
+    child.send("complete -W 'demo-visible demo-hidden' echo\r")?;
+    expect_with_terminal_answers(&mut child, "\x1b[?2004l")?;
+    expect_with_terminal_answers(&mut child, "updated> ")?;
+    child.send("echo demo-\t")?;
+    expect_with_terminal_answers(&mut child, "demo-visible")?;
+    child.send("\r")?;
+    expect_with_terminal_answers(&mut child, "\x1b[?2004l")?;
+    expect_with_terminal_answers(&mut child, "demo-visible\r\n")?;
+    expect_with_terminal_answers(&mut child, "updated> ")?;
+
+    child.send(r#"msg="two words"; printf 'data\n' | host-copy "$msg" > copied 2> errors"#)?;
+    child.send("\r")?;
+    expect_with_terminal_answers(&mut child, "\x1b[?2004l")?;
+    expect_with_terminal_answers(&mut child, "updated> ")?;
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("copied"))?,
+        "two words: data\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("errors"))?,
+        "host-copy received \"two words\"\n"
+    );
+
+    child.send("exit\r")?;
+    expect_with_terminal_answers(&mut child, "text: \"false\"")?;
+    expect_with_terminal_answers(&mut child, "exit_code: 1")?;
+    expect_with_terminal_answers(&mut child, "exit_code: 7")?;
+    expect_with_terminal_answers(&mut child, "host accepted \"ask '\"")?;
+    child.expect(expectrl::Eof)?;
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", reedline_backend))]
+#[test]
+fn host_observes_actual_foreground_stops_and_signals() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut child = start_reference_host(home.path())?;
+
+    expect_with_terminal_answers(&mut child, "host> ")?;
+    child.send("(exit 130)\r")?;
+    expect_with_terminal_answers(&mut child, "\x1b[?2004l")?;
+    expect_with_terminal_answers(&mut child, "host> ")?;
+
+    child.send(r#"sh -c 'printf "READY_%s\n" JOB; exec sleep 30'"#)?;
+    child.send("\r")?;
+    expect_with_terminal_answers(&mut child, "READY_JOB")?;
+    child.send("\x1a")?;
+    expect_with_terminal_answers(&mut child, "Stopped")?;
+    expect_with_terminal_answers(&mut child, "host> ")?;
+
+    child.send("fg\r")?;
+    expect_with_terminal_answers(&mut child, "\x1b[?2004l")?;
+    expect_with_terminal_answers(&mut child, "exec sleep 30")?;
+    child.send("\x03")?;
+    expect_with_terminal_answers(&mut child, "host> ")?;
+
+    child.send("exit\r")?;
+    expect_with_terminal_answers(&mut child, "text: \"(exit 130)\"")?;
+    expect_with_terminal_answers(&mut child, "exit_code: 130, control_flow: Normal")?;
+    expect_with_terminal_answers(&mut child, "stopped_jobs: [], terminating_signals: []")?;
+    expect_with_terminal_answers(&mut child, "stopped_jobs: [1], terminating_signals: []")?;
+    expect_with_terminal_answers(&mut child, "text: \"fg\"")?;
+    expect_with_terminal_answers(&mut child, "exit_code: 130, control_flow: Normal")?;
+    expect_with_terminal_answers(&mut child, "stopped_jobs: [], terminating_signals: [2]")?;
+    child.expect(expectrl::Eof)?;
+    Ok(())
+}

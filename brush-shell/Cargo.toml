@@ -59,6 +59,10 @@ name = "gen"
 path = "examples/gen.rs"
 required-features = ["schema"]
 
+[[example]]
+name = "interactive_host"
+required-features = ["reedline"]
+
 [[bench]]
 name = "shell"
 path = "benches/shell.rs"

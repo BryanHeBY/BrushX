@@ -29,6 +29,36 @@ impl InputBackend for MinimalInputBackend {
         prompt: InteractivePrompt,
         lazy_continuation: bool,
     ) -> Result<ReadResult, ShellError> {
+        Self::read_prompt(shell_ref, prompt, lazy_continuation, None).await
+    }
+
+    async fn read_line_in_session(
+        &mut self,
+        shell_ref: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        mut prompt: InteractivePrompt,
+        lazy_continuation: bool,
+        _snapshot: &crate::session::SessionSnapshot,
+        provided: crate::session::PromptOverride,
+    ) -> Result<ReadResult, ShellError> {
+        let continuation = provided.continuation.clone();
+        provided.apply(&mut prompt);
+        Self::read_prompt(
+            shell_ref,
+            prompt,
+            lazy_continuation,
+            continuation.as_deref(),
+        )
+        .await
+    }
+}
+
+impl MinimalInputBackend {
+    pub(crate) async fn read_prompt(
+        shell_ref: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+        lazy_continuation: bool,
+        continuation: Option<&str>,
+    ) -> Result<ReadResult, ShellError> {
         let stdin = std::io::stdin();
         let prompt = stdin.is_terminal().then_some(&prompt);
 
@@ -39,6 +69,7 @@ impl InputBackend for MinimalInputBackend {
             || Self::read_input_line(&mut stdin.lock()),
             &mut std::io::stderr(),
             lazy_continuation,
+            continuation,
             || {
                 loop {
                     if crate::hangup::requested() {
@@ -85,6 +116,7 @@ impl MinimalInputBackend {
             || Self::read_input_line(reader),
             writer,
             lazy_continuation,
+            None,
             || true,
         )
         .await
@@ -98,6 +130,7 @@ impl MinimalInputBackend {
         mut read_line: impl FnMut() -> Result<Option<String>, ShellError>,
         writer: &mut W,
         lazy_continuation: bool,
+        continuation: Option<&str>,
         mut wait_for_input: impl FnMut() -> bool,
     ) -> Result<ReadResult, ShellError> {
         let mut result = String::new();
@@ -107,7 +140,9 @@ impl MinimalInputBackend {
                 let to_display = if result.is_empty() {
                     prompt.prompt.clone()
                 } else {
-                    prompt.continuation(shell_ref, lazy_continuation).await?
+                    prompt
+                        .continuation(shell_ref, lazy_continuation, continuation)
+                        .await?
                 };
 
                 write!(writer, "{to_display}")?;

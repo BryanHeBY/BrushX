@@ -1,6 +1,12 @@
 use std::io::IsTerminal as _;
 use std::io::Write as _;
 use std::ops::ControlFlow;
+use std::time::{Instant, SystemTime};
+
+use crate::session::{
+    CommandId, CommandResult, CommandReturn, CommandStart, InputSource, SessionEvent,
+    SessionExtensions, Submission, SubmissionDecision,
+};
 
 use crate::InputBackend;
 use crate::InteractivePrompt;
@@ -72,6 +78,8 @@ pub struct InteractiveShell<'a, IB: InputBackend, SE: brush_core::ShellExtension
     _terminal_control: Option<brush_core::terminal::TerminalControl>,
     /// Options.
     options: InteractiveOptions,
+    extensions: Option<SessionExtensions>,
+    command_number: u64,
 }
 
 impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a, IB, SE> {
@@ -115,7 +123,17 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             terminal_integration,
             _terminal_control: terminal_control,
             options: options.clone(),
+            extensions: None,
+            command_number: 0,
         })
+    }
+
+    /// Enables host integration on this interactive session. Backends may
+    /// advertise additional capabilities via [`InputBackend`].
+    #[must_use]
+    pub fn with_extensions(mut self, extensions: SessionExtensions) -> Self {
+        self.extensions = Some(extensions);
+        self
     }
 
     /// Watches for SIGHUP and records it for the input backends. Only the recorded flag is set
@@ -156,8 +174,19 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let mut announce_exit = shell.options().interactive;
 
         shell.start_interactive_session()?;
-
+        let extensions = self
+            .extensions
+            .clone()
+            .filter(|_| shell.options().interactive);
+        if let Some(extensions) = &extensions {
+            extensions.emit(SessionEvent::Started(extensions.snapshot(&shell)));
+        }
         drop(shell);
+
+        if let Some(extensions) = &extensions {
+            self.input.set_session_extensions(Some(extensions.clone()));
+        }
+        let configured = std::mem::replace(&mut self.extensions, extensions);
 
         crate::hangup::reset();
         #[cfg(unix)]
@@ -165,9 +194,73 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         #[cfg(not(unix))]
         let hangup_watcher: Option<()> = None;
 
-        // Run commands until the shell exits or input ends. The loop yields its result
-        // rather than returning early on an error, so that the session still ends below.
-        let looped = loop {
+        let looped = self.run_input_loop(&mut announce_exit).await;
+
+        let mut shell = self.shell.lock().await;
+
+        // End the session whether or not the loop failed. Each step gets a chance to run even
+        // when an earlier one failed, and the loop's error is the one reported.
+        let ended = shell.end_interactive_session();
+
+        if announce_exit && !crate::hangup::requested() {
+            let _ = writeln!(shell.stderr(), "exit");
+        }
+
+        // Run on-exit operations (including an EXIT trap) before saving, so history changes the
+        // trap makes are included. A hangup's terminal may already be gone; that must not skip
+        // the save.
+        let exited = shell.on_exit().await;
+
+        if let Err(e) = shell.save_history() {
+            // N.B. This seems like the sort of thing that's worth being noisy about,
+            // but bash doesn't do that -- and probably for a reason.
+            tracing::debug!("couldn't save history: {e}");
+        }
+
+        // A shell that was hung up exits with 128 + SIGHUP once its history is safe.
+        if crate::hangup::requested() {
+            shell.set_last_exit_status(129);
+        }
+
+        if let Some(extensions) = &self.extensions {
+            extensions.emit(SessionEvent::Ended(extensions.snapshot(&shell)));
+        }
+        drop(shell);
+        if self.extensions.is_some() {
+            self.input.set_session_extensions(None);
+        }
+        self.extensions = configured;
+
+        #[cfg(unix)]
+        if let Some(watcher) = hangup_watcher {
+            watcher.abort();
+        }
+        #[cfg(not(unix))]
+        let _ = hangup_watcher;
+
+        if crate::hangup::requested() {
+            // The terminal may already be gone; a cleanup error must not turn the saved
+            // session into a generic failure. The exit status stays 128 + SIGHUP.
+            if let Err(e) = looped {
+                tracing::debug!("interactive loop error after hangup: {e}");
+            }
+            if let Err(e) = ended {
+                tracing::debug!("couldn't end interactive session after hangup: {e}");
+            }
+            if let Err(e) = exited {
+                tracing::debug!("on-exit error after hangup: {e}");
+            }
+        } else {
+            looped?;
+            ended?;
+            exited?;
+        }
+
+        Ok(())
+    }
+
+    async fn run_input_loop(&mut self, announce_exit: &mut bool) -> Result<(), ShellError> {
+        loop {
             // Share mode: bring in what other sessions have appended before drawing a prompt.
             if self.options.history_share {
                 let mut shell = self.shell.lock().await;
@@ -177,7 +270,8 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             }
 
             let result = match self.run_interactively_once().await {
-                Ok(result) => result,
+                Ok(Some(result)) => result,
+                Ok(None) => continue,
                 // A backend interrupted by the hangup reports the interruption as an error;
                 // the session still ends normally so history is saved and traps can run.
                 Err(_err) if crate::hangup::requested() => break Ok(()),
@@ -223,69 +317,16 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             }
 
             if self.shell.lock().await.options().exit_after_one_command {
-                announce_exit = false;
+                *announce_exit = false;
                 break Ok(());
             }
-        };
-
-        let mut shell = self.shell.lock().await;
-
-        // End the session whether or not the loop failed. Each step gets a chance to run even
-        // when an earlier one failed, and the loop's error is the one reported.
-        let ended = shell.end_interactive_session();
-
-        if announce_exit && !crate::hangup::requested() {
-            let _ = writeln!(shell.stderr(), "exit");
         }
-
-        // Run on-exit operations (including an EXIT trap) before saving, so history changes the
-        // trap makes are included. A hangup's terminal may already be gone; that must not skip
-        // the save.
-        let exited = shell.on_exit().await;
-
-        if let Err(e) = shell.save_history() {
-            // N.B. This seems like the sort of thing that's worth being noisy about,
-            // but bash doesn't do that -- and probably for a reason.
-            tracing::debug!("couldn't save history: {e}");
-        }
-
-        // A shell that was hung up exits with 128 + SIGHUP once its history is safe.
-        if crate::hangup::requested() {
-            shell.set_last_exit_status(129);
-        }
-
-        drop(shell);
-
-        #[cfg(unix)]
-        if let Some(watcher) = hangup_watcher {
-            watcher.abort();
-        }
-        #[cfg(not(unix))]
-        let _ = hangup_watcher;
-
-        if crate::hangup::requested() {
-            // The terminal may already be gone; a cleanup error must not turn the saved
-            // session into a generic failure. The exit status stays 128 + SIGHUP.
-            if let Err(e) = looped {
-                tracing::debug!("interactive loop error after hangup: {e}");
-            }
-            if let Err(e) = ended {
-                tracing::debug!("couldn't end interactive session after hangup: {e}");
-            }
-            if let Err(e) = exited {
-                tracing::debug!("on-exit error after hangup: {e}");
-            }
-        } else {
-            looped?;
-            ended?;
-            exited?;
-        }
-
-        Ok(())
     }
 
     /// Runs the interactive shell loop once, reading a single command from standard input.
-    async fn run_interactively_once(&mut self) -> Result<InteractiveExecutionResult, ShellError> {
+    async fn run_interactively_once(
+        &mut self,
+    ) -> Result<Option<InteractiveExecutionResult>, ShellError> {
         let mut shell = self.shell.lock().await;
 
         // Check for any completed jobs.
@@ -302,7 +343,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             if let ControlFlow::Break(exit) =
                 Self::run_pre_prompt_actions(&mut shell, &self.options).await?
             {
-                return Ok(InteractiveExecutionResult::Executed(exit));
+                return Ok(Some(InteractiveExecutionResult::Executed(exit)));
             }
 
             // Compose the prompt.
@@ -311,7 +352,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                 Err(err) => {
                     if let Some(result) = err.expansion_control_flow() {
                         shell.set_last_exit_status(result.exit_code.into());
-                        return Ok(InteractiveExecutionResult::Executed(result));
+                        return Ok(Some(InteractiveExecutionResult::Executed(result)));
                     }
                     return Err(err.into());
                 }
@@ -327,38 +368,56 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             InteractivePrompt::default()
         };
 
+        let snapshot = self
+            .extensions
+            .as_ref()
+            .map(|extensions| extensions.snapshot(&shell));
         drop(shell);
 
-        // Read input.
-        let read_result = match self
-            .input
-            .read_line_with_continuation(&self.shell, prompt, lazy_continuation)
-            .await
-        {
+        let read = if let Some((extensions, snapshot)) = self.extensions.as_ref().zip(snapshot) {
+            let mut provided = extensions.prompt(&snapshot);
+            let prefix = self.terminal_integration.pre_prompt();
+            if !prefix.is_empty() {
+                provided.decoration = Some((
+                    format!(
+                        "{prefix}{}",
+                        self.terminal_integration.report_cwd(&snapshot.working_dir)
+                    ),
+                    self.terminal_integration.post_prompt().into_owned(),
+                ));
+            }
+            extensions.emit(SessionEvent::Reading(snapshot.clone()));
+            self.input
+                .read_line_in_session(&self.shell, prompt, lazy_continuation, &snapshot, provided)
+                .await
+        } else {
+            self.input
+                .read_line_with_continuation(&self.shell, prompt, lazy_continuation)
+                .await
+        };
+
+        let read_result = match read {
             Err(ShellError::ShellError(err)) => {
                 if let Some(result) = err.expansion_control_flow() {
                     self.shell
                         .lock()
                         .await
                         .set_last_exit_status(result.exit_code.into());
-                    return Ok(InteractiveExecutionResult::Executed(result));
+                    return Ok(Some(InteractiveExecutionResult::Executed(result)));
                 }
                 return Err(err.into());
             }
             other => other?,
         };
         match read_result {
-            ReadResult::Input(read_result) => {
-                // We got a line of input -- execute it.
-                self.execute_line(read_result, true /* user input */).await
-            }
+            ReadResult::Input(read_result) => self.submit_line(read_result).await,
             ReadResult::BoundCommand(read_result) => {
                 // We got a line that was bound to keybindings; execute it.
-                self.execute_line(read_result, false /* user input */).await
+                self.execute_line(read_result, None).await.map(Some)
             }
             ReadResult::Eof => {
                 // We're done!
-                Ok(InteractiveExecutionResult::Eof)
+                Ok(Some(InteractiveExecutionResult::Eof))
             }
             ReadResult::Interrupted => {
                 // We were interrupted; report that appropriately.
@@ -368,7 +427,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                     .lock()
                     .await
                     .set_last_exit_status(result.exit_code.into());
-                Ok(InteractiveExecutionResult::Executed(result))
+                Ok(Some(InteractiveExecutionResult::Executed(result)))
             }
         }
     }
@@ -396,17 +455,56 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         Ok(prompt)
     }
 
+    async fn submit_line(
+        &mut self,
+        text: String,
+    ) -> Result<Option<InteractiveExecutionResult>, ShellError> {
+        let submission = self.input.take_submission_metadata();
+        let source = submission.map_or(InputSource::Enter, |metadata| metadata.source);
+        if let Some(extensions) = &self.extensions {
+            let (_, bundles) = extensions.contributions();
+            if let Some(handler) = bundles.iter().find_map(|bundle| bundle.submission.as_ref()) {
+                let snapshot = {
+                    let shell = self.shell.lock().await;
+                    extensions.snapshot(&shell)
+                };
+                let input = Submission {
+                    session: snapshot,
+                    source,
+                    text,
+                    input_version: submission.map(|metadata| metadata.version),
+                };
+                let decision = handler(&input).unwrap_or_else(|error| {
+                    tracing::debug!("interactive submission handler failed: {error}");
+                    SubmissionDecision::Bash
+                });
+                match decision {
+                    SubmissionDecision::Bash => {
+                        return self.execute_line(input.text, Some(source)).await.map(Some);
+                    }
+                    SubmissionDecision::Consumed => self.input.set_read_buffer(String::new(), 0),
+                    SubmissionDecision::KeepEditing => {
+                        let cursor =
+                            submission.map_or(input.text.len(), |metadata| metadata.cursor);
+                        self.input.set_read_buffer(input.text, cursor);
+                    }
+                }
+                return Ok(None);
+            }
+        }
+        self.execute_line(text, Some(source)).await.map(Some)
+    }
+
     /// Executes the given line of input.
     ///
     /// # Arguments
     ///
     /// * `read_result` - The line of input to execute.
-    /// * `user_input` - Whether the line came from direct user input (as opposed to a key binding,
-    ///   say).
+    /// * `source` - Origin for a direct submission. Bound shell commands have no submission source.
     async fn execute_line(
         &mut self,
         read_result: String,
-        user_input: bool,
+        source: Option<InputSource>,
     ) -> Result<InteractiveExecutionResult, ShellError> {
         let mut shell = self.shell.lock().await;
 
@@ -426,7 +524,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         // need to do a few more things before executing it. A hook that exited the shell
         // stands in for the command: the line never runs, and neither does the bookkeeping
         // below, which only matters to a shell that goes on to read another line.
-        if user_input
+        if source.is_some()
             && let ControlFlow::Break(exit) =
                 Self::run_pre_exec_actions(&mut shell, read_result.as_str(), &self.options).await?
         {
@@ -444,14 +542,56 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
 
         // Execute the command.
         let params = shell.default_exec_params();
+        let (params, process_observer) = if self.extensions.is_some() && source.is_some() {
+            let (params, observer) = params.observe_foreground();
+            (params, Some(observer))
+        } else {
+            (params, None)
+        };
         let source_info = brush_core::SourceInfo::from("main");
-        let result = match shell.run_string(read_result, &source_info, &params).await {
-            Ok(result) => Ok(InteractiveExecutionResult::Executed(result)),
-            Err(e) => Ok(InteractiveExecutionResult::Failed(e)),
+        let observation = self
+            .extensions
+            .as_ref()
+            .zip(source)
+            .map(|(extensions, source)| {
+                self.command_number += 1;
+                let command = CommandId(self.command_number);
+                extensions.emit(SessionEvent::CommandStarted(CommandStart {
+                    before: extensions.snapshot(&shell),
+                    command,
+                    source,
+                    text: read_result.clone(),
+                    started_at: SystemTime::now(),
+                }));
+                (extensions, command, Instant::now())
+            });
+        let execution = shell.run_string(read_result, &source_info, &params).await;
+        if let Some(((extensions, command, began), process_observer)) =
+            observation.zip(process_observer)
+        {
+            let elapsed = began.elapsed();
+            let foreground = process_observer.snapshot();
+            extensions.emit(SessionEvent::CommandReturned(CommandReturn {
+                after: extensions.snapshot(&shell),
+                command,
+                elapsed,
+                result: match &execution {
+                    Ok(result) => CommandResult::Returned {
+                        exit_code: result.exit_code.into(),
+                        control_flow: result.next_control_flow,
+                    },
+                    Err(_) => CommandResult::Failed,
+                },
+                foreground,
+            }));
+        }
+        let result = match execution {
+            Ok(result) => InteractiveExecutionResult::Executed(result),
+            Err(error) => InteractiveExecutionResult::Failed(error),
         };
 
         self.terminal_integration
-            .on_post_exec_command(result.as_ref().map_or(1, i32::from))?;
+            .on_post_exec_command(i32::from(&result))?;
 
         // Update cumulative line counter based on actual lines in the command.
         shell.increment_interactive_line_offset(line_count);
@@ -472,7 +612,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             self.input.set_read_buffer(updated_buffer, updated_cursor);
         }
 
-        result
+        Ok(result)
     }
 
     /// Runs pre-prompt actions. Breaks with the result of one that exited the shell.
@@ -611,6 +751,120 @@ mod tests {
         assert!(interactive.run_interactively().await.is_err());
         assert!(shell.lock().await.call_stack().is_empty());
 
+        Ok(())
+    }
+    struct SubmittedInput(Option<String>);
+
+    impl InputBackend for SubmittedInput {
+        #[allow(clippy::unused_async_trait_impl, reason = "a test double")]
+        async fn read_line(
+            &mut self,
+            _shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+            _prompt: InteractivePrompt,
+        ) -> Result<ReadResult, ShellError> {
+            Ok(self.0.take().map_or(ReadResult::Eof, ReadResult::Input))
+        }
+    }
+
+    #[tokio::test]
+    async fn session_reports_failure_and_survives_closed_observer() -> Result<(), ShellError> {
+        let shell = brush_core::Shell::builder()
+            .interactive(true)
+            .profile(brush_core::ProfileLoadBehavior::Skip)
+            .rc(brush_core::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+        let shell = std::sync::Arc::new(tokio::sync::Mutex::new(shell));
+        let mut input = SubmittedInput(Some("bad syntax )".to_owned()));
+        let extensions = SessionExtensions::new();
+        let mut events = extensions
+            .subscribe(std::num::NonZeroUsize::new(8).ok_or(ShellError::UnexpectedInputFailure)?);
+        drop(extensions.subscribe(std::num::NonZeroUsize::MIN));
+        InteractiveShell::new(&shell, &mut input, &InteractiveOptions::default())?
+            .with_extensions(extensions)
+            .run_interactively()
+            .await?;
+
+        let mut observed = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            observed.push(event);
+        }
+        assert!(
+            matches!(
+                observed.iter().map(AsRef::as_ref).collect::<Vec<_>>().as_slice(),
+                [
+                    SessionEvent::Started(_),
+                    SessionEvent::Reading(_),
+                    SessionEvent::CommandStarted(start),
+                    SessionEvent::CommandReturned(end),
+                    SessionEvent::Reading(_),
+                    SessionEvent::Ended(_),
+                ] if start.command == end.command && start.text == "bad syntax )"
+                    && matches!(end.result, CommandResult::Returned { exit_code: 2, .. })
+            ),
+            "{observed:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn host_consumption_and_errors_respect_shell_execution_boundaries()
+    -> Result<(), ShellError> {
+        use crate::session::{HostError, SessionContributions};
+
+        struct Inputs(std::collections::VecDeque<ReadResult>);
+
+        impl InputBackend for Inputs {
+            #[allow(clippy::unused_async_trait_impl, reason = "a test double")]
+            async fn read_line(
+                &mut self,
+                _shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+                _prompt: InteractivePrompt,
+            ) -> Result<ReadResult, ShellError> {
+                Ok(self.0.pop_front().unwrap_or(ReadResult::Eof))
+            }
+        }
+
+        let shell = brush_core::Shell::builder()
+            .interactive(true)
+            .profile(brush_core::ProfileLoadBehavior::Skip)
+            .rc(brush_core::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+        let shell = std::sync::Arc::new(tokio::sync::Mutex::new(shell));
+        let mut input = Inputs(
+            [
+                ReadResult::Input("HOST_ONLY=1".to_owned()),
+                ReadResult::BoundCommand("BOUND=1".to_owned()),
+                ReadResult::Input("BASH_FALLBACK=1".to_owned()),
+            ]
+            .into(),
+        );
+        let extensions = SessionExtensions::new();
+        let bundle = SessionContributions {
+            submission: Some(std::sync::Arc::new(|submission| {
+                match submission.text.as_str() {
+                    "HOST_ONLY=1" => Ok(SubmissionDecision::Consumed),
+                    "BASH_FALLBACK=1" => Err(HostError("fall back to Bash".to_owned())),
+                    _ => Ok(SubmissionDecision::KeepEditing),
+                }
+            })),
+            ..SessionContributions::default()
+        };
+        assert!(
+            extensions
+                .register(extensions.config_version(), bundle)
+                .is_ok()
+        );
+        InteractiveShell::new(&shell, &mut input, &InteractiveOptions::default())?
+            .with_extensions(extensions)
+            .run_interactively()
+            .await?;
+
+        let shell = shell.lock().await;
+        assert!(shell.env_str("HOST_ONLY").is_none());
+        assert_eq!(shell.env_str("BOUND").as_deref(), Some("1"));
+        assert_eq!(shell.env_str("BASH_FALLBACK").as_deref(), Some("1"));
         Ok(())
     }
 }

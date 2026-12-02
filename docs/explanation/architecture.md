@@ -70,10 +70,25 @@ without its front end. Keep that in mind when deciding what to export.
   register them, or enable and disable them. How it stores them is private, so
   that can change (to share them between a shell and its subshells, say) without
   changing the API.
+- Hosts can register groups of runtime builtins through the same registry.
+  Builtins in a group use one adapter and run with the invocation's
+  `ExecutionContext`. The registry checks ownership when replacing or removing a
+  group, and subshells get independent copies of registrations.
 - State a builtin keeps between invocations (as `getopts`'s place in its arguments)
   lives in the shell, kept by its type (`ExecutionContext::state_mut`), and is cloned
   with the shell, so it follows subshell rules as a variable does. A program embedding
   the shell can set it beforehand (`Shell::set_builtin_state`).
+
+## Embedded interactive sessions
+
+The front end owns the input state and can expose versioned edit snapshots and
+accept editor actions on the editing thread. An embedder can opt into
+[interactive session extensions](../reference/interactive-host.md) to observe
+foreground execution or provide prompt, submission, highlighting, completion,
+and key behavior. The front end captures owned shell facts at the relevant
+boundaries. Core supplies native process wait observations with execution
+parameters. A host can correlate those facts with the terminal bytes it
+observes separately.
 
 ## Layering principles
 

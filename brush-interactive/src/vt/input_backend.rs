@@ -105,13 +105,59 @@ impl<T: Terminal> InputBackend for VtInputBackend<T> {
         prompt: InteractivePrompt,
         lazy_continuation: bool,
     ) -> Result<ReadResult, ShellError> {
+        self.read_prompt(shell, prompt, lazy_continuation, None)
+            .await
+    }
+
+    async fn read_line_in_session(
+        &mut self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        mut prompt: InteractivePrompt,
+        lazy_continuation: bool,
+        _snapshot: &crate::session::SessionSnapshot,
+        provided: crate::session::PromptOverride,
+    ) -> Result<ReadResult, ShellError> {
+        let continuation = provided.continuation.clone();
+        provided.apply(&mut prompt);
+        self.read_prompt(shell, prompt, lazy_continuation, continuation.as_deref())
+            .await
+    }
+
+    fn extension_capabilities(&self) -> crate::InputCapabilities {
+        crate::InputCapabilities {
+            restore_draft: self.terminal.is_terminal(),
+            ..Default::default()
+        }
+    }
+
+    fn get_read_buffer(&self) -> Option<(String, usize)> {
+        self.reader.bound_line.clone()
+    }
+
+    fn set_read_buffer(&mut self, buffer: String, cursor: usize) {
+        self.reader.next_line = Some((buffer, cursor));
+    }
+}
+
+impl<T: Terminal> VtInputBackend<T> {
+    async fn read_prompt(
+        &mut self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+        lazy_continuation: bool,
+        continuation: Option<&str>,
+    ) -> Result<ReadResult, ShellError> {
         self.reader.bound_line = None;
 
         // Without a terminal, there's nothing to edit on; just read lines.
         if !self.terminal.is_terminal() {
-            return crate::MinimalInputBackend
-                .read_line_with_continuation(shell, prompt, lazy_continuation)
-                .await;
+            return crate::MinimalInputBackend::read_prompt(
+                shell,
+                prompt,
+                lazy_continuation,
+                continuation,
+            )
+            .await;
         }
 
         let mut terminal = RawMode::enable(&mut self.terminal)?;
@@ -123,6 +169,7 @@ impl<T: Terminal> InputBackend for VtInputBackend<T> {
                 &mut *terminal,
                 &mut std::io::stderr(),
                 lazy_continuation,
+                continuation,
             )
             .await;
         let restored = terminal.restore();
@@ -130,14 +177,6 @@ impl<T: Terminal> InputBackend for VtInputBackend<T> {
         let result = result?;
         restored?;
         Ok(result)
-    }
-
-    fn get_read_buffer(&self) -> Option<(String, usize)> {
-        self.reader.bound_line.clone()
-    }
-
-    fn set_read_buffer(&mut self, buffer: String, cursor: usize) {
-        self.reader.next_line = Some((buffer, cursor));
     }
 }
 

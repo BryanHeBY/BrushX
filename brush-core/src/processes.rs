@@ -7,8 +7,10 @@ use futures::FutureExt;
 use crate::{ExecutionResult, error, openfiles::OpenFiles, sys};
 
 /// A waitable future that will yield the results of a child process's execution.
-pub(crate) type WaitableChildProcess = std::pin::Pin<
-    Box<dyn futures::Future<Output = Result<ExecutionResult, std::io::Error>> + Send>,
+type WaitableChildProcess = std::pin::Pin<
+    Box<
+        dyn futures::Future<Output = Result<(ExecutionResult, Option<i32>), std::io::Error>> + Send,
+    >,
 >;
 
 /// Tracks a child process being awaited.
@@ -33,30 +35,25 @@ impl ChildProcess {
     pub fn from_future(
         future: impl futures::Future<Output = Result<ExecutionResult, std::io::Error>> + Send + 'static,
     ) -> Self {
-        Self {
-            exec_future: std::sync::Mutex::new(Box::pin(future)),
-            pid: None,
-            pgid: None,
-        }
+        Self::with_completion(
+            future.map(|result| result.map(|value| (value, None))),
+            None,
+            None,
+        )
     }
 
-    /// Marks the process as a native child of the shell's, with the given IDs: job
-    /// control signals it, and waiting for it notices when it stops.
-    ///
-    /// # Arguments
-    ///
-    /// * `pid` - The process ID, if known.
-    /// * `pgid` - The process group ID, if the process has one.
-    #[allow(dead_code, reason = "unused on platforms that can't start processes")]
-    #[must_use]
-    pub(crate) const fn native_child(
-        mut self,
+    pub(crate) fn with_completion(
+        future: impl futures::Future<Output = Result<(ExecutionResult, Option<i32>), std::io::Error>>
+        + Send
+        + 'static,
         pid: Option<sys::process::ProcessId>,
         pgid: Option<sys::process::ProcessId>,
     ) -> Self {
-        self.pid = pid;
-        self.pgid = pgid;
-        self
+        Self {
+            exec_future: std::sync::Mutex::new(Box::pin(future)),
+            pid,
+            pgid,
+        }
     }
 
     /// Returns the process's ID, if it's a native process of the shell's.
@@ -71,6 +68,12 @@ impl ChildProcess {
 
     /// Waits for the process to exit.
     pub async fn wait(&mut self) -> Result<ProcessWaitResult, error::Error> {
+        self.wait_with_signal().await.map(|(outcome, _)| outcome)
+    }
+
+    pub(crate) async fn wait_with_signal(
+        &mut self,
+    ) -> Result<(ProcessWaitResult, Option<i32>), error::Error> {
         #[allow(unused_mut, reason = "only mutated on some platforms")]
         let mut sigtstp = sys::signal::tstp_signal_listener()?;
         #[allow(unused_mut, reason = "only mutated on some platforms")]
@@ -81,26 +84,27 @@ impl ChildProcess {
         if let Some(pid) = self.pid
             && sys::signal::poll_for_stopped_child(pid)?
         {
-            return Ok(ProcessWaitResult::Stopped);
+            return Ok((ProcessWaitResult::Stopped, None));
         }
 
         #[allow(clippy::ignored_unit_patterns)]
         loop {
             tokio::select! {
                 output = self.exec_future.get_mut().unwrap_or_else(PoisonError::into_inner) => {
-                    break Ok(ProcessWaitResult::Completed(output?))
+                    let (result, signal) = output?;
+                    break Ok((ProcessWaitResult::Completed(result), signal))
                 },
                 // Only this child's stop counts: another wait may be under way at the same time
                 // (e.g., a background job's), for a child of its own, and the terminal's stop
                 // may reach the shell without stopping this child.
                 _ = sigtstp.recv() => {
                     if self.poll_for_stop()? {
-                        break Ok(ProcessWaitResult::Stopped);
+                        break Ok((ProcessWaitResult::Stopped, None));
                     }
                 },
                 _ = sigchld.recv() => {
                     if self.poll_for_stop()? {
-                        break Ok(ProcessWaitResult::Stopped);
+                        break Ok((ProcessWaitResult::Stopped, None));
                     }
                 },
                 _ = sys::signal::await_ctrl_c() => {
@@ -127,7 +131,7 @@ impl ChildProcess {
             .unwrap_or_else(PoisonError::into_inner);
         checkable_future
             .now_or_never()
-            .map(|result| result.map_err(Into::into))
+            .map(|result| result.map(|(value, _)| value).map_err(Into::into))
     }
 }
 

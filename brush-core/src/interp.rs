@@ -44,32 +44,68 @@ pub struct ExecutionParameters {
     /// Whether `errexit` (exit on error) behavior should be
     /// suppressed in this execution context. Defaults to `false`.
     pub suppress_errexit: bool,
+    reporting: Option<Arc<ExecutionReporting>>,
+}
+
+#[derive(Clone, Default)]
+struct ExecutionReporting {
     /// Treat an unavailable external process as an ordinary failure in a
     /// prompt hook, without reporting it on every synthetic-root redraw.
     prompt_blocked_external: Option<Arc<AtomicBool>>,
+    foreground: Option<crate::results::ForegroundObservation>,
 }
 
 impl ExecutionParameters {
+    fn reporting_mut(&mut self) -> &mut ExecutionReporting {
+        Arc::make_mut(self.reporting.get_or_insert_with(Arc::default))
+    }
+
+    /// Collects actual foreground process wait outcomes during one execution.
+    /// Use the returned handle to read the facts once execution returns.
+    pub fn observe_foreground(mut self) -> (Self, crate::results::ForegroundObservation) {
+        let observation = crate::results::ForegroundObservation::default();
+        self.reporting_mut().foreground = Some(observation.clone());
+        (self, observation)
+    }
+
+    fn foreground_observation(&self) -> Option<&crate::results::ForegroundObservation> {
+        self.reporting.as_ref()?.foreground.as_ref()
+    }
+
+    pub(crate) fn note_signal(&self, signal: Option<i32>) {
+        if let Some((observation, signal)) = self.foreground_observation().zip(signal) {
+            observation.lock().terminating_signals.push(signal);
+        }
+    }
+
+    pub(crate) fn note_stopped_job(&self, id: usize) {
+        if let Some(observation) = self.foreground_observation() {
+            observation.lock().stopped_jobs.push(id);
+        }
+    }
+
     /// Mark an automatic prompt or hook evaluation, not a typed command.
     #[must_use]
     pub fn for_prompt_hook(mut self) -> Self {
-        self.prompt_blocked_external
-            .get_or_insert_with(Arc::default);
+        if self.prompt_blocked_external().is_none() {
+            self.reporting_mut().prompt_blocked_external = Some(Arc::default());
+        }
         self
     }
 
+    fn prompt_blocked_external(&self) -> Option<&AtomicBool> {
+        self.reporting.as_ref()?.prompt_blocked_external.as_deref()
+    }
+
     pub(crate) fn note_blocked_prompt_command(&self) -> bool {
-        self.prompt_blocked_external
-            .as_ref()
-            .is_some_and(|blocked| {
-                blocked.store(true, Ordering::Relaxed);
-                true
-            })
+        self.prompt_blocked_external().is_some_and(|blocked| {
+            blocked.store(true, Ordering::Relaxed);
+            true
+        })
     }
 
     pub(crate) fn prompt_command_was_blocked(&self) -> bool {
-        self.prompt_blocked_external
-            .as_ref()
+        self.prompt_blocked_external()
             .is_some_and(|blocked| blocked.load(Ordering::Relaxed))
     }
 
@@ -334,6 +370,9 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     // Clone the inputs.
     let mut cloned_shell = shell.clone();
     let mut cloned_params = params.clone();
+    if cloned_params.foreground_observation().is_some() {
+        cloned_params.reporting_mut().foreground = None;
+    }
     let cloned_ao_list = ao_list.clone();
 
     // Mark the child shell as not interactive; we don't want it messing with the terminal too much.
@@ -638,7 +677,9 @@ async fn wait_for_pipeline_processes_and_update_status(
         let wait_result = if !stopped_children.is_empty() {
             child.poll().await?
         } else {
-            child.wait().await?
+            let (result, signal) = child.wait_with_signal().await?;
+            params.note_signal(signal);
+            result
         };
 
         match wait_result {
@@ -686,6 +727,7 @@ async fn wait_for_pipeline_processes_and_update_status(
             jobs::JobState::Stopped,
         ));
 
+        params.note_stopped_job(job.id);
         let formatted = job.to_string();
 
         // N.B. We use the '\r' to overwrite any ^Z output.

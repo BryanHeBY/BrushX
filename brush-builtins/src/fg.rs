@@ -30,7 +30,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for FgCommand {
                 job.move_to_foreground()?;
                 writeln!(stdout, "{}", job.command_line)?;
 
-                let result = job.wait().await?;
+                let result = job.wait_foreground(&context.params).await?;
                 if is_interactive {
                     sys::terminal::move_self_to_foreground()?;
                 }
@@ -56,7 +56,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for FgCommand {
                 job.move_to_foreground()?;
                 writeln!(stdout, "{}", job.command_line)?;
 
-                let result = job.wait().await?;
+                let result = job.wait_foreground(&context.params).await?;
                 if is_interactive {
                     sys::terminal::move_self_to_foreground()?;
                 }

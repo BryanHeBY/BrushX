@@ -811,10 +811,11 @@ impl ReadlineSession {
 
     async fn complete(
         &mut self,
-        shell: &mut brush_core::Shell<impl brush_core::ShellExtensions>,
+        shell: &refs::ShellRef<impl brush_core::ShellExtensions>,
         current: &Buffer,
         action: Action,
         use_color: bool,
+        extensions: &super::input_backend::ActiveExtensions,
     ) -> Option<Buffer> {
         self.history = None;
         let menu = matches!(action, Action::MenuForward | Action::MenuBackward);
@@ -824,7 +825,50 @@ impl ReadlineSession {
         self.cycle = None;
         self.listing.dismiss();
 
-        let values = completion::complete_async(shell, &current.text, current.cursor).await;
+        let request =
+            super::completer::CompletionRequest::capture(extensions, &current.text, current.cursor);
+        let mut values = {
+            let mut shell = shell.lock().await;
+            completion::complete_async(&mut *shell, &current.text, current.cursor).await
+        };
+        let range = values.insertion_index..values.insertion_index + values.delete_count;
+        if let Some(request) = request {
+            use crate::session::CompletionCandidate;
+            let original = std::mem::take(&mut values.candidates)
+                .into_iter()
+                .map(|text| CompletionCandidate::new(range.clone(), text))
+                .collect();
+            let candidates = request.finish(original)?;
+            if let [only] = candidates.as_slice()
+                && only.replacement != range
+                && !matches!(action, Action::ListCompletions)
+            {
+                return Some(current.replace(
+                    only.replacement.start,
+                    only.replacement.len(),
+                    &only.text,
+                ));
+            }
+            // The Readline prefix/listing helpers use a shared replacement
+            // range. Other ranges are still available through the host list.
+            values.candidates = candidates
+                .into_iter()
+                .filter_map(|candidate| (candidate.replacement == range).then_some(candidate.text))
+                .collect();
+        }
+        let shell = shell.lock().await;
+        self.apply_completions(&shell, current, action, use_color, values)
+    }
+
+    fn apply_completions(
+        &mut self,
+        shell: &brush_core::Shell<impl brush_core::ShellExtensions>,
+        current: &Buffer,
+        action: Action,
+        use_color: bool,
+        values: brush_core::completion::Completions,
+    ) -> Option<Buffer> {
+        let menu = matches!(action, Action::MenuForward | Action::MenuBackward);
         if matches!(action, Action::ListCompletions) {
             if !values.candidates.is_empty() {
                 self.listing
@@ -892,6 +936,12 @@ impl ReadlineSession {
         result
     }
 
+    pub(super) fn invalidate_completion(&mut self) {
+        self.cycle = None;
+        self.last_completion = None;
+        self.listing.dismiss();
+    }
+
     pub(super) fn bell(&self) {
         use std::io::Write as _;
         let mut terminal = std::io::stderr();
@@ -945,6 +995,7 @@ pub(super) fn install<SE: brush_core::ShellExtensions>(
     shell: &refs::ShellRef<SE>,
     shared: &Session,
     use_color: bool,
+    extensions: &super::input_backend::ActiveExtensions,
 ) -> reedline::Reedline {
     for action in Action::ALL {
         let menu = ActionMenu {
@@ -954,6 +1005,7 @@ pub(super) fn install<SE: brush_core::ShellExtensions>(
             shell: shell.clone(),
             action,
             use_color,
+            extensions: extensions.clone(),
         };
         let menu = if matches!(
             action,
@@ -1005,6 +1057,7 @@ struct ActionMenu<SE: brush_core::ShellExtensions> {
     shell: refs::ShellRef<SE>,
     action: Action,
     use_color: bool,
+    extensions: super::input_backend::ActiveExtensions,
 }
 
 impl<SE: brush_core::ShellExtensions> reedline::Menu for ActionMenu<SE> {
@@ -1030,31 +1083,36 @@ impl<SE: brush_core::ShellExtensions> reedline::Menu for ActionMenu<SE> {
         let mut shared = self.shared.lock();
         if let Some((next, undo)) = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                let mut shell = self.shell.lock().await;
-                let result = match self.action {
+                match self.action {
                     Action::ArrowHistoryBackward
                     | Action::ArrowHistoryForward
                     | Action::HistoryBackward
                     | Action::HistoryForward
                     | Action::PreviousHistory
                     | Action::NextHistory => {
+                        let shell = self.shell.lock().await;
                         let history = shell.history()?;
                         if shared.browse_suggestion(&current, history, self.action) {
                             return None;
                         }
                         let revision = editor.line_buffer().text_revision();
                         let next = shared.search(&current, revision, history, self.action)?;
+                        drop(shell);
                         Some((next, reedline::UndoBehavior::HistoryNavigation))
                     }
                     _ => {
                         let next = shared
-                            .complete(&mut shell, &current, self.action, self.use_color)
+                            .complete(
+                                &self.shell,
+                                &current,
+                                self.action,
+                                self.use_color,
+                                &self.extensions,
+                            )
                             .await?;
                         Some((next, reedline::UndoBehavior::CreateUndoPoint))
                     }
-                };
-                drop(shell);
-                result
+                }
             })
         }) {
             next.apply(editor, undo);

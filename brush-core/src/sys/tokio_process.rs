@@ -45,10 +45,16 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         ProcessGroup::New { .. } | ProcessGroup::NewSession => pid,
     };
 
-    let exited = child
-        .wait_with_output()
-        .map(|output| output.map(ExecutionResult::from));
-    Ok(ChildProcess::from_future(exited).native_child(pid, pgid))
+    let exited = child.wait_with_output().map(|output| {
+        output.map(|output| {
+            #[cfg(unix)]
+            let signal = std::os::unix::process::ExitStatusExt::signal(&output.status);
+            #[cfg(not(unix))]
+            let signal = None;
+            (ExecutionResult::from(output), signal)
+        })
+    });
+    Ok(ChildProcess::with_completion(exited, pid, pgid))
 }
 
 /// Replaces the current process with a new one. Returns only if that fails, with

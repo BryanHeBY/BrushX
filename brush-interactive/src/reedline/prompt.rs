@@ -76,6 +76,12 @@ pub(super) struct ReadlinePrompt<'a> {
     pub expand_continuation: &'a (dyn Fn() -> Result<String, crate::ShellError> + Sync),
     pub continuation: std::cell::RefCell<Option<Result<String, crate::ShellError>>>,
     pub lazy_continuation: bool,
+    pub host_prompt: Option<(
+        &'a std::sync::Mutex<crate::session::PromptOverride>,
+        &'a crate::session::SessionExtensions,
+    )>,
+    pub frame_styles: &'a super::highlighter::FrameStyles,
+    pub display: std::cell::RefCell<crate::session::PromptOverride>,
 }
 
 impl ReadlinePrompt<'_> {
@@ -105,9 +111,42 @@ fn mode_text(text: &str) -> String {
 }
 
 impl reedline::Prompt for ReadlinePrompt<'_> {
+    fn prepare_render(&self) {
+        if let Some((provided, extensions)) = self.host_prompt {
+            let mut display = crate::session::lock(provided).clone();
+            let config = extensions.configuration();
+            if display.version != config.version {
+                // The editing thread will compute the new provider output before
+                // its next draw. Meanwhile use the shell's prepared prompt.
+                display.left = None;
+                display.right = None;
+                display.continuation = None;
+            }
+            display.overlay(config.display.prompt.clone());
+            let styles = super::highlighter::Styles {
+                syntax_highlighting: config.display.syntax_highlighting,
+                providers: config
+                    .contributions
+                    .iter()
+                    .flat_map(|(_, bundle)| bundle.highlights.iter().cloned())
+                    .collect(),
+            };
+            drop(config);
+            *crate::session::lock(self.frame_styles) = std::sync::Arc::new(styles);
+            self.display.replace(display);
+        }
+    }
+
     fn render_prompt_left(&self) -> std::borrow::Cow<'_, str> {
         use reedline::{EditMode as _, PromptEditMode, PromptViMode};
-        let prompt = self.prompt.render_prompt_left();
+        let display = self.display.borrow();
+        let replacement = display.left.clone().map(|left| display.render_left(left));
+        drop(display);
+        let prompt = match replacement {
+            Some(value) if value.starts_with('\n') => format!(" {value}").into(),
+            Some(value) => value.into(),
+            None => self.prompt.render_prompt_left(),
+        };
         if !self.options.show_mode_in_prompt {
             return prompt;
         }
@@ -125,7 +164,10 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
     }
 
     fn render_prompt_right(&self) -> std::borrow::Cow<'_, str> {
-        self.prompt.render_prompt_right()
+        self.display.borrow().right.clone().map_or_else(
+            || self.prompt.render_prompt_right(),
+            std::borrow::Cow::Owned,
+        )
     }
 
     fn render_prompt_indicator(&self, mode: reedline::PromptEditMode) -> std::borrow::Cow<'_, str> {
@@ -133,6 +175,9 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
     }
 
     fn render_prompt_multiline_indicator(&self) -> std::borrow::Cow<'_, str> {
+        if let Some(value) = self.display.borrow().continuation.clone() {
+            return value.into();
+        }
         if !self.lazy_continuation {
             return self.prompt.render_prompt_multiline_indicator();
         }

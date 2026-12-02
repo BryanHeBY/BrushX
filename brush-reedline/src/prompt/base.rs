@@ -266,6 +266,10 @@ impl IntoDiscriminant for PromptEditMode {
 /// Implementors have to provide [`str`]-based content which will be
 /// displayed before the `LineBuffer` is drawn.
 pub trait Prompt: Send {
+    /// Called once before a draw. Dynamic prompts can capture a consistent
+    /// display snapshot for all render methods in that draw.
+    fn prepare_render(&self) {}
+
     /// Provide content of the left full prompt
     fn render_prompt_left(&self) -> Cow<'_, str>;
     /// Provide content of the right full prompt

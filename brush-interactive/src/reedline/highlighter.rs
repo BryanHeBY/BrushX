@@ -1,4 +1,7 @@
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
+};
 
 use crate::styles::kind_to_style;
 use crate::{highlighting, refs};
@@ -7,7 +10,17 @@ use nu_ansi_term::Style;
 pub(crate) struct ReedlineHighlighter<SE: brush_core::ShellExtensions> {
     pub shell: refs::ShellRef<SE>,
     pub italics: bool,
+    pub enabled: bool,
+    pub frame_styles: FrameStyles,
 }
+
+#[derive(Default)]
+pub(super) struct Styles {
+    pub(super) syntax_highlighting: Option<bool>,
+    pub(super) providers: Vec<crate::session::HighlightProvider>,
+}
+
+pub(super) type FrameStyles = Arc<Mutex<Arc<Styles>>>;
 
 pub(crate) struct PlainTextHighlighter;
 
@@ -30,6 +43,10 @@ impl<SE: brush_core::ShellExtensions> reedline::Highlighter for ReedlineHighligh
         cursor: usize,
         hint: Option<&str>,
     ) -> reedline::StyledText {
+        let styles = crate::session::lock(&self.frame_styles).clone();
+        if !styles.syntax_highlighting.unwrap_or(self.enabled) {
+            return reedline::Highlighter::highlight(&PlainTextHighlighter, line, cursor);
+        }
         let context = hint.map_or(Cow::Borrowed(line), |hint| {
             Cow::Owned(line.to_owned() + hint)
         });
@@ -40,17 +57,77 @@ impl<SE: brush_core::ShellExtensions> reedline::Highlighter for ReedlineHighligh
             highlighting::highlight_command(shell.as_ref(), &context, cursor)
         };
 
-        let mut styled = reedline::StyledText::new();
-        for span in highlighted
+        let spans = highlighted
             .spans()
             .iter()
             .take_while(|span| span.range.start < line.len())
-        {
-            if let Some(text) = line.get(span.range.start..span.range.end.min(line.len())) {
-                styled.push((kind_to_style(span.kind, self.italics), text.to_owned()));
+            .map(|span| {
+                highlighting::HighlightSpan::new(
+                    span.range.start..span.range.end.min(line.len()),
+                    span.kind,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut overlays = Vec::new();
+        for provider in &styles.providers {
+            match provider(line, &spans) {
+                Ok(styles)
+                    if styles
+                        .iter()
+                        .all(|span| line.get(span.range.clone()).is_some()) =>
+                {
+                    overlays.extend(styles);
+                }
+                Ok(_) => tracing::debug!("interactive highlighter supplied invalid byte ranges"),
+                Err(error) => tracing::debug!("interactive highlight provider failed: {error}"),
             }
         }
 
+        let mut styled = reedline::StyledText::new();
+        if overlays.is_empty() {
+            for span in spans {
+                if let Some(text) = line.get(span.range) {
+                    styled.push((kind_to_style(span.kind, self.italics), text.to_owned()));
+                }
+            }
+            return styled;
+        }
+        let mut boundaries = vec![0, line.len()];
+        boundaries.extend(
+            spans
+                .iter()
+                .flat_map(|span| [span.range.start, span.range.end]),
+        );
+        boundaries.extend(
+            overlays
+                .iter()
+                .flat_map(|span| [span.range.start, span.range.end]),
+        );
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        for (start, end) in boundaries
+            .iter()
+            .copied()
+            .zip(boundaries.iter().copied().skip(1))
+        {
+            if let Some(text) = line.get(start..end) {
+                let style = overlays
+                    .iter()
+                    .rev()
+                    .find(|span| span.range.contains(&start))
+                    .map_or_else(
+                        || {
+                            let kind = spans
+                                .iter()
+                                .find(|span| span.range.contains(&start))
+                                .map_or(highlighting::HighlightKind::Default, |span| span.kind);
+                            kind_to_style(kind, self.italics)
+                        },
+                        |span| span.style,
+                    );
+                styled.push((style, text.to_owned()));
+            }
+        }
         styled
     }
 }

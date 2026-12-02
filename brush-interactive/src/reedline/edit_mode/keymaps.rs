@@ -38,6 +38,8 @@ pub(crate) struct BindingMaps {
     terminal_keys: Vec<(u8, Option<InputFunction>)>,
     quote_next: bool,
     byte_oriented: bool,
+    extensions: Option<crate::session::SessionExtensions>,
+    host_handler: Option<(crate::session::ConfigVersion, crate::session::KeyHandler)>,
 }
 
 impl BindingMaps {
@@ -82,7 +84,23 @@ impl BindingMaps {
             terminal_keys: Vec::new(),
             quote_next: false,
             byte_oriented: false,
+            extensions: None,
+            host_handler: None,
         }
+    }
+
+    pub(crate) fn set_session_extensions(
+        &mut self,
+        extensions: Option<crate::session::SessionExtensions>,
+    ) {
+        self.extensions = extensions;
+        self.host_handler = None;
+    }
+
+    pub(crate) fn take_host_handler(
+        &mut self,
+    ) -> Option<(crate::session::ConfigVersion, crate::session::KeyHandler)> {
+        self.host_handler.take()
     }
 
     pub(super) fn sync_vi_editing(&mut self, enabled: bool) {
@@ -249,9 +267,33 @@ impl BindingMaps {
             ChordMatch::Prefix => return Some(ReedlineEvent::None),
             ChordMatch::Unbound => {}
         }
+        let host_stroke = if stroke_is_unconfigured && self.chord.len() == 1 {
+            self.chord.pop()
+        } else {
+            None
+        };
         self.chord.clear();
         self.trigger_len = 1;
-        raw.map(|byte| self.unbound_terminal_byte(byte))
+        if host_stroke.is_some_and(|stroke| self.queue_host_key(&stroke)) {
+            Some(ReedlineEvent::None)
+        } else {
+            raw.map(|byte| self.unbound_terminal_byte(byte))
+        }
+    }
+
+    fn queue_host_key(&mut self, stroke: &KeyStroke) -> bool {
+        let Some(extensions) = &self.extensions else {
+            return false;
+        };
+        let (version, bundles) = extensions.contributions();
+        let binding = bundles
+            .iter()
+            .flat_map(|bundle| &bundle.keys)
+            .find(|binding| &binding.key == stroke);
+        if let Some(binding) = binding {
+            self.host_handler = Some((version, binding.handler.clone()));
+        }
+        binding.is_some()
     }
 
     fn unbound_terminal_byte(&self, byte: u8) -> ReedlineEvent {
@@ -529,4 +571,56 @@ fn from_backend_key(map: ReadlineKeymap, key: KeySequence) -> Option<KeySequence
         _ => {}
     }
     Some(KeySequence::Strokes(strokes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{HostKeyBinding, KeyDecision, SessionContributions, SessionExtensions};
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn unloading_a_host_key_keeps_the_users_later_binding() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let extensions = SessionExtensions::new();
+        let stroke = KeyStroke {
+            alt: true,
+            ..KeyStroke::from(Key::Character('s'))
+        };
+        let registration = extensions.register(
+            extensions.config_version(),
+            SessionContributions {
+                keys: vec![HostKeyBinding {
+                    key: stroke.clone(),
+                    handler: std::sync::Arc::new(|_| Ok(KeyDecision::SubmitRaw)),
+                }],
+                ..SessionContributions::default()
+            },
+        )?;
+        let mut maps = BindingMaps::new(reedline::default_emacs_keybindings());
+        maps.set_session_extensions(Some(extensions.clone()));
+        let key = || {
+            crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+                reedline::KeyCode::Char('s'),
+                reedline::KeyModifiers::ALT,
+            ))
+        };
+        assert_eq!(maps.chord_event(&key()), Some(ReedlineEvent::None));
+        assert!(maps.take_host_handler().is_some());
+
+        let user_binding = KeyAction::ShellCommand("echo bound".to_owned());
+        assert!(
+            maps.bind(stroke.clone().into(), user_binding.clone())
+                .is_ok()
+        );
+        let _ = maps.chord_event(&key());
+        assert!(maps.take_host_handler().is_none());
+        assert!(
+            extensions
+                .unregister(extensions.config_version(), registration)
+                .is_ok()
+        );
+        assert_eq!(maps.get_current().get(&stroke.into()), Some(&user_binding));
+        Ok(())
+    }
 }

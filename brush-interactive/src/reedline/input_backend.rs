@@ -2,6 +2,10 @@ use nu_ansi_term::Style;
 use reedline::MenuBuilder;
 
 use super::{completer, edit_mode, highlighter, history, readline, validator};
+use crate::session::{
+    EditAction, EditSnapshot, InputSource, KeyDecision, PromptOverride, SessionExtensions,
+    SessionSnapshot, SubmissionMetadata, UpdateStatus,
+};
 use crate::{InputBackend, ReadResult, ShellError, input_backend::InteractivePrompt, refs};
 
 /// Represents an interactive shell capable of taking commands from standard input
@@ -11,8 +15,15 @@ pub struct ReedlineInputBackend {
     readline_session: readline::Session,
     keymaps: std::sync::Arc<tokio::sync::Mutex<edit_mode::BindingMaps>>,
     allow_bracketed_paste: bool,
+    allow_color: bool,
+    extensions: Option<SessionExtensions>,
+    submission: Option<SubmissionMetadata>,
+    active_extensions: ActiveExtensions,
+    frame_styles: highlighter::FrameStyles,
     terminal_input: std::sync::Arc<std::sync::Mutex<super::terminal_input::TerminalInput>>,
 }
+
+pub(super) type ActiveExtensions = std::sync::Arc<std::sync::Mutex<Option<SessionExtensions>>>;
 
 pub(super) const COMPLETION_MENU_NAME: &str = "completion_menu";
 pub(super) const RELOAD_INPUTRC: &str = "\0brush:reload-inputrc";
@@ -108,15 +119,20 @@ impl ReedlineInputBackend {
 
         // Create helper objects that implement reedline traits; each will
         // hold a reference to the shell.
+        let active_extensions = std::sync::Arc::new(std::sync::Mutex::new(None));
         let completer = completer::ReedlineCompleter {
             shell: shell_ref.clone(),
+            extensions: active_extensions.clone(),
         };
         let validator = validator::ReedlineValidator {
             shell: shell_ref.clone(),
         };
+        let frame_styles = highlighter::FrameStyles::default();
         let syntax_highlighter = highlighter::ReedlineHighlighter {
             shell: shell_ref.clone(),
             italics: options.italics,
+            enabled: !options.disable_highlighting,
+            frame_styles: frame_styles.clone(),
         };
         let history = history::ReedlineHistory {
             shell: shell_ref.clone(),
@@ -170,11 +186,7 @@ impl ReedlineInputBackend {
         // neutral input color. When syntax highlighting is disabled we still install a plain
         // highlighter so typed text follows the terminal's default foreground color.
         if !options.disable_color {
-            reedline = if options.disable_highlighting {
-                reedline.with_highlighter(Box::new(highlighter::PlainTextHighlighter))
-            } else {
-                reedline.with_highlighter(Box::new(syntax_highlighter))
-            };
+            reedline = reedline.with_highlighter(Box::new(syntax_highlighter));
         }
 
         reedline = readline::install(
@@ -182,6 +194,7 @@ impl ReedlineInputBackend {
             shell_ref,
             &readline_session,
             !options.disable_color,
+            &active_extensions,
         );
 
         let mut shell = tokio::task::block_in_place(|| {
@@ -194,8 +207,13 @@ impl ReedlineInputBackend {
         Ok(Self {
             reedline: Some(reedline),
             readline_session,
+            active_extensions,
+            frame_styles,
+            extensions: None,
+            submission: None,
             keymaps: updatable_bindings,
             allow_bracketed_paste: !options.disable_bracketed_paste,
+            allow_color: !options.disable_color,
             terminal_input: std::sync::Arc::new(std::sync::Mutex::new(
                 super::terminal_input::TerminalInput::new(std::time::Duration::from_millis(500)),
             )),
@@ -221,6 +239,32 @@ impl Drop for ReedlineInputBackend {
 }
 
 impl InputBackend for ReedlineInputBackend {
+    fn set_session_extensions(&mut self, extensions: Option<SessionExtensions>) {
+        crate::session::lock(&self.active_extensions).clone_from(&extensions);
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(self.keymaps.lock())
+                .set_session_extensions(extensions.clone());
+        });
+        if extensions.is_none() {
+            *crate::session::lock(&self.frame_styles) = std::sync::Arc::default();
+        }
+        self.extensions = extensions;
+    }
+
+    fn extension_capabilities(&self) -> crate::InputCapabilities {
+        crate::InputCapabilities {
+            right_prompt: true,
+            live_display: true,
+            editing: true,
+            raw_submission: true,
+            restore_draft: true,
+            highlight_styles: self.allow_color,
+            completion: true,
+            host_keys: true,
+        }
+    }
+
     fn expands_continuation_prompt_lazily(&self) -> bool {
         true
     }
@@ -244,32 +288,59 @@ impl InputBackend for ReedlineInputBackend {
         prompt: InteractivePrompt,
         lazy_continuation: bool,
     ) -> Result<ReadResult, ShellError> {
+        self.read_with_host(
+            shell,
+            prompt,
+            lazy_continuation,
+            None,
+            PromptOverride::default(),
+        )
+        .await
+    }
+
+    async fn read_line_in_session(
+        &mut self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+        lazy_continuation: bool,
+        snapshot: &SessionSnapshot,
+        provided: PromptOverride,
+    ) -> Result<ReadResult, ShellError> {
+        self.read_with_host(shell, prompt, lazy_continuation, Some(snapshot), provided)
+            .await
+    }
+
+    fn take_submission_metadata(&mut self) -> Option<SubmissionMetadata> {
+        self.submission.take()
+    }
+
+    fn get_read_buffer(&self) -> Option<(String, usize)> {
+        self.reedline.as_ref().map(reedline::Reedline::host_buffer)
+    }
+
+    fn set_read_buffer(&mut self, buffer: String, cursor: usize) {
+        if let Some(reedline) = &mut self.reedline {
+            reedline.set_host_buffer(buffer, cursor);
+        }
+    }
+}
+
+impl ReedlineInputBackend {
+    async fn read_with_host(
+        &mut self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+        lazy_continuation: bool,
+        snapshot: Option<&SessionSnapshot>,
+        provided: PromptOverride,
+    ) -> Result<ReadResult, ShellError> {
+        self.submission = None;
         if crate::hangup::requested() {
             return Ok(ReadResult::Eof);
         }
 
-        let (options, raw_input) = {
-            let shell = shell.lock().await;
-            let options = shell.readline_options().clone();
-            let raw_input = {
-                let mut keymaps = self.keymaps.lock().await;
-                keymaps.sync_shell_mode(shell.options().vi_mode);
-                keymaps.set_chord_timeout(options.keyseq_timeout);
-                keymaps.set_terminal_options(&options)
-            };
-            let utf8_locale = ["LC_ALL", "LC_CTYPE", "LANG"]
-                .into_iter()
-                .find_map(|name| shell.env_str(name).filter(|value| !value.is_empty()))
-                .is_none_or(|locale| {
-                    let locale = locale.to_ascii_lowercase();
-                    locale.contains("utf-8") || locale.contains("utf8")
-                });
-            self.readline_session
-                .lock()
-                .begin(options.clone(), utf8_locale);
-            drop(shell);
-            (options, raw_input)
-        };
+        let (options, raw_input) =
+            prepare_read_options(shell, &self.keymaps, &self.readline_session).await;
         if let Some(enabled) = options.enable_bracketed_paste {
             self.reedline = self.reedline.take().map(|reedline| {
                 reedline.use_bracketed_paste(enabled && self.allow_bracketed_paste)
@@ -278,41 +349,29 @@ impl InputBackend for ReedlineInputBackend {
         let Some(reedline) = &mut self.reedline else {
             return Ok(ReadResult::Eof);
         };
-        let interrupt_byte = brush_core::sys::input::readline_terminal_keys()
-            .into_iter()
-            .find_map(|(byte, function)| function.is_none().then_some(byte));
-        super::terminal_input::attach(
-            reedline,
-            &self.terminal_input,
-            raw_input,
-            std::time::Duration::from_millis(options.keyseq_timeout),
-        );
-        reedline.set_editable_history(true);
-        reedline.set_byte_oriented(options.byte_oriented);
-        reedline.set_line_display(reedline::LineDisplay {
-            horizontal_scroll: options.horizontal_scroll_mode,
-            echo_interrupt: options
-                .echo_control_characters
-                .then(|| char::from(interrupt_byte.unwrap_or(3) ^ 0x40)),
-            blink_matching_bracket: options.blink_matching_paren,
-            active_region: options.enable_active_region.unwrap_or(true).then(|| {
-                let (start, end) = brush_core::sys::input::readline_terminal_standout();
-                (
-                    active_region_color(options.active_region_start_color.as_deref(), &start),
-                    active_region_color(options.active_region_end_color.as_deref(), &end),
-                )
-            }),
-            mark_modified_history: options.mark_modified_lines,
-            accept_history_search: true,
-            revert_history_on_submit: options.revert_all_at_newline,
-        });
+        configure_editor(reedline, &self.terminal_input, &options, raw_input);
         let _terminal_modes = TerminalModes::enter(&options).map_err(ShellError::InputError)?;
         let expand_continuation = || {
             tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current()
-                    .block_on(prompt.continuation(shell, lazy_continuation))
+                tokio::runtime::Handle::current().block_on(prompt.continuation(
+                    shell,
+                    lazy_continuation,
+                    None,
+                ))
             })
         };
+        let host = self.extensions.as_ref().zip(snapshot).map(|session| {
+            let provided = std::sync::Arc::new(std::sync::Mutex::new(provided));
+            let submitted_raw = install_host_hook(
+                reedline,
+                &self.keymaps,
+                &self.readline_session,
+                options.byte_oriented,
+                session,
+                &provided,
+            );
+            (provided, session.0, submitted_raw)
+        });
         let prompt = super::prompt::ReadlinePrompt {
             prompt: &prompt,
             options: &options,
@@ -320,9 +379,35 @@ impl InputBackend for ReedlineInputBackend {
             expand_continuation: &expand_continuation,
             continuation: std::cell::RefCell::new(None),
             lazy_continuation,
+            host_prompt: host
+                .as_ref()
+                .map(|(provided, extensions, _)| (provided.as_ref(), *extensions)),
+            frame_styles: &self.frame_styles,
+            display: std::cell::RefCell::default(),
         };
         let signal = reedline.read_line(&prompt);
         super::terminal_input::pause_crossterm_reader();
+        let raw = host
+            .as_ref()
+            .is_some_and(|(_, _, flag)| flag.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(extensions) = &self.extensions {
+            reedline.set_host_edit_hook(None);
+            reedline.capture_submit_cursor(false);
+            let mut state = extensions.editor();
+            let cursor = reedline.take_submit_cursor();
+            self.submission = cursor.map(|cursor| {
+                SubmissionMetadata::new(
+                    if raw {
+                        InputSource::Raw
+                    } else {
+                        InputSource::Enter
+                    },
+                    state.version,
+                    cursor,
+                )
+            });
+            state.end_read();
+        }
         match signal {
             Ok(reedline::Signal::Success(s)) => Ok(ReadResult::Input(s)),
             Ok(reedline::Signal::CtrlC(_)) => Ok(ReadResult::Interrupted),
@@ -344,15 +429,230 @@ impl InputBackend for ReedlineInputBackend {
             Err(err) => Err(ShellError::InputError(err)),
         }
     }
+}
 
-    fn get_read_buffer(&self) -> Option<(String, usize)> {
-        self.reedline.as_ref().map(reedline::Reedline::host_buffer)
+async fn prepare_read_options(
+    shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+    keymaps: &tokio::sync::Mutex<edit_mode::BindingMaps>,
+    readline_session: &readline::Session,
+) -> (brush_core::ReadlineOptions, bool) {
+    let shell = shell.lock().await;
+    let options = shell.readline_options().clone();
+    let raw_input = {
+        let mut keymaps = keymaps.lock().await;
+        keymaps.sync_shell_mode(shell.options().vi_mode);
+        keymaps.set_chord_timeout(options.keyseq_timeout);
+        keymaps.set_terminal_options(&options)
+    };
+    let utf8_locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .find_map(|name| shell.env_str(name).filter(|value| !value.is_empty()))
+        .is_none_or(|locale| {
+            let locale = locale.to_ascii_lowercase();
+            locale.contains("utf-8") || locale.contains("utf8")
+        });
+    readline_session.lock().begin(options.clone(), utf8_locale);
+    drop(shell);
+    (options, raw_input)
+}
+
+fn configure_editor(
+    reedline: &mut reedline::Reedline,
+    terminal_input: &std::sync::Arc<std::sync::Mutex<super::terminal_input::TerminalInput>>,
+    options: &brush_core::ReadlineOptions,
+    raw_input: bool,
+) {
+    let interrupt_byte = brush_core::sys::input::readline_terminal_keys()
+        .into_iter()
+        .find_map(|(byte, function)| function.is_none().then_some(byte));
+    super::terminal_input::attach(
+        reedline,
+        terminal_input,
+        raw_input,
+        std::time::Duration::from_millis(options.keyseq_timeout),
+    );
+    reedline.set_editable_history(true);
+    reedline.set_byte_oriented(options.byte_oriented);
+    reedline.set_line_display(reedline::LineDisplay {
+        horizontal_scroll: options.horizontal_scroll_mode,
+        echo_interrupt: options
+            .echo_control_characters
+            .then(|| char::from(interrupt_byte.unwrap_or(3) ^ 0x40)),
+        blink_matching_bracket: options.blink_matching_paren,
+        active_region: options.enable_active_region.unwrap_or(true).then(|| {
+            let (start, end) = brush_core::sys::input::readline_terminal_standout();
+            (
+                active_region_color(options.active_region_start_color.as_deref(), &start),
+                active_region_color(options.active_region_end_color.as_deref(), &end),
+            )
+        }),
+        mark_modified_history: options.mark_modified_lines,
+        accept_history_search: true,
+        revert_history_on_submit: options.revert_all_at_newline,
+    });
+}
+
+fn install_host_hook(
+    reedline: &mut reedline::Reedline,
+    keymaps: &std::sync::Arc<tokio::sync::Mutex<edit_mode::BindingMaps>>,
+    readline_session: &readline::Session,
+    byte_oriented: bool,
+    session: (&SessionExtensions, &SessionSnapshot),
+    provided: &std::sync::Arc<std::sync::Mutex<PromptOverride>>,
+) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let submitted_raw = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let (extensions, snapshot) = session;
+        let repaint = reedline.repaint_signal();
+        let mut state = extensions.editor();
+        let wake = repaint.clone();
+        state.wake = Some(std::sync::Arc::new(move || wake.request_repaint()));
+        publish_edit(&mut state, reedline, byte_oriented);
+        drop(state);
+
+        reedline.capture_submit_cursor(true);
+        let extensions = extensions.clone();
+        let snapshot = snapshot.clone();
+        let provided = provided.clone();
+        let keymaps = keymaps.clone();
+        let readline_session = readline_session.clone();
+        let submitted_raw = submitted_raw.clone();
+        reedline.set_host_edit_hook(Some(Box::new(move |reedline| {
+            let version = crate::session::lock(&provided).version;
+            if version != extensions.config_version() {
+                let mut new_prompt = extensions.prompt(&snapshot);
+                let mut provided = crate::session::lock(&provided);
+                new_prompt.decoration.clone_from(&provided.decoration);
+                *provided = new_prompt;
+                drop(provided);
+                reedline.dismiss_host_completions();
+                readline_session.lock().invalidate_completion();
+                repaint.request_repaint();
+            }
+            let raw = process_host_actions(&extensions, reedline, byte_oriented)
+                || dispatch_host_key(&extensions, &keymaps);
+            submitted_raw.store(raw, std::sync::atomic::Ordering::Relaxed);
+            raw
+        })));
     }
+    submitted_raw
+}
 
-    fn set_read_buffer(&mut self, buffer: String, cursor: usize) {
-        if let Some(reedline) = &mut self.reedline {
-            reedline.set_host_buffer(buffer, cursor);
+fn dispatch_host_key(
+    extensions: &SessionExtensions,
+    keymaps: &tokio::sync::Mutex<edit_mode::BindingMaps>,
+) -> bool {
+    let pending = tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current()
+            .block_on(keymaps.lock())
+            .take_host_handler()
+    });
+    if let Some((version, handler)) = pending
+        && version == extensions.config_version()
+        && let Some(edit) = extensions.edit_snapshot()
+    {
+        match handler(&edit) {
+            Ok(KeyDecision::SubmitRaw) => return version == extensions.config_version(),
+            Ok(KeyDecision::Resume) => {}
+            Err(error) => tracing::debug!("interactive key handler failed: {error}"),
         }
+    }
+    false
+}
+
+fn process_host_actions(
+    extensions: &SessionExtensions,
+    reedline: &mut reedline::Reedline,
+    byte_oriented: bool,
+) -> bool {
+    let config = extensions.configuration();
+    let mut state = extensions.editor();
+    publish_edit(&mut state, reedline, byte_oriented);
+    while let Some(request) = state.pending.pop_front() {
+        if request.configuration != config.version || request.input != state.version {
+            let _ = request.response.send(UpdateStatus::Stale);
+            continue;
+        }
+        let applied = match request.action {
+            EditAction::Replace { text, cursor } if text.is_char_boundary(cursor) => {
+                reedline.dismiss_host_completions();
+                reedline.set_host_buffer(text, cursor);
+                true
+            }
+            EditAction::Replace { .. } => false,
+            EditAction::OfferCompletions(candidates) => {
+                let valid = state.snapshot.as_ref().is_some_and(|edit| {
+                    candidates
+                        .iter()
+                        .all(|candidate| edit.text.get(candidate.replacement.clone()).is_some())
+                });
+                if valid {
+                    state.offer_completions(config.version, candidates);
+                }
+                valid
+            }
+            EditAction::SelectCompletion(id) => {
+                let Some(candidate) = state
+                    .completions
+                    .as_ref()
+                    .filter(|list| {
+                        list.configuration == config.version && list.input == state.version
+                    })
+                    .and_then(|list| {
+                        list.candidates
+                            .iter()
+                            .find_map(|(key, value)| (*key == id).then_some(value))
+                    })
+                else {
+                    let _ = request.response.send(UpdateStatus::Stale);
+                    continue;
+                };
+                reedline.insert_host_completion(candidate.replacement.clone(), &candidate.text)
+            }
+            EditAction::SubmitRaw => {
+                let _ = request.response.send(UpdateStatus::Applied);
+                return true;
+            }
+        };
+        if applied {
+            publish_edit(&mut state, reedline, byte_oriented);
+            if let Some(repaint) = &state.wake {
+                repaint();
+            }
+        }
+        let _ = request.response.send(if applied {
+            UpdateStatus::Applied
+        } else {
+            UpdateStatus::Failed
+        });
+    }
+    drop(state);
+    drop(config);
+    false
+}
+
+fn publish_edit(
+    state: &mut crate::session::EditorState,
+    reedline: &reedline::Reedline,
+    byte_oriented: bool,
+) {
+    let (text, cursor) = reedline.host_buffer();
+    let mut snapshot = EditSnapshot {
+        text,
+        cursor,
+        mode: reedline.prompt_edit_mode().to_string(),
+        // In byte-oriented mode the internal selection refers to Reedline's
+        // encoded buffer, not to the decoded text returned to the host.
+        selection: (!byte_oriented)
+            .then(|| reedline.current_selection().map(|(start, end)| start..end))
+            .flatten(),
+        version: state.version,
+    };
+    if state.snapshot.as_ref() != Some(&snapshot) {
+        state.version.0 += 1;
+        snapshot.version = state.version;
+        state.snapshot = Some(snapshot);
+        state.completions = None;
     }
 }
 
@@ -427,6 +727,78 @@ fn compose_key_bindings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn completion_selection_rejects_cursor_and_configuration_changes()
+    -> Result<(), crate::session::HostError> {
+        use crate::session::{CompletionCandidate, EditRequest, SessionContributions};
+
+        let extensions = SessionExtensions::new();
+        let active = std::sync::Arc::new(std::sync::Mutex::new(Some(extensions.clone())));
+        let mut reedline = reedline::Reedline::create();
+        reedline.set_host_buffer("echo x".to_owned(), 6);
+        {
+            let mut state = extensions.editor();
+            state.wake = Some(std::sync::Arc::new(|| {}));
+            publish_edit(&mut state, &reedline, false);
+            drop(state);
+        }
+
+        let capture = || {
+            completer::CompletionRequest::capture(&active, "echo x", 6)
+                .ok_or_else(|| crate::session::HostError("missing completion request".to_owned()))
+        };
+        let list = || vec![CompletionCandidate::new(5..6, "expanded ".to_owned())];
+        let command = |list: &crate::session::CompletionSnapshot| {
+            list.candidates
+                .first()
+                .map(|(id, _)| EditAction::SelectCompletion(*id))
+                .ok_or_else(|| crate::session::HostError("missing candidate id".to_owned()))
+        };
+        let latest = || {
+            extensions
+                .completions()
+                .ok_or_else(|| crate::session::HostError("missing completions".to_owned()))
+        };
+
+        let _ = capture()?.finish(list());
+        let snapshot = latest()?;
+        let EditRequest::Queued(mut result) =
+            extensions.request_edit(snapshot.configuration, snapshot.input, command(&snapshot)?)
+        else {
+            return Err(crate::session::HostError(
+                "selection was not queued".to_owned(),
+            ));
+        };
+        reedline.set_host_buffer("echo x".to_owned(), 5);
+        process_host_actions(&extensions, &mut reedline, false);
+        assert_eq!(result.try_recv().ok(), Some(UpdateStatus::Stale));
+        assert_eq!(reedline.host_buffer(), ("echo x".to_owned(), 5));
+
+        reedline.set_host_buffer("echo x".to_owned(), 6);
+        process_host_actions(&extensions, &mut reedline, false);
+        let old = capture()?;
+        let _owner = extensions
+            .register(extensions.config_version(), SessionContributions::default())
+            .map_err(|error| crate::session::HostError(error.to_string()))?;
+        assert!(old.finish(list()).is_none());
+        assert!(extensions.completions().is_none());
+
+        let _ = capture()?.finish(list());
+        let snapshot = latest()?;
+        let EditRequest::Queued(mut result) =
+            extensions.request_edit(snapshot.configuration, snapshot.input, command(&snapshot)?)
+        else {
+            return Err(crate::session::HostError(
+                "selection was not queued".to_owned(),
+            ));
+        };
+        process_host_actions(&extensions, &mut reedline, false);
+        assert_eq!(result.try_recv().ok(), Some(UpdateStatus::Applied));
+        assert_eq!(reedline.host_buffer(), ("echo expanded ".to_owned(), 14));
+        Ok(())
+    }
 
     #[test]
     fn history_hint_style_is_theme_adaptive() {

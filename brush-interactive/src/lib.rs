@@ -11,10 +11,13 @@ mod zsh_hooks;
 pub use zsh_hooks::init as init_zsh_style_hooks;
 
 mod input_backend;
-pub use input_backend::{InputBackend, InteractivePrompt, ReadResult};
+pub use input_backend::{InputBackend, InputCapabilities, InteractivePrompt, ReadResult};
 
 mod options;
 pub use options::{HistoryNavigationDedup, UIOptions};
+
+/// Host integration for interactive sessions.
+pub mod session;
 
 mod refs;
 pub use refs::ShellRef;

@@ -1,0 +1,132 @@
+# Embedding an interactive Brush session
+
+Construct a shell and input backend as usual. Install a `SessionExtensions`
+handle on `InteractiveShell::with_extensions` to opt in. Create one handle per
+session. The host can clone it for use from other threads. A shell instance's
+Bash execution semantics, history, startup files, and Readline bindings still
+come from the same APIs as in the CLI.
+
+Start the reference host with `cargo run`.
+
+```sh
+cargo run -p brush-shell --example interactive_host
+```
+
+- Type `false` and move left three times. The host changes the prompt to
+  `updated>` and enables syntax highlighting during the same read. Press Enter
+  to run the command with the draft and cursor still in place.
+- Type `ask '` and press Alt+S. The host receives the original draft, including
+  the single quote. Enter would use Brush's normal multiline validator.
+- Run `complete -W 'demo-visible demo-hidden' echo`, then type `echo demo-`
+  and press Tab. The provider keeps only the visible candidate.
+- Run `printf 'data\n' | host-copy "two words"`. The example builtin reads
+  from the pipeline, writes its output and a diagnostic to the command's
+  respective streams, and exits with status 7.
+- Run `exit`. The example prints the observed session and command events,
+  including `false`'s status and elapsed time, after releasing the terminal.
+
+## Observing execution
+
+Call `subscribe` before starting the session. Each subscriber has a bounded
+queue. A subscriber that falls behind misses new events until it has space
+again. Dropping a subscription does not affect other listeners or the shell.
+
+Use the session ID and command ID to correlate start and return events. A
+record covers the foreground execution from one direct interactive submission.
+It includes the submitted text, working directory on each side of execution,
+the returned result, and elapsed monotonic time. The boundary begins after
+the dispatcher selects Bash and the pre-execution hooks return. Commands from
+Readline bindings, startup files, completion functions, and hooks have their
+own lifecycles.
+
+A foreground return can report stopped job IDs and signals that terminated
+waited-for native processes. A stop leaves a managed job that can be resumed
+with `fg`. The native signal list remains empty for an ordinary exit with
+status 130. A successful `exec` replaces Brush, so a recording host should close
+the record when it observes the process or transport end.
+
+## Contributing interactive behavior
+
+Register a `SessionContributions` bundle and keep its `ContributionId`.
+`replace` validates a new bundle before changing the configuration. `unregister`
+removes that identity's contributions. Every successful change advances the
+configuration version. Send the version used to start delayed work when
+applying its result. Configuration changes clear previous live display data.
+
+- **Prompts.** Providers can supply the left, right, or continuation text. Later
+  supplied fields override earlier fields. Brush still runs `PROMPT_COMMAND`
+  and expands `PS1` at the normal input boundary and expands `PS2` only when
+  needed. Provider output for the current configuration is calculated before
+  drawing. Updating `DisplaySettings` adds a final prompt override and can
+  change syntax highlighting while the editor is reading.
+- **Submission.** One dispatcher chooses Bash, host consumption, or further
+  editing. The dispatcher sees an owned shell snapshot after the input is
+  submitted and before Bash history or pre-execution hooks. Callback errors
+  use the Bash path. A host key or a versioned `EditAction::SubmitRaw` bypasses
+  multiline validation and reaches the same dispatcher with `InputSource::Raw`.
+- **Highlighter.** Style providers receive the default semantic spans over the
+  input. Style overrides are applied in registration order. Invalid UTF-8
+  ranges discard the provider's contribution for that draw.
+- **Completion.** Providers filter, reorder, replace, or combine results after
+  default Bash completion has run. Host-provided candidate text is insertion
+  text, so it must include the intended escaping and any trailing delimiter.
+  Each candidate keeps its own UTF-8 byte replacement range. The Readline
+  prefix and listing actions use the shared Bash replacement range for
+  multi-candidate prefix insertion and listing. Candidates with separate ranges
+  remain individually selectable through the live host list. An asynchronous
+  host source can submit `EditAction::OfferCompletions` with its original input
+  and configuration versions. Those candidates are available to the host's
+  own picker.
+- **Keys.** Host key registrations are fallbacks for individual strokes.
+  Terminal control keys, explicit `bind` and `.inputrc` assignments, and
+  Readline chords take priority. A later user binding takes effect immediately.
+  Removing a plugin only removes its fallback, so user changes survive.
+- **Editor actions.** Read `edit_snapshot` for the current draft, byte cursor,
+  edit mode, optional selection and input version. UTF-8 byte offsets are
+  measured from the start of that draft. Use `completions` to obtain candidate
+  IDs for that input and configuration. Calls to `request_edit` return either
+  a rejection or a receiver for the editor's eventual disposition. Typing,
+  moving the cursor, completing the read, or replacing the configuration makes
+  an older selection stale.
+
+Interactive providers and handlers are synchronous and run without a held
+`ShellRef` lock. Host implementations can schedule slower work elsewhere and
+send back a versioned update.
+
+## Runtime builtin registration
+
+Use `Shell::builtins_mut().register_host_commands` to install a group of
+ordinary builtins. Existing builtin names are conflicts. A group is replaced
+or revoked through its ownership token. Same-name updates retain the builtin's
+enabled state. A replacement introduced through a different registration is
+protected from a stale revocation.
+
+A callback receives the expanded operands and the actual invocation's
+`ExecutionContext`. Use its I/O methods for redirections and pipelines.
+Changes through `context.shell` and `context.state_mut` have the same scope as
+any builtin, including execution in a subshell or pipeline stage. Use the
+provided context to access the shell while a command is executing.
+
+Return `HostCommandOutcome::Completed` with the work's exit result. A callback
+can await work before returning that result. `HostCommandOutcome::Queued`
+returns zero for the enqueue operation. The eventual work result belongs to
+the host.
+
+## Backend capabilities
+
+Inspect `InputBackend::extension_capabilities` for the active backend.
+
+| Feature | Reedline | VT and Basic | Minimal |
+| --- | --- | --- | --- |
+| Session events and submission dispatcher | Yes | Yes | Yes |
+| Prompt providers at the read boundary | Left, right, continuation | Left, continuation | Left, continuation on a terminal |
+| Restore a submitted draft | Yes | When reading from a terminal | |
+| Live prompt, display updates and repaint | Yes | | |
+| Edit snapshots and versioned actions | Yes | | |
+| Explicit raw submit and host keys | Yes | | |
+| Host styles and completion transforms | Yes, style requires color | | |
+
+The live editor does not expose input-area screen coordinates. In byte-oriented
+Readline mode, the adapter omits the selection and reports the cursor in the
+decoded draft. The runtime builtin API belongs to `brush-core` and works
+independently of the input backend.

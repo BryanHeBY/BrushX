@@ -5,6 +5,33 @@ use std::os::unix::process::ExitStatusExt;
 
 use crate::{error, processes, tasks};
 
+/// Native process facts captured during a foreground evaluation.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct ForegroundStatus {
+    /// Managed job IDs whose wait returned because the job stopped.
+    pub stopped_jobs: Vec<usize>,
+    /// Native signals that actually terminated waited-for processes.
+    pub terminating_signals: Vec<i32>,
+}
+
+/// Read handle for native foreground process facts.
+#[derive(Clone, Default)]
+pub struct ForegroundObservation(std::sync::Arc<std::sync::Mutex<ForegroundStatus>>);
+
+impl ForegroundObservation {
+    /// Copies the observations recorded so far.
+    pub fn snapshot(&self) -> ForegroundStatus {
+        self.lock().clone()
+    }
+
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, ForegroundStatus> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// Represents the result of executing a command or similar item.
 #[derive(Default)]
 #[must_use]
@@ -266,25 +293,28 @@ impl From<ExecutionResult> for ExecutionSpawnResult {
 impl ExecutionSpawnResult {
     /// Waits for the command to complete.
     pub async fn wait(self) -> Result<ExecutionWaitResult, error::Error> {
-        let result = match self {
+        self.wait_with_signal().await.map(|(outcome, _)| outcome)
+    }
+
+    pub(crate) async fn wait_with_signal(
+        self,
+    ) -> Result<(ExecutionWaitResult, Option<i32>), error::Error> {
+        Ok(match self {
             Self::StartedProcess(mut child) => {
-                // Wait for the process to exit or for a relevant signal, whichever happens
-                // first.
-                match child.wait().await? {
+                let (outcome, signal) = child.wait_with_signal().await?;
+                let result = match outcome {
                     processes::ProcessWaitResult::Completed(result) => {
                         ExecutionWaitResult::Completed(result)
                     }
                     processes::ProcessWaitResult::Stopped => ExecutionWaitResult::Stopped(child),
-                }
+                };
+                (result, signal)
             }
-            Self::Completed(result) => ExecutionWaitResult::Completed(result),
+            Self::Completed(result) => (ExecutionWaitResult::Completed(result), None),
             Self::StartedTask(join_handle) => {
-                let result = join_handle.await?;
-                ExecutionWaitResult::Completed(result?)
+                (ExecutionWaitResult::Completed(join_handle.await??), None)
             }
-        };
-
-        Ok(result)
+        })
     }
 
     pub(crate) async fn poll(self) -> Result<ExecutionWaitResult, error::Error> {

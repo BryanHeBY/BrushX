@@ -47,9 +47,19 @@ impl JobTask {
 
     /// Waits for the task to complete. Returns the result of the wait.
     pub async fn wait(&mut self) -> Result<JobTaskWaitResult, error::Error> {
+        self.wait_observed(None).await
+    }
+
+    async fn wait_observed(
+        &mut self,
+        params: Option<&crate::ExecutionParameters>,
+    ) -> Result<JobTaskWaitResult, error::Error> {
         match self {
             Self::External(process) => {
-                let wait_result = process.wait().await?;
+                let (wait_result, signal) = process.wait_with_signal().await?;
+                if let Some(params) = params {
+                    params.note_signal(signal);
+                }
                 match wait_result {
                     processes::ProcessWaitResult::Completed(result) => {
                         Ok(JobTaskWaitResult::Completed(result))
@@ -364,16 +374,35 @@ impl Job {
 
     /// Waits for the job to complete.
     pub async fn wait(&mut self) -> Result<ExecutionResult, error::Error> {
+        self.wait_observed(None).await
+    }
+
+    /// Waits on a foreground job and reports stops and process signals when
+    /// observation was requested on the execution parameters.
+    pub async fn wait_foreground(
+        &mut self,
+        params: &crate::ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        self.wait_observed(Some(params)).await
+    }
+
+    async fn wait_observed(
+        &mut self,
+        params: Option<&crate::ExecutionParameters>,
+    ) -> Result<ExecutionResult, error::Error> {
         let mut result = ExecutionResult::success();
 
         while let Some(task) = self.tasks.back_mut() {
-            match task.wait().await? {
+            match task.wait_observed(params).await? {
                 JobTaskWaitResult::Completed(execution_result) => {
                     result = execution_result;
                     self.tasks.pop_back();
                 }
                 JobTaskWaitResult::Stopped => {
                     self.state = JobState::Stopped;
+                    if let Some(params) = params {
+                        params.note_stopped_job(self.id);
+                    }
                     return Ok(ExecutionResult::stopped());
                 }
             }
