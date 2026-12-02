@@ -140,8 +140,9 @@ Command history settings.
 | `share`               | boolean | `true`  | Import other sessions' new entries and append this session's |
 | `write-mode`          | string  | `"portable"` | `"portable"` locks and atomically replaces; `"bash"` uses unlocked in-place writes |
 
-The interactive Brush CLI shares history by default. When starting in `--sh` or `--posix`
-mode, sharing defaults to off. Set `share = false` explicitly to disable cross-session imports.
+The interactive Brush CLI shares history by default when attached to a terminal. Sharing defaults
+to off without a terminal (including piped `-i`) or in `--sh` or `--posix` mode.
+Set `share = false` explicitly to disable cross-session imports.
 If neither setting is enabled, Brush appends history at session exit, including after a terminal
 hangup. Bash defaults to overwriting on exit unless `histappend` is enabled.
 

@@ -9,6 +9,7 @@ use brush_interactive::{HistoryNavigationDedup, UIOptions};
 use etcetera::BaseStrategy;
 use std::{
     borrow::Cow,
+    io::IsTerminal as _,
     path::{Path, PathBuf},
 };
 
@@ -175,6 +176,13 @@ impl Config {
     /// * `args` - The parsed command-line arguments
     #[must_use]
     pub(crate) fn to_ui_options(&self, args: &CommandLineArgs) -> UIOptions {
+        self.to_ui_options_with_terminal(
+            args,
+            std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+        )
+    }
+
+    fn to_ui_options_with_terminal(&self, args: &CommandLineArgs, has_terminal: bool) -> UIOptions {
         // Get the defaults by parsing an empty argument list.
         // This lets us detect which CLI values were explicitly set vs. defaulted.
         let defaults = CommandLineArgs::default_values();
@@ -205,12 +213,10 @@ impl Config {
             )
             .history_navigation_dedup(self.ui.history_navigation_dedup.unwrap_or_default().into())
             .history_append_immediately(self.history.append_immediately.unwrap_or_default())
-            // Piped stdin also uses the input loop, but should not implicitly share history.
-            .history_share(
-                self.history
-                    .share
-                    .unwrap_or_else(|| args.is_interactive() && !args.sh_mode && !args.posix),
-            )
+            // Even -i can read from a pipe. Do not create HISTFILE early in that case.
+            .history_share(self.history.share.unwrap_or_else(|| {
+                has_terminal && args.is_interactive() && !args.sh_mode && !args.posix
+            }))
             .history_write_mode(self.history.write_mode.unwrap_or_default().into())
             .terminal_shell_integration(terminal_shell_integration)
             .zsh_style_hooks(zsh_style_hooks)
@@ -634,20 +640,46 @@ virtual-root-prompt = 'root \w> '",
             ["brush", "-o", "history", "-c", ":"].map(String::from),
         )
         .unwrap();
-        assert!(!defaults.to_ui_options(&batch).history_share);
-        let ui = defaults.to_ui_options(&brush);
+        assert!(
+            !defaults
+                .to_ui_options_with_terminal(&batch, true)
+                .history_share
+        );
+        assert!(
+            !defaults
+                .to_ui_options_with_terminal(&brush, false)
+                .history_share
+        );
+        let ui = defaults.to_ui_options_with_terminal(&brush, true);
         assert!(ui.history_share);
         assert!(!ui.history_append_immediately);
 
         let disabled: Config = toml::from_str("[history]\nshare = false\n").unwrap();
-        assert!(!disabled.to_ui_options(&brush).history_share);
+        assert!(
+            !disabled
+                .to_ui_options_with_terminal(&brush, true)
+                .history_share
+        );
 
         let enabled: Config = toml::from_str("[history]\nshare = true\n").unwrap();
+        assert!(
+            enabled
+                .to_ui_options_with_terminal(&brush, false)
+                .history_share
+        );
         for flag in ["--sh", "--posix"] {
             let args =
                 CommandLineArgs::parse_shell_args(["brush", "-i", flag].map(String::from)).unwrap();
-            assert!(!defaults.to_ui_options(&args).history_share);
-            assert!(enabled.to_ui_options(&args).history_share);
+            assert!(
+                !defaults
+                    .to_ui_options_with_terminal(&args, true)
+                    .history_share
+            );
+            assert!(
+                enabled
+                    .to_ui_options_with_terminal(&args, true)
+                    .history_share
+            );
         }
     }
 
