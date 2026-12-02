@@ -532,12 +532,7 @@ impl Job {
     fn continue_job(&mut self) -> Result<(), error::Error> {
         if matches!(self.state, JobState::Stopped) {
             self.continue_processes()?;
-            for stage in &mut self.stages {
-                if let JobStage::Pending { stopped_by, .. } = stage {
-                    *stopped_by = None;
-                }
-            }
-            self.state = JobState::Running;
+            self.mark_running();
         } else {
             // As bash does for `fg`, continue it anyway: it may have been stopped without the
             // shell noticing yet (e.g., by reading from the terminal in the background).
@@ -545,6 +540,15 @@ impl Job {
         }
 
         Ok(())
+    }
+
+    fn mark_running(&mut self) {
+        for stage in &mut self.stages {
+            if let JobStage::Pending { stopped_by, .. } = stage {
+                *stopped_by = None;
+            }
+        }
+        self.state = JobState::Running;
     }
 
     /// Continues the job's stopped processes: all of its process group, if it has one.
@@ -586,7 +590,11 @@ impl Job {
 
         // As bash does, continue a stopped job sent SIGTERM or SIGHUP, so that it acts on it;
         // and one not known to be stopped, which may have stopped without the shell's noticing.
-        if sys::signal::continue_stopped_on(signal) {
+        if sys::signal::kills_stopped(signal) && matches!(self.state, JobState::Stopped) {
+            // SIGKILL releases the kernel stop. Await the resulting exits
+            // even if the child has yet to become waitable.
+            self.mark_running();
+        } else if sys::signal::continue_stopped_on(signal) {
             self.continue_job()?;
         }
 

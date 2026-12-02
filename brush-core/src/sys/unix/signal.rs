@@ -60,6 +60,11 @@ pub(crate) const fn continue_stopped_on(signal: traps::TrapSignal) -> bool {
     )
 }
 
+/// Whether a signal releases even a stopped process by forcing its exit.
+pub(crate) const fn kills_stopped(signal: traps::TrapSignal) -> bool {
+    matches!(signal, traps::TrapSignal::Signal(Signal::SIGKILL))
+}
+
 fn real_signal(signal: traps::TrapSignal) -> Result<Signal, error::Error> {
     match signal {
         traps::TrapSignal::Signal(signal) => Ok(signal),
