@@ -205,7 +205,12 @@ impl Config {
             )
             .history_navigation_dedup(self.ui.history_navigation_dedup.unwrap_or_default().into())
             .history_append_immediately(self.history.append_immediately.unwrap_or_default())
-            .history_share(self.history.share.unwrap_or(!args.sh_mode && !args.posix))
+            // Piped stdin also uses the input loop, but should not implicitly share history.
+            .history_share(
+                self.history
+                    .share
+                    .unwrap_or_else(|| args.is_interactive() && !args.sh_mode && !args.posix),
+            )
             .history_write_mode(self.history.write_mode.unwrap_or_default().into())
             .terminal_shell_integration(terminal_shell_integration)
             .zsh_style_hooks(zsh_style_hooks)
@@ -624,7 +629,12 @@ virtual-root-prompt = 'root \w> '",
     #[test]
     fn history_sharing_defaults_only_for_normal_brush_mode() {
         let defaults = Config::default();
-        let brush = CommandLineArgs::default_values();
+        let brush = CommandLineArgs::parse_shell_args(["brush", "-i"].map(String::from)).unwrap();
+        let batch = CommandLineArgs::parse_shell_args(
+            ["brush", "-o", "history", "-c", ":"].map(String::from),
+        )
+        .unwrap();
+        assert!(!defaults.to_ui_options(&batch).history_share);
         let ui = defaults.to_ui_options(&brush);
         assert!(ui.history_share);
         assert!(!ui.history_append_immediately);
@@ -635,7 +645,7 @@ virtual-root-prompt = 'root \w> '",
         let enabled: Config = toml::from_str("[history]\nshare = true\n").unwrap();
         for flag in ["--sh", "--posix"] {
             let args =
-                CommandLineArgs::parse_shell_args(["brush", flag].map(String::from)).unwrap();
+                CommandLineArgs::parse_shell_args(["brush", "-i", flag].map(String::from)).unwrap();
             assert!(!defaults.to_ui_options(&args).history_share);
             assert!(enabled.to_ui_options(&args).history_share);
         }
