@@ -16,10 +16,15 @@ use std::io::Write;
 use crate::{BuiltinError, CommandArg, commands, error, extensions, results};
 
 mod args;
+mod host;
 mod registry;
 mod state;
 
 pub use args::{Invocation, ParseArgs, UsageError};
+pub use host::{
+    HostCommand, HostCommandEntry, HostCommandOutcome, HostCommandRegistration,
+    HostCommandRegistrationError,
+};
 pub use registry::Registry;
 pub(crate) use state::BuiltinStates;
 
@@ -169,6 +174,8 @@ pub struct Registration<SE: extensions::ShellExtensions> {
     /// The builtin's role in declarations; kept here, as the shell asks for it
     /// while expanding a command's arguments.
     declaration_role: DeclarationRole,
+
+    host: Option<std::sync::Arc<host::RegisteredHostCommand<SE>>>,
 }
 
 impl<SE: extensions::ShellExtensions> Registration<SE> {
@@ -181,16 +188,15 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
             enabled: true,
             special_builtin: false,
             declaration_role: B::DECLARATION_ROLE,
+            host: None,
         }
     }
 
     /// Updates the given registration to mark it for a special builtin.
     #[must_use]
-    pub const fn special(self) -> Self {
-        Self {
-            special_builtin: true,
-            ..self
-        }
+    pub const fn special(mut self) -> Self {
+        self.special_builtin = true;
+        self
     }
 
     /// Runs the builtin.

@@ -1,8 +1,12 @@
 //! The builtins registered with a shell.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::Registration;
+use super::{
+    HostCommandEntry, HostCommandRegistration, HostCommandRegistrationError, Registration,
+    host::{HostBuiltin, RegisteredHostCommand},
+};
 use crate::extensions;
 
 /// The builtins registered with a shell, by name; see
@@ -16,6 +20,7 @@ use crate::extensions;
 #[derive(Clone, Default)]
 pub struct Registry<SE: extensions::ShellExtensions> {
     registrations: HashMap<String, Registration<SE>>,
+    host_groups: HashSet<HostCommandRegistration>,
 }
 
 impl<SE: extensions::ShellExtensions> Registry<SE> {
@@ -66,6 +71,83 @@ impl<SE: extensions::ShellExtensions> Registry<SE> {
             .or_insert(registration);
     }
 
+    /// Registers a group of host builtins. A conflict leaves all existing
+    /// registrations intact. A subshell receives its own copy of this registry.
+    pub fn register_host_commands(
+        &mut self,
+        commands: Vec<HostCommandEntry<SE>>,
+    ) -> Result<HostCommandRegistration, HostCommandRegistrationError> {
+        static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+        let owner = HostCommandRegistration(NEXT_OWNER.fetch_add(1, Ordering::Relaxed));
+        self.install_host_commands(owner, commands)?;
+        self.host_groups.insert(owner);
+        Ok(owner)
+    }
+
+    /// Replaces a group as one operation. Commands of an earlier registration
+    /// under the same names remain protected, including disabled builtins.
+    pub fn replace_host_commands(
+        &mut self,
+        owner: HostCommandRegistration,
+        commands: Vec<HostCommandEntry<SE>>,
+    ) -> Result<(), HostCommandRegistrationError> {
+        if !self.host_groups.contains(&owner) {
+            return Err(HostCommandRegistrationError::UnknownRegistration);
+        }
+        self.install_host_commands(owner, commands)
+    }
+
+    /// Revokes a group, removing only commands still owned by it.
+    pub fn unregister_host_commands(&mut self, owner: HostCommandRegistration) -> bool {
+        if !self.host_groups.remove(&owner) {
+            return false;
+        }
+        self.registrations
+            .retain(|_, entry| !is_owned_by(entry, owner));
+        true
+    }
+
+    fn install_host_commands(
+        &mut self,
+        owner: HostCommandRegistration,
+        commands: Vec<HostCommandEntry<SE>>,
+    ) -> Result<(), HostCommandRegistrationError> {
+        let mut names = HashSet::new();
+        for command in &commands {
+            if command.name.is_empty() || command.name.contains('\0') {
+                return Err(HostCommandRegistrationError::InvalidName(
+                    command.name.clone(),
+                ));
+            }
+            if !names.insert(command.name.as_str())
+                || self
+                    .registrations
+                    .get(&command.name)
+                    .is_some_and(|entry| !is_owned_by(entry, owner))
+            {
+                return Err(HostCommandRegistrationError::Conflict(command.name.clone()));
+            }
+        }
+
+        // Keep enable/disable state on same-name replacements. Discard any old
+        // members omitted by the owner and leave other registrations alone.
+        self.registrations
+            .retain(|name, entry| !is_owned_by(entry, owner) || names.contains(name.as_str()));
+        for command in commands {
+            let mut registration = Registration::of::<HostBuiltin>();
+            if let Some(old) = self.registrations.get(&command.name) {
+                registration.set_enabled(old.is_enabled());
+            }
+            registration.host = Some(std::sync::Arc::new(RegisteredHostCommand {
+                owner,
+                execute: command.execute,
+            }));
+            self.registrations.insert(command.name, registration);
+        }
+
+        Ok(())
+    }
+
     /// Returns the registered builtins with their names, enabled or not, in
     /// order of name (by byte value, so `.`, `:` and `[` come before letters).
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Registration<SE>)> {
@@ -81,7 +163,18 @@ impl<SE: extensions::ShellExtensions> Registry<SE> {
     }
 }
 
+fn is_owned_by<SE: extensions::ShellExtensions>(
+    entry: &Registration<SE>,
+    owner: HostCommandRegistration,
+) -> bool {
+    entry
+        .host
+        .as_ref()
+        .is_some_and(|entry| entry.owner == owner)
+}
+
 #[cfg(test)]
+#[allow(clippy::panic_in_result_fn, reason = "assertions in fallible tests")]
 mod tests {
     use super::*;
     use crate::builtins::{
@@ -221,5 +314,117 @@ mod tests {
         assert!(registry.get("x").is_some_and(Registration::is_enabled));
         assert_eq!(names(&registry), ["x"]);
         assert_eq!(names(&copy), ["x", "y"]);
+    }
+
+    fn host(name: &str, status: u8) -> HostCommandEntry<DefaultShellExtensions> {
+        HostCommandEntry {
+            name: name.to_owned(),
+            execute: std::sync::Arc::new(move |_, _| {
+                Box::pin(std::future::ready(Ok(
+                    crate::builtins::HostCommandOutcome::Completed(ExecutionResult::new(status)),
+                )))
+            }),
+        }
+    }
+
+    #[test]
+    fn host_replacement_is_atomic_and_revocation_respects_ownership()
+    -> Result<(), HostCommandRegistrationError> {
+        let mut registry = TestRegistry::default();
+        registry.register("existing", special());
+        let owner = registry.register_host_commands(vec![host("call", 7)])?;
+        assert_eq!(
+            registry.replace_host_commands(owner, vec![host("extra", 0), host("existing", 0)]),
+            Err(HostCommandRegistrationError::Conflict(
+                "existing".to_owned()
+            )),
+        );
+        assert_eq!(names(&registry), ["call", "existing"]);
+
+        registry
+            .get_mut("call")
+            .into_iter()
+            .for_each(|entry| entry.set_enabled(false));
+        registry.replace_host_commands(owner, vec![host("call", 8), host("extra", 0)])?;
+        assert_eq!(names(&registry), ["call", "existing", "extra"]);
+        assert!(
+            registry
+                .get("call")
+                .is_some_and(|entry| !entry.is_enabled())
+        );
+
+        let mut subshell = registry.clone();
+        registry.register("call", special());
+        assert!(registry.unregister_host_commands(owner));
+        assert_eq!(names(&registry), ["call", "existing"]);
+        assert!(registry.get("call").is_some_and(Registration::is_special));
+        assert!(subshell.get("extra").is_some());
+        assert!(subshell.unregister_host_commands(owner));
+
+        let next = registry.register_host_commands(vec![host("extra", 99)])?;
+        assert_ne!(owner, next);
+        assert!(!registry.unregister_host_commands(owner));
+        assert!(registry.get("extra").is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runtime_builtin_obeys_shell_state_and_subshell_boundaries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{Shell, ShellVariable, SourceInfo};
+
+        #[derive(Clone, Default)]
+        struct Invocations(u32);
+
+        let mut shell = Shell::builder()
+            .profile(crate::ProfileLoadBehavior::Skip)
+            .rc(crate::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+        let start = shell.working_dir().to_path_buf();
+        let nested = tempfile::tempdir()?;
+        let target = nested.path().to_path_buf();
+        shell
+            .builtins_mut()
+            .register_host_commands(vec![HostCommandEntry {
+                name: "change".to_owned(),
+                execute: std::sync::Arc::new(move |mut context, args| {
+                    let target = target.clone();
+                    Box::pin(async move {
+                        let counter = context.state_mut::<Invocations>();
+                        counter.0 += 1;
+                        let count = counter.0;
+                        let value = args
+                            .into_iter()
+                            .next()
+                            .map_or_else(String::new, String::from);
+                        context.shell.set_env_global(
+                            "HOST_STATE",
+                            ShellVariable::new(format!("{count}/{value}")),
+                        )?;
+                        context.shell.set_working_dir(target)?;
+                        Ok(crate::builtins::HostCommandOutcome::Completed(
+                            ExecutionResult::new(7),
+                        ))
+                    })
+                }),
+            }])?;
+        let params = shell.default_exec_params();
+        let source = SourceInfo::from("host builtin test");
+
+        let result = shell
+            .run_string(r#"word="two words"; (change "$word")"#, &source, &params)
+            .await?;
+        assert_eq!(u8::from(result.exit_code), 7);
+        assert_eq!(shell.working_dir(), start);
+        assert!(shell.env_str("HOST_STATE").is_none());
+
+        let result = shell
+            .run_string(r#"change "$word""#, &source, &params)
+            .await?;
+        assert_eq!(u8::from(result.exit_code), 7);
+        assert_eq!(shell.working_dir(), nested.path());
+        assert_eq!(shell.env_str("HOST_STATE").as_deref(), Some("1/two words"));
+        Ok(())
     }
 }
