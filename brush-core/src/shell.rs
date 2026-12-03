@@ -251,9 +251,15 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// # Arguments
     ///
     /// * `options` - The options to use when creating the shell.
-    pub(crate) fn new(options: CreateOptions<SE>) -> Result<Self, error::Error> {
-        // Compute runtime options before moving fields out of `options`.
-        let runtime_options = RuntimeOptions::defaults_from(&options);
+    pub(crate) fn new(
+        options: CreateOptions<SE>,
+        configure: impl FnOnce(&mut RuntimeOptions),
+    ) -> Result<Self, error::Error> {
+        let mut runtime_options = RuntimeOptions::defaults_from(&options);
+        // Default to parsing extended glob constructs before their enabling command runs.
+        // Explicit invocation settings can still choose a different value.
+        runtime_options.extended_globbing = true;
+        configure(&mut runtime_options);
 
         // Instantiate the shell with some defaults.
         let mut shell = Self {
@@ -276,10 +282,6 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
 
         // Add in any open files provided.
         shell.open_files.update_from(options.fds.into_iter());
-
-        // TODO(patterns): Without this a script that sets extglob will fail because we
-        // parse the entire script with the same settings.
-        shell.options.extended_globbing = true;
 
         // If requested, seed parameters from environment.
         if !options.do_not_inherit_env {

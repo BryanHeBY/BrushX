@@ -378,6 +378,13 @@ impl CommandLineArgs {
 
     /// Returns whether or not the arguments indicate that the shell should run in interactive mode.
     pub fn is_interactive(&self) -> bool {
+        self.is_interactive_with_terminals(
+            std::io::stdin().is_terminal(),
+            std::io::stderr().is_terminal(),
+        )
+    }
+
+    pub(crate) const fn is_interactive_with_terminals(&self, stdin: bool, stderr: bool) -> bool {
         // If -i is provided, then that overrides any further consideration; it forces
         // interactive mode.
         if self.interactive {
@@ -390,7 +397,7 @@ impl CommandLineArgs {
         }
 
         // If *either* stdin or stderr is not a terminal, then we're not in interactive mode.
-        if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        if !stdin || !stderr {
             return false;
         }
 

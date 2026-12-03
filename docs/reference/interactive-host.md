@@ -25,6 +25,30 @@ cargo run -p brush-shell --example interactive_host
 - Run `exit`. The example prints the observed session and command events,
   including `false`'s status and elapsed time, after releasing the terminal.
 
+## Starting an embedded shell
+
+Use `brush_shell::invocation::ShellInvocation` to parse argv, including argv[0].
+`parse_with` lets the host handle its own long options, such as `--config`,
+`--help`, and `--version`, before passing the remaining options to Brush.
+The callback sees options only before the first command or script operand and
+does not interpret options inside the command or its positional arguments.
+
+Use `command_source`, `shell_name`, `positional_args`, and the login, interactive,
+sh, and POSIX mode accessors when constructing the shell. Select the command
+string and stdin modes on the builder from `command_source`. A host can select
+the plain reader from `no_editing`. Skip profile and rc loading on the builder
+if startup has to wait for host configuration or backend installation.
+
+Apply the ordered runtime settings by passing `apply_options` to
+`ShellBuilder::build_with_runtime_options`. Then handle any option listing with
+`write_option_listing` and load startup files with `load_startup`.
+An exit request from startup replaces the main command and still runs the
+shell's `on_exit` handling. Execute script operands with `Shell::run_invoked_script`
+to preserve PATH lookup and the script's original dollar-zero operand.
+
+On Unix, script paths remain native filesystem paths through opening. The shell's
+command text and positional parameters currently require UTF-8.
+
 ## Observing execution
 
 Use `subscribe_recording` before starting the session to receive events with

@@ -15,13 +15,22 @@ impl<SE: extensions::ShellExtensions, S: shell_builder::IsComplete> ShellBuilder
     /// Returns a new shell instance created with the options provided. Runs any
     /// configuration loading as well.
     pub async fn build(self) -> Result<Shell<SE>, error::Error> {
+        self.build_with_runtime_options(|_| {}).await
+    }
+
+    /// Builds a new shell, applying explicit runtime settings before environment
+    /// import or startup files. Use this for ordered invocation options.
+    pub async fn build_with_runtime_options(
+        self,
+        configure: impl FnOnce(&mut options::RuntimeOptions),
+    ) -> Result<Shell<SE>, error::Error> {
         let mut options = self.build_settings();
 
         let profile = std::mem::take(&mut options.profile);
         let rc = std::mem::take(&mut options.rc);
 
         // Construct the shell.
-        let mut shell = Shell::new(options)?;
+        let mut shell = Shell::new(options, configure)?;
 
         // Load profiles/configuration (and then history), unless skipped. Callers that skip
         // both are expected to call `load_config` themselves before needing history.

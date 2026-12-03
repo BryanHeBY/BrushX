@@ -7,6 +7,7 @@ use crate::bundled;
 use crate::config;
 use crate::error_formatter;
 use crate::events;
+use crate::invocation::{InvocationError as ParseError, ShellInvocation};
 use crate::productinfo;
 use brush_builtins::ShellBuilderExt as _;
 use brush_core::namedoptions::options as named_options;
@@ -20,29 +21,13 @@ use std::{path::Path, sync::Arc};
 use tokio::sync::Mutex;
 use winnow_args::Args as _;
 
-mod argv;
+pub(crate) mod argv;
 
 static TRACE_EVENT_CONFIG: LazyLock<Arc<tokio::sync::Mutex<Option<events::TraceEventConfig>>>> =
     LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(None)));
 
 type BrushShellExtensions = brush_core::extensions::ShellExtensionsImpl<error_formatter::Formatter>;
 type BrushShell = brush_core::Shell<BrushShellExtensions>;
-
-/// A command-line failure, already rendered. Help and version requests use
-/// exit code 0; every other failure uses 2.
-#[derive(Debug)]
-pub(crate) struct ParseError {
-    pub(crate) message: String,
-    pub(crate) exit_code: u8,
-}
-
-impl std::fmt::Display for ParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ParseError {}
 
 fn parse_words(words: &[OsString]) -> Result<CommandLineArgs, ParseError> {
     CommandLineArgs::parse_words(&winnow_args::words(words)).map_err(|err| render_parse_error(&err))
@@ -74,8 +59,11 @@ impl CommandLineArgs {
     pub(crate) fn parse_shell_args<T: Into<OsString>>(
         itr: impl IntoIterator<Item = T>,
     ) -> Result<Self, ParseError> {
-        let words = argv::normalize_shell_argv(itr.into_iter().map(Into::into));
-        let mut this = parse_words(&words)?;
+        ShellInvocation::parse(itr).map(ShellInvocation::into_args)
+    }
+
+    pub(crate) fn parse_normalized(words: &[OsString]) -> Result<Self, ParseError> {
+        let mut this = parse_words(words)?;
         for option in &this.startup_options {
             match option {
                 StartupOption::Command(on) => this.command_string_mode = *on,
@@ -308,20 +296,11 @@ async fn run_async(
     }
     let shell = Arc::new(Mutex::new(shell));
 
-    if let Some((kind, table)) = args
-        .startup_options
-        .iter()
-        .filter_map(StartupOption::setting)
-        .find_map(|(kind, name, on)| (name == argv::LIST_OPTIONS).then_some((kind, on)))
     {
         let shell = shell.lock().await;
-        brush_builtins::write_shell_option_settings(
-            shell.options(),
-            kind,
-            !table,
-            &mut shell.stdout(),
-        )?;
-        return Ok(0);
+        if args.write_option_listing(shell.options(), &mut shell.stdout())? {
+            return Ok(0);
+        }
     }
 
     // Run with the selected input backend. Each branch instantiates the concrete
@@ -455,6 +434,7 @@ async fn run_in_shell(
         let _ = shell
             .run_invoked_script(Path::new(&args.script_args[0]), positional)
             .await?;
+        drop(shell);
     }
 
     // Make sure to return the last result observed in the shell.
@@ -473,27 +453,11 @@ async fn initialize_shell(
     shell_ref: &brush_interactive::ShellRef<impl brush_core::ShellExtensions>,
     args: &CommandLineArgs,
 ) -> Result<Option<brush_core::ExecutionResult>, brush_interactive::ShellError> {
-    // Compute desired profile-loading behavior.
-    let profile = if args.no_profile {
-        brush_core::ProfileLoadBehavior::Skip
-    } else {
-        brush_core::ProfileLoadBehavior::LoadDefault
-    };
-
-    // Compute desired rc-loading behavior.
-    let rc = if args.no_rc {
-        brush_core::RcLoadBehavior::Skip
-    } else if let Some(rc_file) = &args.rc_file {
-        brush_core::RcLoadBehavior::LoadCustom(rc_file.clone())
-    } else {
-        brush_core::RcLoadBehavior::LoadDefault
-    };
-
     let mut shell = shell_ref.lock().await;
     // Deliberately load the inputrc *after* the startup files: an rc file may export a new
     // INPUTRC, and the first prompt must use it. A `bind` call inside the rc loads it on
     // demand, before applying the rc's own bindings.
-    if let Some(result) = shell.load_config_for_invocation(&profile, &rc).await? {
+    if let Some(result) = args.load_startup(&mut *shell).await? {
         return Ok(Some(result));
     }
     if shell.options().interactive
@@ -576,33 +540,16 @@ async fn instantiate_shell_from_args(
     args: &CommandLineArgs,
     cli_args: &[OsString],
 ) -> Result<BrushShell, brush_interactive::ShellError> {
-    // Compute login flag.
-    let login = args.login
-        || cli_args
-            .first()
-            .is_some_and(|argv0| argv0.as_encoded_bytes().starts_with(b"-"));
-
+    let argv0 = cli_args.first().map(OsString::as_os_str);
+    let login = args.is_login(argv0);
     let read_commands_from_stdin = args.will_read_commands_from_stdin();
-    let executable_name = cli_args
-        .first()
+    let executable_name = argv0.map(|name| name.to_string_lossy().into_owned());
+    let shell_name = args
+        .effective_name(argv0)
         .map(|name| name.to_string_lossy().into_owned());
-
-    // -c and a script operand each supply $0. Startup files also see the
-    // invocation's positional parameters before the main source is read.
-    let shell_name = if args.command.is_some() || !read_commands_from_stdin {
-        args.script_args
-            .first()
-            .map(|name| name.to_string_lossy().into_owned())
-    } else {
-        None
-    }
-    .or_else(|| executable_name.clone())
-    .or_else(|| args.sh_mode.then(|| "sh".to_owned()));
-    let skip = usize::from(args.command.is_some() || !read_commands_from_stdin);
     let shell_args = args
-        .script_args
+        .positional_args()
         .iter()
-        .skip(skip)
         .filter_map(|arg| arg.to_str().map(str::to_owned))
         .collect();
 
@@ -660,18 +607,11 @@ async fn instantiate_shell_from_args(
     let shell = shell.experimental_builtins();
 
     // Build the shell.
-    let mut shell = shell.build().await?;
+    let mut shell = shell
+        .build_with_runtime_options(|options| args.apply_options(options))
+        .await?;
     if let Some(executable_name) = executable_name {
         shell.set_env_global("BASH", brush_core::ShellVariable::new(executable_name))?;
-    }
-    for (kind, name, on) in args
-        .startup_options
-        .iter()
-        .filter_map(StartupOption::setting)
-    {
-        if let Some(definition) = named_options(kind).get(name) {
-            definition.set(shell.options_mut(), on);
-        }
     }
     if !shell.options().interactive
         && shell.options().enable_job_control

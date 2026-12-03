@@ -81,6 +81,11 @@ without its front end. Keep that in mind when deciding what to export.
 
 ## Embedded interactive sessions
 
+The executable and hosts can share argument parsing through
+`brush_shell::invocation::ShellInvocation`. The invocation describes which
+source to run and how to configure the shell. Core applies runtime settings
+before importing the environment and owns startup and logout execution.
+
 The front end owns the input state and can expose versioned edit snapshots and
 accept editor actions on the editing thread. An embedder can opt into
 [interactive session extensions](../reference/interactive-host.md) to observe
