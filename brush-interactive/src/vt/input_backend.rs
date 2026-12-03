@@ -1,3 +1,5 @@
+//! Adapts the terminal byte-stream editor to the interactive backend contract.
+
 use super::line_reader::LineReader;
 use super::style::Style;
 use super::terminal::{RawMode, StdTerminal, Terminal};
@@ -28,6 +30,7 @@ use crate::{
 pub struct VtInputBackend<T: Terminal = StdTerminal> {
     terminal: T,
     reader: LineReader,
+    extensions: Option<crate::session::SessionExtensions>,
 }
 
 impl Default for VtInputBackend<StdTerminal> {
@@ -46,6 +49,7 @@ impl<T: Terminal> VtInputBackend<T> {
         Self {
             terminal,
             reader: LineReader::default(),
+            extensions: None,
         }
         .with_ui_options(&crate::UIOptions::default())
     }
@@ -87,6 +91,10 @@ impl<T: Terminal> VtInputBackend<T> {
 }
 
 impl<T: Terminal> InputBackend for VtInputBackend<T> {
+    fn set_session_extensions(&mut self, extensions: Option<crate::session::SessionExtensions>) {
+        self.extensions = extensions;
+    }
+
     fn expands_continuation_prompt_lazily(&self) -> bool {
         true
     }
@@ -148,6 +156,10 @@ impl<T: Terminal> VtInputBackend<T> {
         continuation: Option<&str>,
     ) -> Result<ReadResult, ShellError> {
         self.reader.bound_line = None;
+        self.reader.theme = self.extensions.as_ref().map_or_else(
+            std::sync::Arc::default,
+            crate::session::SessionExtensions::active_theme,
+        );
 
         // Without a terminal, there's nothing to edit on; just read lines.
         if !self.terminal.is_terminal() {

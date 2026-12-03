@@ -192,6 +192,7 @@ impl<'a> LineEditor<'a> {
         shell: &brush_core::Shell<impl brush_core::ShellExtensions>,
         program: &str,
         italics: bool,
+        theme: &crate::theme::UiTheme,
     ) {
         let line = if program.is_empty() {
             std::borrow::Cow::Borrowed(self.buffer.text())
@@ -204,7 +205,7 @@ impl<'a> LineEditor<'a> {
             program.len() + self.buffer.cursor(),
         );
         self.renderer
-            .set_highlighting(&highlighted, program.len(), italics);
+            .set_highlighting(&highlighted, program.len(), italics, theme);
     }
 
     /// Draws the line, replacing what was drawn before.

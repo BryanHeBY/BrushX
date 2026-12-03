@@ -1,9 +1,10 @@
+//! Translates semantic shell highlighting and host styles into Reedline segments.
+
 use std::{
     borrow::Cow,
     sync::{Arc, Mutex},
 };
 
-use crate::styles::kind_to_style;
 use crate::{highlighting, refs};
 use nu_ansi_term::Style;
 
@@ -18,6 +19,7 @@ pub(crate) struct ReedlineHighlighter<SE: brush_core::ShellExtensions> {
 pub(super) struct Styles {
     pub(super) syntax_highlighting: Option<bool>,
     pub(super) providers: Vec<crate::session::HighlightProvider>,
+    pub(super) theme: Arc<crate::theme::UiTheme>,
 }
 
 pub(super) type FrameStyles = Arc<Mutex<Arc<Styles>>>;
@@ -87,7 +89,10 @@ impl<SE: brush_core::ShellExtensions> reedline::Highlighter for ReedlineHighligh
         if overlays.is_empty() {
             for span in spans {
                 if let Some(text) = line.get(span.range) {
-                    styled.push((kind_to_style(span.kind, self.italics), text.to_owned()));
+                    styled.push((
+                        styles.theme.syntax_style(span.kind, self.italics),
+                        text.to_owned(),
+                    ));
                 }
             }
             return styled;
@@ -121,7 +126,7 @@ impl<SE: brush_core::ShellExtensions> reedline::Highlighter for ReedlineHighligh
                                 .iter()
                                 .find(|span| span.range.contains(&start))
                                 .map_or(highlighting::HighlightKind::Default, |span| span.kind);
-                            kind_to_style(kind, self.italics)
+                            styles.theme.syntax_style(kind, self.italics)
                         },
                         |span| span.style,
                     );

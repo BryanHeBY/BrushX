@@ -84,9 +84,25 @@ pub(super) struct ReadlinePrompt<'a> {
     )>,
     pub frame_styles: &'a super::highlighter::FrameStyles,
     pub display: std::cell::RefCell<crate::session::PromptOverride>,
+    pub theme: std::sync::Arc<crate::theme::UiTheme>,
+    pub style_prompt: bool,
 }
 
 impl ReadlinePrompt<'_> {
+    fn styled<'a>(
+        &self,
+        role: &str,
+        base: nu_ansi_term::Style,
+        text: std::borrow::Cow<'a, str>,
+    ) -> std::borrow::Cow<'a, str> {
+        let patch = self.theme.overrides(role);
+        if self.style_prompt && patch != crate::theme::StylePatch::default() && !text.is_empty() {
+            patch.apply(base).paint(text).to_string().into()
+        } else {
+            text
+        }
+    }
+
     pub fn continuation_error(self) -> crate::ShellError {
         match self.continuation.into_inner() {
             Some(Err(error)) => error,
@@ -113,6 +129,10 @@ fn mode_text(text: &str) -> String {
 }
 
 impl reedline::Prompt for ReadlinePrompt<'_> {
+    fn input_background(&self) -> Option<nu_ansi_term::Color> {
+        self.theme.overrides("input.background").bg
+    }
+
     fn prepare_render(&self) {
         if let Some((provided, extensions)) = self.host_prompt {
             let mut display = crate::session::lock(provided).clone();
@@ -128,6 +148,7 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
             display.overlay(config.display.prompt.clone());
             let styles = super::highlighter::Styles {
                 syntax_highlighting: config.display.syntax_highlighting,
+                theme: self.theme.clone(),
                 providers: config
                     .contributions
                     .iter()
@@ -154,6 +175,7 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
             Some(value) => value.into(),
             None => self.prompt.render_prompt_left(),
         };
+        let prompt = self.styled("prompt.left", nu_ansi_term::Color::Default.normal(), prompt);
         if !self.options.show_mode_in_prompt {
             return prompt;
         }
@@ -167,14 +189,20 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
             PromptEditMode::Vi(_) => &self.options.vi_cmd_mode_string,
             _ => &self.options.emacs_mode_string,
         };
-        format!("{}{prompt}", mode_text(indicator)).into()
+        let indicator = self.styled(
+            "prompt.indicator",
+            nu_ansi_term::Color::Cyan.normal(),
+            mode_text(indicator).into(),
+        );
+        format!("{indicator}{prompt}").into()
     }
 
     fn render_prompt_right(&self) -> std::borrow::Cow<'_, str> {
-        self.display.borrow().right.clone().map_or_else(
+        let text = self.display.borrow().right.clone().map_or_else(
             || self.prompt.render_prompt_right(),
             std::borrow::Cow::Owned,
-        )
+        );
+        self.styled("prompt.right", nu_ansi_term::Color::Fixed(5).normal(), text)
     }
 
     fn render_prompt_indicator(&self, mode: reedline::PromptEditMode) -> std::borrow::Cow<'_, str> {
@@ -182,17 +210,22 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
     }
 
     fn render_prompt_multiline_indicator(&self) -> std::borrow::Cow<'_, str> {
-        if let Some(value) = self.display.borrow().continuation.clone() {
-            return value.into();
-        }
-        if !self.lazy_continuation {
-            return self.prompt.render_prompt_multiline_indicator();
-        }
-        self.continuation
-            .borrow()
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .map_or_else(|| "> ".into(), |value| value.clone().into())
+        let text = if let Some(value) = self.display.borrow().continuation.clone() {
+            value.into()
+        } else if !self.lazy_continuation {
+            self.prompt.render_prompt_multiline_indicator()
+        } else {
+            self.continuation
+                .borrow()
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .map_or_else(|| "> ".into(), |value| value.clone().into())
+        };
+        self.styled(
+            "prompt.continuation",
+            nu_ansi_term::Color::LightBlue.normal(),
+            text,
+        )
     }
 
     fn on_incomplete_submit(&self) -> bool {

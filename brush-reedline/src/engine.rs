@@ -305,6 +305,7 @@ pub struct Reedline {
 
     // Style used for visual selection
     visual_selection_style: Style,
+    history_search_style: Option<Style>,
     /// A distinct style for the cell under the cursor inside a selection;
     /// `None` leaves the cell on `visual_selection_style`.
     visual_selection_cursor_style: Option<Style>,
@@ -703,6 +704,7 @@ impl Reedline {
             paste_burst: None,
             highlighter: buffer_highlighter,
             visual_selection_style,
+            history_search_style: None,
             visual_selection_cursor_style: None,
             hinter,
             hide_hints: false,
@@ -931,7 +933,7 @@ impl Reedline {
     /// terminal support; `TERM=dumb` takes precedence over `with_ansi_colors(true)`.
     /// The painter holds the terminal policy, so the colors and the escapes it
     /// skips cannot disagree.
-    fn effective_ansi_coloring(&self) -> bool {
+    pub fn effective_ansi_coloring(&self) -> bool {
         self.use_ansi_coloring && !self.painter.term_is_dumb()
     }
 
@@ -1037,6 +1039,25 @@ impl Reedline {
     pub fn with_visual_selection_style(mut self, style: Style) -> Self {
         self.visual_selection_style = style;
         self
+    }
+
+    /// Sets the palette for a registered menu without replacing the menu.
+    pub fn set_menu_text_styles(
+        &mut self,
+        name: &str,
+        styles: crate::MenuTextStyle,
+        resolver: Option<crate::MenuStyleResolver>,
+    ) {
+        if let Some(menu) = self.menus.iter_mut().find(|menu| menu.name() == name) {
+            menu.set_text_styles(styles);
+            menu.set_style_resolver(resolver);
+        }
+    }
+
+    /// Configures the edit selection and optional reverse-history match style.
+    pub fn set_host_selection_styles(&mut self, selection: Style, history_search: Option<Style>) {
+        self.visual_selection_style = selection;
+        self.history_search_style = history_search;
     }
 
     /// A builder that gives the cell under the cursor its own style inside a
@@ -3903,7 +3924,21 @@ impl Reedline {
             let res_string = self.history_cursor.string_at_cursor().unwrap_or_default();
 
             // Highlight matches
-            let res_string = if let Some(colors) = &self.line_display.active_region {
+            let res_string = if let Some(style) = self.history_search_style {
+                if use_ansi_coloring
+                    && let Some(start) = res_string
+                        .find(&substring)
+                        .filter(|_| !substring.is_empty())
+                {
+                    active_region_text(
+                        &res_string,
+                        start..start + substring.len(),
+                        &(style.prefix().to_string(), style.suffix().to_string()),
+                    )
+                } else {
+                    escape_control(&res_string).into_owned()
+                }
+            } else if let Some(colors) = &self.line_display.active_region {
                 if let Some(start) = res_string
                     .find(&substring)
                     .filter(|_| !substring.is_empty())
@@ -4060,6 +4095,11 @@ impl Reedline {
             }
         }
 
+        if use_ansi_coloring && let Some(background) = prompt.input_background() {
+            for (style, _) in &mut styled_text.buffer {
+                style.background.get_or_insert(background);
+            }
+        }
         let (mut before_cursor, mut after_cursor) = styled_text.render_around_insertion_point(
             cursor_position_in_buffer,
             prompt,

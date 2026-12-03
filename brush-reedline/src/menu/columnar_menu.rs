@@ -1,3 +1,5 @@
+//! Lays out and paints completion candidates in columns.
+
 use super::{Menu, MenuBuilder, MenuEvent, MenuSettings};
 use crate::{
     Completer, Suggestion,
@@ -62,6 +64,7 @@ struct ColumnDetails {
 pub struct ColumnarMenu {
     /// Menu settings
     settings: MenuSettings,
+    style_resolver: Option<super::MenuStyleResolver>,
     /// Columnar menu active status
     active: bool,
     /// Default column details that are set when creating the menu
@@ -99,6 +102,7 @@ impl Default for ColumnarMenu {
     fn default() -> Self {
         Self {
             settings: MenuSettings::default().with_name("columnar_menu"),
+            style_resolver: None,
             active: false,
             default_details: DefaultColumnDetails::default(),
             min_rows: 3,
@@ -482,6 +486,21 @@ impl ColumnarMenu {
         };
 
         let selected_style = is_selected.then_some(&color_settings.selected_text_style);
+        let resolved_match;
+        let resolved_selection;
+        let (match_style, selected_style) = if let Some(resolve) = &self.style_resolver {
+            let resolve = |matched| {
+                let mut style = resolve(*text_style, is_selected, matched);
+                // Even a plain resolved style must reset the preceding candidate style.
+                style.foreground.get_or_insert(nu_ansi_term::Color::Default);
+                style.reset_before_style()
+            };
+            resolved_match = resolve(true);
+            resolved_selection = resolve(false);
+            (&resolved_match, is_selected.then_some(&resolved_selection))
+        } else {
+            (match_style, selected_style)
+        };
 
         // Truncate and apply ANSI highlighting to the primary suggestion text.
         let truncated_value = truncate_with_ansi(display_value, left_text_size);
@@ -514,14 +533,14 @@ impl ColumnarMenu {
             .description_style
             .paint(truncate_with_ansi(&cleaned_description, description_size));
 
-        match is_selected {
-            true => format!(
+        match selected_style {
+            Some(selected_style) => format!(
                 "{styled_value}{RESET}{}{}{:padding_size$}{painted_description}{RESET}",
                 text_style.prefix(),
-                color_settings.selected_text_style.prefix(),
+                selected_style.prefix(),
                 ""
             ),
-            false => format!(
+            None => format!(
                 "{styled_value}{:padding_size$}{RESET}{painted_description}{RESET}",
                 ""
             ),
@@ -621,6 +640,14 @@ fn on_one_row(description: &str, separator: &str) -> String {
 }
 
 impl Menu for ColumnarMenu {
+    fn set_text_styles(&mut self, styles: super::MenuTextStyle) {
+        self.settings.color = styles;
+    }
+
+    fn set_style_resolver(&mut self, resolver: Option<super::MenuStyleResolver>) {
+        self.style_resolver = resolver;
+    }
+
     /// Menu settings
     fn settings(&self) -> &MenuSettings {
         &self.settings

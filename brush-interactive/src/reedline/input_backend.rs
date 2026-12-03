@@ -126,14 +126,15 @@ impl ReedlineInputBackend {
         // Create helper objects that implement reedline traits; each will
         // hold a reference to the shell.
         let active_extensions = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let frame_styles = highlighter::FrameStyles::default();
         let completer = completer::ReedlineCompleter {
             shell: shell_ref.clone(),
             extensions: active_extensions.clone(),
+            frame_styles: frame_styles.clone(),
         };
         let validator = validator::ReedlineValidator {
             shell: shell_ref.clone(),
         };
-        let frame_styles = highlighter::FrameStyles::default();
         let syntax_highlighter = highlighter::ReedlineHighlighter {
             shell: shell_ref.clone(),
             italics: options.italics,
@@ -171,6 +172,7 @@ impl ReedlineInputBackend {
         let hinter = readline::HistoryHinter::new(
             readline_session.clone(),
             history_hint_style(options.italics),
+            frame_styles.clone(),
         );
 
         // Instantiate reedline with some defaults and hand it ownership of
@@ -388,6 +390,11 @@ impl ReedlineInputBackend {
             return Ok(EditorReadResult::Finished(ReadResult::Eof));
         };
         configure_editor(reedline, &self.terminal_input, &options, raw_input);
+        let theme = self
+            .extensions
+            .as_ref()
+            .map_or_else(std::sync::Arc::default, SessionExtensions::active_theme);
+        configure_theme(reedline, &self.frame_styles, &theme);
         let _terminal_modes = TerminalModes::enter(&options).map_err(ShellError::InputError)?;
         let lazy_continuation = editor_read.lazy_continuation;
         let expand_continuation = || {
@@ -427,6 +434,8 @@ impl ReedlineInputBackend {
                 .map(|(provided, extensions, _)| (provided.as_ref(), *extensions)),
             frame_styles: &self.frame_styles,
             display: std::cell::RefCell::default(),
+            theme,
+            style_prompt: reedline.effective_ansi_coloring(),
         };
         let signal = reedline.read_line(&prompt);
         super::terminal_input::pause_crossterm_reader();
@@ -449,6 +458,60 @@ impl ReedlineInputBackend {
         }
         map_editor_signal(signal, prompt).map(EditorReadResult::Finished)
     }
+}
+
+fn configure_theme(
+    reedline: &mut reedline::Reedline,
+    frame_styles: &highlighter::FrameStyles,
+    theme: &std::sync::Arc<crate::theme::UiTheme>,
+) {
+    // Even direct backend reads share a single theme across all renderers.
+    let previous = std::mem::replace(
+        &mut *crate::session::lock(frame_styles),
+        std::sync::Arc::new(highlighter::Styles {
+            theme: theme.clone(),
+            ..highlighter::Styles::default()
+        }),
+    );
+    drop(previous);
+    let resolver: Option<reedline::MenuStyleResolver> = [
+        "completion.match",
+        "completion.selected",
+        "completion.selected_match",
+    ]
+    .iter()
+    .any(|role| theme.overrides(role) != crate::theme::StylePatch::default())
+    .then(|| {
+        let theme = theme.clone();
+        let resolver: reedline::MenuStyleResolver =
+            std::sync::Arc::new(move |style, selected, matched| {
+                theme.completion_style(style, selected, matched)
+            });
+        resolver
+    });
+    reedline.set_menu_text_styles(
+        COMPLETION_MENU_NAME,
+        reedline::MenuTextStyle {
+            text_style: theme
+                .overrides("completion.item")
+                .apply(completion_menu_text_style()),
+            description_style: theme
+                .overrides("completion.description")
+                .apply(Style::new().fg(nu_ansi_term::Color::Yellow)),
+            match_style: completion_menu_match_text_style(),
+            selected_text_style: completion_menu_selected_text_style(),
+            selected_match_style: completion_menu_selected_match_text_style(),
+        },
+        resolver,
+    );
+    let search = theme.overrides("history.search_match");
+    reedline.set_host_selection_styles(
+        theme
+            .overrides("input.selection")
+            .apply(Style::new().on(nu_ansi_term::Color::LightGray)),
+        (search != crate::theme::StylePatch::default())
+            .then(|| search.apply(Style::new().reverse())),
+    );
 }
 
 fn finish_host_read(

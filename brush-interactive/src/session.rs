@@ -246,6 +246,8 @@ pub(crate) struct Configuration {
     pub(crate) version: ConfigVersion,
     pub(crate) display: DisplaySettings,
     pub(crate) contributions: Vec<(ContributionId, Arc<SessionContributions>)>,
+    #[cfg(feature = "highlighting")]
+    theme: Arc<crate::theme::UiTheme>,
 }
 
 #[derive(Default)]
@@ -394,6 +396,18 @@ impl SessionExtensions {
     /// Outside a read this is the latest published generation.
     pub fn active_config_version(&self) -> ConfigVersion {
         self.configuration().active().version
+    }
+
+    /// Publishes a theme for future rounds without invalidating existing completion work.
+    #[cfg(feature = "highlighting")]
+    pub fn set_theme(&self, theme: Arc<crate::theme::UiTheme>) {
+        self.configuration().published.theme = theme;
+    }
+
+    /// Returns the theme selected for this read, or the published theme between reads.
+    #[cfg(feature = "highlighting")]
+    pub fn active_theme(&self) -> Arc<crate::theme::UiTheme> {
+        Arc::clone(&self.configuration().active().theme)
     }
 
     pub(crate) fn begin_input_config(&self) -> std::io::Result<Option<InputConfigScope>> {
@@ -676,6 +690,37 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "highlighting")]
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn theme_publication_waits_for_a_new_round() -> std::io::Result<()> {
+        use crate::theme::{Color, StylePatch, UiTheme};
+
+        let extensions = SessionExtensions::with_input_config_snapshots();
+        let generation = extensions.config_version();
+        let first = extensions.begin_input_config()?;
+        let original = extensions.active_theme();
+        let mut next = UiTheme::default();
+        assert!(next.set(
+            "syntax.comment",
+            Some(StylePatch {
+                fg: Some(Color::Rgb(1, 2, 3)),
+                ..StylePatch::default()
+            })
+        ));
+        extensions.set_theme(Arc::new(next));
+        assert!(Arc::ptr_eq(&original, &extensions.active_theme()));
+        assert_eq!(extensions.config_version(), generation);
+
+        drop(first);
+        let _second = extensions.begin_input_config()?;
+        assert_eq!(
+            extensions.active_theme().overrides("syntax.comment").fg,
+            Some(Color::Rgb(1, 2, 3))
+        );
+        Ok(())
+    }
 
     #[test]
     #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]

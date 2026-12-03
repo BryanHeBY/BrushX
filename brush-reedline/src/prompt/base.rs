@@ -1,3 +1,5 @@
+//! Defines the prompt interface and default prompt for Reedline.
+
 use {
     crate::core_editor::{RestPolicy, SelectionExtent},
     nu_ansi_term::Color,
@@ -269,6 +271,11 @@ pub trait Prompt: Send {
     /// Called once before a draw. Dynamic prompts can capture a consistent
     /// display snapshot for all render methods in that draw.
     fn prepare_render(&self) {}
+
+    /// Optional background for the editing cells, including empty columns.
+    fn input_background(&self) -> Option<Color> {
+        None
+    }
 
     /// Provide content of the left full prompt
     fn render_prompt_left(&self) -> Cow<'_, str>;

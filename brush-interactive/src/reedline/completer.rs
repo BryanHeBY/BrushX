@@ -1,6 +1,5 @@
 //! Adapts shell and host completion candidates for Reedline.
 
-use nu_ansi_term::{Color, Style};
 use std::borrow::BorrowMut;
 
 use crate::session::{
@@ -11,6 +10,7 @@ use crate::{completion, refs};
 pub(crate) struct ReedlineCompleter<SE: brush_core::ShellExtensions> {
     pub shell: refs::ShellRef<SE>,
     pub extensions: super::input_backend::ActiveExtensions,
+    pub(super) frame_styles: super::highlighter::FrameStyles,
 }
 
 impl<SE: brush_core::ShellExtensions> reedline::Completer for ReedlineCompleter<SE> {
@@ -35,12 +35,20 @@ impl<SE: brush_core::ShellExtensions> ReedlineCompleter<SE> {
         let insertion_index = completions.insertion_index;
         let delete_count = completions.delete_count;
         let options = completions.options;
+        let theme = crate::session::lock(&self.frame_styles).theme.clone();
 
         let mut suggestions: Vec<_> = completions
             .candidates
             .into_iter()
             .map(|candidate| {
-                Self::to_suggestion(line, candidate, insertion_index, delete_count, &options)
+                Self::to_suggestion(
+                    line,
+                    candidate,
+                    insertion_index,
+                    delete_count,
+                    &options,
+                    &theme,
+                )
             })
             .collect();
         if let Some(request) = request {
@@ -89,13 +97,14 @@ impl<SE: brush_core::ShellExtensions> ReedlineCompleter<SE> {
         mut insertion_index: usize,
         mut delete_count: usize,
         options: &brush_core::completion::ProcessingOptions,
+        theme: &crate::theme::UiTheme,
     ) -> reedline::Suggestion {
-        let mut style = Style::new();
+        let mut style = None;
 
         // Special handling for filename completions.
         if options.treat_as_filenames {
             if brush_core::sys::fs::ends_with_path_separator(&candidate) {
-                style = style.fg(Color::Green);
+                style = Some(theme.directory_style());
             }
 
             if insertion_index + delete_count <= line.len() {
@@ -119,7 +128,7 @@ impl<SE: brush_core::ShellExtensions> ReedlineCompleter<SE> {
         reedline::Suggestion {
             value: candidate,
             description: None,
-            style: Some(style),
+            style,
             extra: None,
             span: reedline::Span {
                 start: insertion_index,

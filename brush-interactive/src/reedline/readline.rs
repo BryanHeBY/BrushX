@@ -38,11 +38,20 @@ impl Session {
 pub(super) struct HistoryHinter {
     session: Session,
     style: nu_ansi_term::Style,
+    frame_styles: super::highlighter::FrameStyles,
 }
 
 impl HistoryHinter {
-    pub(super) const fn new(session: Session, style: nu_ansi_term::Style) -> Self {
-        Self { session, style }
+    pub(super) const fn new(
+        session: Session,
+        style: nu_ansi_term::Style,
+        frame_styles: super::highlighter::FrameStyles,
+    ) -> Self {
+        Self {
+            session,
+            style,
+            frame_styles,
+        }
     }
 }
 
@@ -106,7 +115,15 @@ impl reedline::Hinter for HistoryHinter {
             suffix
         };
         if use_ansi_coloring && !suffix.is_empty() {
-            self.style.paint(suffix).to_string()
+            let styles = crate::session::lock(&self.frame_styles).clone();
+            let mut style = self.style;
+            style.background = styles.theme.overrides("input.background").bg;
+            styles
+                .theme
+                .overrides("history.suggestion")
+                .apply(style)
+                .paint(suffix)
+                .to_string()
         } else {
             suffix
         }

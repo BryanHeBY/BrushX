@@ -126,7 +126,13 @@ Interactive providers and handlers are synchronous and run without a held
 `ShellRef` lock. Host implementations can schedule slower work elsewhere and
 send back a versioned update.
 
-## Restarting an editor round
+## Themes and restarting an editor round
+
+Use `SessionExtensions::with_input_config_snapshots()` to freeze host
+contributions and the theme at the start of an input round. Publish an owned
+`UiTheme` with `set_theme`. It is picked up on the next read, and publishing a
+theme leaves the contribution generation and current completion work intact.
+VT uses the syntax palette; Reedline also uses the interactive display roles.
 
 With Reedline, use `input_round` to obtain the round ID and
 `request_input_restart` to queue a restart for that ID. The returned receiver

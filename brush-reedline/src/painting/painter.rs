@@ -1,3 +1,5 @@
+//! Renders prompts, edited text, and menus to the terminal.
+
 use crate::painting::utils::estimate_required_lines;
 use crate::terminal_extensions::semantic_prompt::{PromptKind, SemanticPromptMarkers};
 use crate::{CursorConfig, PromptEditMode};
@@ -8,7 +10,7 @@ use crate::painting::test_screen::TestScreen;
 use {
     super::utils::{
         advance_grapheme, certain_line_width, deferred_wrap_row, escape_control, line_width,
-        plain_menu_text, resolve_wrap, sgr_len, wrap_position,
+        plain_menu_text, resolve_wrap, sgr_len, strip_ansi, wrap_position,
     },
     crate::{
         Prompt,
@@ -1270,6 +1272,21 @@ impl Painter {
             if let Some(widths) = &in_place {
                 self.erase_leftovers(widths, anchor_row, &layout)?;
             }
+            if !self.large_buffer
+                && use_ansi_coloring
+                && let Some(background) = prompt.input_background()
+            {
+                self.fill_input_background(
+                    background,
+                    [&lines.prompt_str_left, &lines.prompt_indicator],
+                    [
+                        &lines.before_cursor,
+                        &lines.after_cursor,
+                        if menu.is_none() { lines.hint } else { "" },
+                    ],
+                    &layout,
+                )?;
+            }
 
             self.exit_right_prompt = layout.right_prompt.map(|rp| {
                 let text = if use_ansi_coloring {
@@ -1714,6 +1731,66 @@ impl Painter {
         Ok(())
     }
 
+    /// Paints the unused columns of the editing rows after the text and right prompt.
+    /// Absolute cursor moves leave the saved insertion position intact.
+    fn fill_input_background(
+        &mut self,
+        background: nu_ansi_term::Color,
+        prefix: [&str; 2],
+        input: [&str; 3],
+        layout: &PromptLayout,
+    ) -> Result<()> {
+        let width = self.screen_width();
+        let anchor = self.prompt_start_row.last_known_row();
+        let limit = layout
+            .menu_start_row
+            .unwrap_or(u16::MAX)
+            .min(layout.status_start_row.unwrap_or(u16::MAX))
+            .min(self.screen_height());
+        let Some((mut column, mut row)) = wrap_position(prefix, width) else {
+            return Ok(());
+        };
+        let first_row = row;
+        let visible_rows = limit.saturating_sub(anchor);
+        if first_row >= visible_rows {
+            return Ok(());
+        }
+        let mut ends = vec![0; usize::from(visible_rows - first_row)];
+        ends[0] = column;
+        'input: for piece in input {
+            for grapheme in strip_ansi(piece).graphemes(true) {
+                let ((next, start), cells) = advance_grapheme((row, column), grapheme, width);
+                if next >= visible_rows {
+                    break 'input;
+                }
+                row = next;
+                column = start.saturating_add(cells);
+                let end = &mut ends[usize::from(row - first_row)];
+                *end = (*end).max(column);
+            }
+        }
+        let style = nu_ansi_term::Style::new().on(background);
+        for (offset, end) in ends
+            .into_iter()
+            .enumerate()
+            .take(usize::from(row - first_row) + 1)
+        {
+            let offset = u16::try_from(offset).unwrap_or(u16::MAX);
+            let screen_row = anchor.saturating_add(first_row).saturating_add(offset);
+            let margin = layout
+                .right_prompt
+                .as_ref()
+                .filter(|right| right.row == screen_row)
+                .map_or(width, |right| right.start_col);
+            if end < margin {
+                self.stdout
+                    .queue(MoveTo(end, screen_row))?
+                    .queue(Print(style.paint(" ".repeat(usize::from(margin - end)))))?;
+            }
+        }
+        Ok(())
+    }
+
     fn print_menu(
         &mut self,
         menu: &dyn Menu,
@@ -1957,16 +2034,21 @@ impl Painter {
         let cursor_row =
             self.margin_cursor_row([prompt_skipped, indicator_skipped, before_cursor_skipped]);
 
+        let mut painted_input = [before_cursor_skipped, "", ""];
         if let Some(menu) = menu {
             // TODO: Also solve the difficult problem of displaying (parts of)
             // the content after the cursor with the completion menu
             // This only shows the rest of the line the cursor is on
-            self.print_up_to_break(buffer_lines_up_to_break(&lines.after_cursor, 0, Some(0)))?;
+            let cut = buffer_lines_up_to_break(&lines.after_cursor, 0, Some(0));
+            painted_input[1] = cut.0;
+            self.print_up_to_break(cut)?;
             self.print_menu(menu, use_ansi_coloring, layout)?;
         } else if screen_height == 0 {
             // Until the height is known, keep the first logical line as before.
-            for text in [&*lines.after_cursor, lines.hint] {
-                self.print_up_to_break(buffer_lines_up_to_break(text, 0, Some(0)))?;
+            for (index, text) in [&*lines.after_cursor, lines.hint].into_iter().enumerate() {
+                let cut = buffer_lines_up_to_break(text, 0, Some(0));
+                painted_input[index + 1] = cut.0;
+                self.print_up_to_break(cut)?;
             }
         } else {
             let (mut column, mut row) = wrap_position(
@@ -1975,7 +2057,7 @@ impl Painter {
             )
             .unwrap_or_default();
             // The tail shares the remaining screen space, including soft wraps.
-            for text in [&*lines.after_cursor, lines.hint] {
+            for (index, text) in [&*lines.after_cursor, lines.hint].into_iter().enumerate() {
                 let mut end = 0;
                 while end < text.len() {
                     let rest = &text[end..];
@@ -1996,6 +2078,7 @@ impl Painter {
                     column = next_column.saturating_add(width);
                     end += grapheme.len();
                 }
+                painted_input[index + 1] = &text[..end];
                 self.stdout.queue(Print(&text[..end]))?;
                 if end < text.len() {
                     self.stdout.queue(SetAttribute(Attribute::Reset))?;
@@ -2004,6 +2087,14 @@ impl Painter {
             }
         }
 
+        if use_ansi_coloring && let Some(background) = prompt.input_background() {
+            self.fill_input_background(
+                background,
+                [prompt_skipped, indicator_skipped],
+                painted_input,
+                layout,
+            )?;
+        }
         Ok(cursor_row)
     }
 

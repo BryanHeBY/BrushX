@@ -1,3 +1,5 @@
+//! Defines menu interfaces, styles, and event dispatch for Reedline.
+
 mod columnar_menu;
 mod description_menu;
 mod ide_menu;
@@ -73,8 +75,17 @@ pub enum MenuEvent {
     PreviousPage,
 }
 
+/// Resolves a candidate style for its selected and matched state.
+pub type MenuStyleResolver = std::sync::Arc<dyn Fn(Style, bool, bool) -> Style + Send + Sync>;
+
 /// Trait that defines how a menu will be printed by the painter
 pub trait Menu: Send {
+    /// Replaces the text palette, for menus that support a host theme.
+    fn set_text_styles(&mut self, _styles: MenuTextStyle) {}
+
+    /// Sets a host resolver for menus with candidate-level appearance.
+    fn set_style_resolver(&mut self, _resolver: Option<MenuStyleResolver>) {}
+
     /// Get MenuSettings
     ///
     /// The default `name` and `indicator` read through here, and the engine
@@ -583,6 +594,14 @@ impl ReedlineMenu {
 }
 
 impl Menu for ReedlineMenu {
+    fn set_text_styles(&mut self, styles: MenuTextStyle) {
+        self.as_mut().set_text_styles(styles);
+    }
+
+    fn set_style_resolver(&mut self, resolver: Option<MenuStyleResolver>) {
+        self.as_mut().set_style_resolver(resolver);
+    }
+
     fn settings(&self) -> &MenuSettings {
         self.as_ref().settings()
     }

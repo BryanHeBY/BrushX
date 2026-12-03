@@ -22,6 +22,10 @@ pub use options::{HistoryNavigationDedup, UIOptions};
 /// Host integration for interactive sessions.
 pub mod session;
 
+/// Shared interactive palette and style overrides.
+#[cfg(feature = "highlighting")]
+pub mod theme;
+
 mod refs;
 pub use refs::ShellRef;
 
