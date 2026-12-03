@@ -108,15 +108,15 @@ pub struct UiConfig {
 /// Interactive history duplicate handling exposed in the configuration file.
 #[derive(Debug, Default, Clone, Copy, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum HistoryNavigationDedupConfig {
     /// Show only the newest occurrence of each exact command line.
     #[default]
     Unique,
     /// Skip consecutive equal matches while traversing.
     Adjacent,
-    /// Preserve Bash-compatible navigation behavior.
-    Bash,
+    /// Skip consecutive duplicates only when traversing with a nonempty prefix.
+    PrefixAdjacent,
 }
 
 impl From<HistoryNavigationDedupConfig> for HistoryNavigationDedup {
@@ -124,7 +124,7 @@ impl From<HistoryNavigationDedupConfig> for HistoryNavigationDedup {
         match value {
             HistoryNavigationDedupConfig::Unique => Self::Unique,
             HistoryNavigationDedupConfig::Adjacent => Self::Adjacent,
-            HistoryNavigationDedupConfig::Bash => Self::Bash,
+            HistoryNavigationDedupConfig::PrefixAdjacent => Self::Bash,
         }
     }
 }
@@ -132,20 +132,20 @@ impl From<HistoryNavigationDedupConfig> for HistoryNavigationDedup {
 /// History file write policy exposed in the configuration file.
 #[derive(Debug, Default, Clone, Copy, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum HistoryWriteModeConfig {
-    /// Lock writers and replace the history file atomically.
+    /// Lock writers and replace the history file atomically on rewrites.
     #[default]
-    Portable,
-    /// Use Bash-style unlocked, in-place history writes.
-    Bash,
+    LockedAtomicReplace,
+    /// Write directly to the history file without a lock.
+    UnlockedInPlace,
 }
 
 impl From<HistoryWriteModeConfig> for brush_core::history::HistoryWriteMode {
     fn from(value: HistoryWriteModeConfig) -> Self {
         match value {
-            HistoryWriteModeConfig::Portable => Self::Portable,
-            HistoryWriteModeConfig::Bash => Self::Bash,
+            HistoryWriteModeConfig::LockedAtomicReplace => Self::Portable,
+            HistoryWriteModeConfig::UnlockedInPlace => Self::Bash,
         }
     }
 }
@@ -625,18 +625,43 @@ virtual-root-prompt = 'root \w> '",
 
     #[test]
     fn history_write_mode_config_maps_to_ui_mode() {
-        let config: Config = toml::from_str("[history]\nwrite-mode = \"bash\"\n").unwrap();
-        let ui = config.to_ui_options(&CommandLineArgs::default_values());
-        assert_eq!(
-            ui.history_write_mode,
-            brush_core::history::HistoryWriteMode::Bash
-        );
+        use brush_core::history::HistoryWriteMode;
 
-        let ui = Config::default().to_ui_options(&CommandLineArgs::default_values());
+        let args = CommandLineArgs::default_values();
+        for (value, expected) in [
+            ("locked_atomic_replace", HistoryWriteMode::Portable),
+            ("unlocked_in_place", HistoryWriteMode::Bash),
+        ] {
+            let config: Config =
+                toml::from_str(&format!("[history]\nwrite-mode = {value:?}\n")).unwrap();
+            assert_eq!(config.to_ui_options(&args).history_write_mode, expected);
+        }
         assert_eq!(
-            ui.history_write_mode,
-            brush_core::history::HistoryWriteMode::Portable
+            Config::default().to_ui_options(&args).history_write_mode,
+            HistoryWriteMode::Portable
         );
+        for retired in ["portable", "bash"] {
+            let source = format!("[history]\nwrite-mode = {retired:?}\n");
+            assert!(toml::from_str::<Config>(&source).is_err());
+        }
+    }
+
+    #[test]
+    fn history_navigation_dedup_config_maps_to_ui_mode() {
+        let args = CommandLineArgs::default_values();
+        for (value, expected) in [
+            ("unique", HistoryNavigationDedup::Unique),
+            ("adjacent", HistoryNavigationDedup::Adjacent),
+            ("prefix_adjacent", HistoryNavigationDedup::Bash),
+        ] {
+            let config: Config =
+                toml::from_str(&format!("[ui]\nhistory-navigation-dedup = {value:?}\n")).unwrap();
+            assert_eq!(
+                config.to_ui_options(&args).history_navigation_dedup,
+                expected
+            );
+        }
+        assert!(toml::from_str::<Config>("[ui]\nhistory-navigation-dedup = \"bash\"\n").is_err());
     }
 
     #[test]

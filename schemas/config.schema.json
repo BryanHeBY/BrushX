@@ -91,9 +91,9 @@
           "const": "adjacent"
         },
         {
-          "description": "Preserve Bash-compatible navigation behavior.",
+          "description": "Skip consecutive duplicates only when traversing with a nonempty prefix.",
           "type": "string",
-          "const": "bash"
+          "const": "prefix_adjacent"
         }
       ]
     },
@@ -101,14 +101,14 @@
       "description": "History file write policy exposed in the configuration file.",
       "oneOf": [
         {
-          "description": "Lock writers and replace the history file atomically.",
+          "description": "Lock writers and replace the history file atomically on rewrites.",
           "type": "string",
-          "const": "portable"
+          "const": "locked_atomic_replace"
         },
         {
-          "description": "Use Bash-style unlocked, in-place history writes.",
+          "description": "Write directly to the history file without a lock.",
           "type": "string",
-          "const": "bash"
+          "const": "unlocked_in_place"
         }
       ]
     },

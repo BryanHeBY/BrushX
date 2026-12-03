@@ -1222,9 +1222,9 @@ fn readline_history_navigation_duplicate_policies() -> anyhow::Result<()> {
         (None, prefix_keys, 3, 1, "ALPHA"),
         (Some("adjacent"), "", 3, 0, "ALPHA"),
         (Some("adjacent"), prefix_keys, 3, 0, "ALPHA"),
-        (Some("bash"), "", 4, 1, "ALPHA"),
+        (Some("prefix_adjacent"), "", 4, 1, "ALPHA"),
         (Some("adjacent"), "", 4, 1, "BETA"),
-        (Some("bash"), prefix_keys, 3, 0, "ALPHA"),
+        (Some("prefix_adjacent"), prefix_keys, 3, 0, "ALPHA"),
     ] {
         let config = mode.map(|mode| format!("[ui]\nhistory-navigation-dedup = {mode:?}\n"));
         for_readline_shell_with_config(inputrc, config.as_deref(), |shell| {

@@ -60,7 +60,7 @@ User interface settings.
 | `syntax-highlighting` | boolean | `true` | `--enable-highlighting` | Enable syntax highlighting in the input line |
 | `italics` | boolean | `false` | | Allow italics in syntax highlighting and Reedline history suggestions |
 | `history-suggestion-navigation` | boolean | `false` | | Browse visible history suggestions with Up and Down and accept with Right in the `reedline` backend |
-| `history-navigation-dedup` | `"unique"`, `"adjacent"`, or `"bash"` | `"unique"` | | Duplicate handling for Up/Down history traversal and explicit prefix searches in Reedline |
+| `history-navigation-dedup` | `"unique"`, `"adjacent"`, or `"prefix_adjacent"` | `"unique"` | | Duplicate handling for Up/Down history traversal and explicit prefix searches in Reedline |
 
 Set `syntax-highlighting = false` to turn highlighting off. The
 `--enable-highlighting` flag overrides that setting for the current invocation.
@@ -92,8 +92,8 @@ behavior.
 History navigation with `"unique"` visits only the newest occurrence of each
 exact command line in the current history, in either direction. `"adjacent"`
 skips consecutive identical matches in the active search, but allows
-duplicates separated by a different match. `"bash"` retains raw ordinary
-navigation and skips consecutive duplicates in explicit prefix searches.
+duplicates separated by a different match. `"prefix_adjacent"` keeps duplicates
+in unfiltered traversal and skips consecutive duplicates when traversing a nonempty prefix.
 Case and whitespace remain significant for duplicate handling, even when a
 prefix search is case-insensitive. This does not affect Ctrl+R, suggestions,
 or commands saved to the history file.
@@ -139,7 +139,7 @@ Command history settings.
 |-----------------------|---------|---------|----------------------------------------------------------|
 | `append-immediately`  | boolean | `false` | Append each command to the history file as it finishes   |
 | `share`               | boolean | `true`  | Import other sessions' new entries and append this session's |
-| `write-mode`          | string  | `"portable"` | `"portable"` locks and atomically replaces; `"bash"` uses unlocked in-place writes |
+| `write-mode` | string | `"locked_atomic_replace"` | Choose `"locked_atomic_replace"` or `"unlocked_in_place"` for file writes |
 
 The interactive Brush CLI shares history by default when attached to a terminal. Sharing defaults
 to off without a terminal (including piped `-i`) or in `--sh` or `--posix` mode.
@@ -154,11 +154,13 @@ intentionally kept.
 
 `write-mode` controls only file writes, not the history list's semantics:
 
-- `"portable"` (default) serializes writers with a sidecar lock next to the history file and
-  rewrites through a private temporary file plus an atomic rename. It preserves the target's
+- `"locked_atomic_replace"` (default) serializes writers with a sidecar lock next to the
+  history file. It appends under the lock and rewrites through a private temporary file plus
+  an atomic rename. It preserves the target's
   permission bits and group on Unix, the discretionary ACL and its inheritance protection on
   Windows, and follows an existing history symlink. The directory must be writable.
-- `"bash"` writes in place without a lock or temporary copy: append opens the file for append,
+- `"unlocked_in_place"` writes directly to the history file without a lock or temporary
+  copy. Append opens the file for append,
   and an overwrite truncates it in place. This is the closest match to Bash's documented file
   behavior and accepts the same concurrent-write races. It also works when the history
   directory is not writable but the file itself is.
