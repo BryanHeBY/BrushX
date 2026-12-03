@@ -1,8 +1,11 @@
+//! Reedline input, completion, history, and interactive presentation adapters.
+
 mod completer;
 mod edit_mode;
 mod highlighter;
 mod history;
 mod input_backend;
+mod presentation;
 mod prompt;
 mod readline;
 mod terminal_input;

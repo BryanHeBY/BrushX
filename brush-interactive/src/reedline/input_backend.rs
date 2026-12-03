@@ -22,6 +22,8 @@ pub struct ReedlineInputBackend {
     keymaps: std::sync::Arc<tokio::sync::Mutex<edit_mode::BindingMaps>>,
     allow_bracketed_paste: bool,
     allow_color: bool,
+    syntax_enabled: bool,
+    hint_style: Style,
     extensions: Option<SessionExtensions>,
     submission: Option<SubmissionMetadata>,
     active_extensions: ActiveExtensions,
@@ -222,6 +224,8 @@ impl ReedlineInputBackend {
             keymaps: updatable_bindings,
             allow_bracketed_paste: !options.disable_bracketed_paste,
             allow_color: !options.disable_color,
+            syntax_enabled: !options.disable_highlighting,
+            hint_style: history_hint_style(options.italics),
             terminal_input: std::sync::Arc::new(std::sync::Mutex::new(
                 super::terminal_input::TerminalInput::new(std::time::Duration::from_millis(500)),
             )),
@@ -271,6 +275,7 @@ impl InputBackend for ReedlineInputBackend {
             completion: true,
             host_keys: true,
             restart_input: true,
+            input_presentation: true,
         }
     }
 
@@ -406,6 +411,7 @@ impl ReedlineInputBackend {
                 ))
             })
         };
+        let session_snapshot = host_prompt.as_ref().map(|(snapshot, _)| *snapshot);
         let host =
             self.extensions
                 .as_ref()
@@ -422,6 +428,12 @@ impl ReedlineInputBackend {
                     );
                     (provided, extensions, submitted_raw)
                 });
+        let analyze = |input: &_, preview, ast| {
+            tokio::task::block_in_place(|| {
+                let shell = tokio::runtime::Handle::current().block_on(shell.lock());
+                crate::presentation::FrameAnalysis::analyze(shell.as_ref(), input, preview, ast)
+            })
+        };
         let prompt = super::prompt::ReadlinePrompt {
             prompt: &prompt,
             options: &options,
@@ -433,6 +445,11 @@ impl ReedlineInputBackend {
                 .as_ref()
                 .map(|(provided, extensions, _)| (provided.as_ref(), *extensions)),
             frame_styles: &self.frame_styles,
+            session_snapshot,
+            analyze: &analyze,
+            presentation: std::cell::RefCell::default(),
+            syntax_enabled: self.syntax_enabled,
+            hint_style: self.hint_style,
             display: std::cell::RefCell::default(),
             theme,
             style_prompt: reedline.effective_ansi_coloring(),

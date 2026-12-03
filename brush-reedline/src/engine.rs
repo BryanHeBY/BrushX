@@ -3607,6 +3607,17 @@ impl Reedline {
     fn repaint(&mut self, prompt: &dyn Prompt) -> io::Result<()> {
         prompt.prepare_render();
         if self.input_mode == InputMode::HistorySearch {
+            if prompt.observes_input_frames() {
+                let (text, cursor) = self.host_buffer();
+                prompt.prepare_input_frame(crate::PromptInput {
+                    text: &text,
+                    cursor,
+                    selection: None,
+                    preview: None,
+                    highlight_with_preview: false,
+                    use_ansi_coloring: self.effective_ansi_coloring(),
+                });
+            }
             self.history_search_paint(prompt)
         } else {
             self.buffer_paint(prompt)
@@ -4007,7 +4018,7 @@ impl Reedline {
         // Escaped here rather than in each hinter, so a host's own hinter is
         // covered too. SGR is kept only while coloring is on: hinters style
         // their own output, and with coloring off any SGR came from history.
-        let hint: String = if self.hints_active() {
+        let mut hint: String = if self.hints_active() {
             self.hinter.as_mut().map_or_else(String::new, |hinter| {
                 let hint = hinter.handle(
                     hinted_line,
@@ -4026,12 +4037,6 @@ impl Reedline {
                 } else {
                     escape_control(&hint).into_owned()
                 };
-                let hint = continue_hint_lines(
-                    hint,
-                    prompt,
-                    use_ansi_coloring,
-                    self.painter.semantic_markers(),
-                );
                 let Some(closers) = trailing_closers.as_deref() else {
                     return hint;
                 };
@@ -4070,11 +4075,55 @@ impl Reedline {
         } else {
             None
         };
+        let observes_input = prompt.observes_input_frames();
+        if observes_input {
+            let raw_preview = (!hint.is_empty()
+                && !self.byte_oriented
+                && (cursor_position_in_buffer == buffer_to_paint.len() || hint_replaces_closers)
+                && !self.menus.iter().any(|menu| menu.is_active()))
+            .then(|| self.hinter.as_ref().map(|hinter| hinter.complete_hint()))
+            .flatten();
+            let (text, cursor) = self.host_buffer();
+            let preview = raw_preview
+                .as_deref()
+                .filter(|text| !text.is_empty())
+                .map(|text| crate::PromptPreview {
+                    replacement: cursor..buffer_to_paint.len(),
+                    text,
+                });
+            let prepared = prompt.prepare_input_frame(crate::PromptInput {
+                text: &text,
+                cursor,
+                selection: (!self.byte_oriented)
+                    .then(|| self.editor.get_selection())
+                    .flatten()
+                    .map(|(start, stop)| start..stop),
+                preview,
+                highlight_with_preview: inline_hint.as_ref().is_some_and(|hint| !hint.is_empty()),
+                use_ansi_coloring,
+            });
+            if use_ansi_coloring && let Some(styled) = prepared {
+                hint = styled
+                    .buffer
+                    .into_iter()
+                    .map(|(style, text)| style.paint(escape_control(&text)).to_string())
+                    .collect();
+            }
+        }
+        let hint = continue_hint_lines(
+            hint,
+            prompt,
+            use_ansi_coloring,
+            self.painter.semantic_markers(),
+        );
         let mut styled_text = self.highlighter.highlight_with_hint(
             buffer_to_paint,
             cursor_position_in_buffer,
             inline_hint.as_deref().filter(|hint| !hint.is_empty()),
         );
+        if observes_input && use_ansi_coloring {
+            prompt.style_input_frame(&mut styled_text);
+        }
         if let Some((from, to)) = self.editor.get_selection() {
             // With a cursor-cell style configured, the head cell gets it and
             // the selection style covers the rest of the range.

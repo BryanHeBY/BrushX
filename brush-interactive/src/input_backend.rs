@@ -112,6 +112,8 @@ pub struct InputCapabilities {
     pub host_keys: bool,
     /// Can reopen an active read to apply a fresh host configuration.
     pub restart_input: bool,
+    /// Can refresh contextual presentation providers within an input round.
+    pub input_presentation: bool,
 }
 
 /// Prompt state carried across restarts within one shell read.

@@ -141,6 +141,7 @@ mod tests {
             working_dir: std::path::PathBuf::new(),
             last_exit_status: 0,
             original_prompt: None,
+            at_windows_virtual_root: false,
         };
         let mut slow = extensions.subscribe_recording(NonZeroUsize::MIN);
         extensions.emit(SessionEvent::Started(snapshot.clone()));

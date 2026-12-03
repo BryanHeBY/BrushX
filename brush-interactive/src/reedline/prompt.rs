@@ -83,6 +83,11 @@ pub(super) struct ReadlinePrompt<'a> {
         &'a crate::session::SessionExtensions,
     )>,
     pub frame_styles: &'a super::highlighter::FrameStyles,
+    pub session_snapshot: Option<&'a crate::session::SessionSnapshot>,
+    pub analyze: &'a super::presentation::AnalyzeFrame<'a>,
+    pub presentation: std::cell::RefCell<super::presentation::FramePresentation>,
+    pub syntax_enabled: bool,
+    pub hint_style: nu_ansi_term::Style,
     pub display: std::cell::RefCell<crate::session::PromptOverride>,
     pub theme: std::sync::Arc<crate::theme::UiTheme>,
     pub style_prompt: bool,
@@ -129,6 +134,60 @@ fn mode_text(text: &str) -> String {
 }
 
 impl reedline::Prompt for ReadlinePrompt<'_> {
+    fn observes_input_frames(&self) -> bool {
+        self.host_prompt.is_some_and(|(_, extensions)| {
+            let config = extensions.configuration();
+            let enabled = config.active().contributions.iter().any(|(_, bundle)| {
+                !bundle.prompt_presentations.is_empty()
+                    || !bundle.highlight_presentations.is_empty()
+            });
+            drop(config);
+            enabled
+        })
+    }
+
+    fn prepare_input_frame(
+        &self,
+        frame: reedline::PromptInput<'_>,
+    ) -> Option<reedline::StyledText> {
+        let (_, extensions) = self.host_prompt?;
+        let snapshot = self.session_snapshot?;
+        let continuation = self
+            .continuation
+            .borrow()
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .cloned();
+        let continuation = if self.lazy_continuation {
+            continuation.as_deref()
+        } else {
+            Some(self.prompt.continuation_prompt.as_str())
+        };
+        let enabled = crate::session::lock(self.frame_styles)
+            .syntax_highlighting
+            .unwrap_or(self.syntax_enabled);
+        let mut presentation = self.presentation.borrow_mut();
+        presentation.update(
+            frame,
+            snapshot,
+            crate::presentation::PromptDefaults::new(snapshot, self.prompt, continuation),
+            extensions.contributions(),
+            self.analyze,
+            enabled,
+        );
+        let display_override = extensions.configuration().active().display.prompt.clone();
+        let mut display = self.display.borrow_mut();
+        presentation.apply_prompt(&mut display);
+        display.overlay(display_override);
+        let mut base = self.hint_style;
+        base.background = self.input_background();
+        presentation.style_preview(self.theme.overrides("history.suggestion").apply(base))
+    }
+
+    fn style_input_frame(&self, draft: &mut reedline::StyledText) {
+        self.presentation.borrow().apply_draft(draft);
+    }
+
     fn input_background(&self) -> Option<nu_ansi_term::Color> {
         self.theme.overrides("input.background").bg
     }

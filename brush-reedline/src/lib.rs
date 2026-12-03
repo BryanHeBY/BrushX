@@ -306,7 +306,7 @@ pub use prompt::{
     DEFAULT_NORMAL_PROMPT_INDICATOR, DEFAULT_PROMPT_COLOR, DEFAULT_PROMPT_INDICATOR,
     DEFAULT_PROMPT_MULTILINE_COLOR, DEFAULT_PROMPT_RIGHT_COLOR, DEFAULT_SELECT_PROMPT_INDICATOR,
     DefaultPrompt, DefaultPromptSegment, Prompt, PromptEditMode, PromptEditModeDiscriminants,
-    PromptHistorySearch, PromptHistorySearchStatus, PromptViMode,
+    PromptHistorySearch, PromptHistorySearchStatus, PromptInput, PromptPreview, PromptViMode,
 };
 
 mod edit_mode;

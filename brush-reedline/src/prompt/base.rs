@@ -263,6 +263,30 @@ impl IntoDiscriminant for PromptEditMode {
     }
 }
 
+/// The raw inline suggestion and its replacement range in the draft.
+pub struct PromptPreview<'a> {
+    /// Draft byte range replaced when accepting the suggestion.
+    pub replacement: std::ops::Range<usize>,
+    /// Text inserted on acceptance, before terminal escaping.
+    pub text: &'a str,
+}
+
+/// Editor state available before laying out a normal frame.
+pub struct PromptInput<'a> {
+    /// Current draft.
+    pub text: &'a str,
+    /// Current insertion point, as a byte offset.
+    pub cursor: usize,
+    /// Selected byte range, if any.
+    pub selection: Option<std::ops::Range<usize>>,
+    /// The inline suggestion actually visible in this frame.
+    pub preview: Option<PromptPreview<'a>>,
+    /// Whether the default highlighter uses the suggestion to classify the draft.
+    pub highlight_with_preview: bool,
+    /// Whether the terminal will render colors.
+    pub use_ansi_coloring: bool,
+}
+
 /// API to provide a custom prompt.
 ///
 /// Implementors have to provide [`str`]-based content which will be
@@ -271,6 +295,19 @@ pub trait Prompt: Send {
     /// Called once before a draw. Dynamic prompts can capture a consistent
     /// display snapshot for all render methods in that draw.
     fn prepare_render(&self) {}
+
+    /// Whether the prompt needs the edit state for this frame.
+    fn observes_input_frames(&self) -> bool {
+        false
+    }
+
+    /// Prepares the prompt and optionally returns styled text for the raw preview suffix.
+    fn prepare_input_frame(&self, _input: PromptInput<'_>) -> Option<crate::StyledText> {
+        None
+    }
+
+    /// Overlays styles on the typed draft before selection and cursor rendering.
+    fn style_input_frame(&self, _draft: &mut crate::StyledText) {}
 
     /// Optional background for the editing cells, including empty columns.
     fn input_background(&self) -> Option<Color> {

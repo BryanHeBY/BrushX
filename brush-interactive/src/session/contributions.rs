@@ -113,11 +113,16 @@ pub struct HostKeyBinding {
 pub struct SessionContributions {
     /// Prompt providers in overlay order.
     pub prompts: Vec<PromptProvider>,
+    /// Prompt providers which can observe changes within a round.
+    pub prompt_presentations: Vec<crate::presentation::PromptPresentation>,
     /// Optional submission decision. Only one plugin can own it.
     pub submission: Option<SubmissionHandler>,
     /// Syntax styles in overlay order.
     #[cfg(feature = "highlighting")]
     pub highlights: Vec<HighlightProvider>,
+    /// Highlight providers using editor and preview context.
+    #[cfg(feature = "highlighting")]
+    pub highlight_presentations: Vec<crate::presentation::HighlightPresentation>,
     /// Completion transforms in sequence.
     pub completions: Vec<CompletionProvider>,
     /// Fallback key actions.

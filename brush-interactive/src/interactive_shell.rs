@@ -13,6 +13,7 @@ use crate::session::{
 use crate::InteractivePrompt;
 use crate::ReadResult;
 use crate::ShellError;
+use crate::presentation::{PromptContext, PromptDefaults, RefreshReason};
 use crate::{EditorReadOptions, EditorReadResult, InputBackend};
 
 /// Result of an interactive execution.
@@ -479,6 +480,25 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             // The guard also covers the final submission decision.
             let input_config = extensions.begin_input_config()?;
             let mut provided = extensions.prompt(snapshot);
+            if !self.input.extension_capabilities().input_presentation {
+                let context = PromptContext {
+                    session: snapshot,
+                    default: PromptDefaults::new(
+                        snapshot,
+                        &prompt,
+                        (!lazy_continuation).then_some(prompt.continuation_prompt.as_str()),
+                    ),
+                    input: None,
+                    reasons: &[RefreshReason::InputStarted],
+                };
+                let (_, contributions) = extensions.contributions();
+                for provider in contributions
+                    .iter()
+                    .flat_map(|bundle| &bundle.prompt_presentations)
+                {
+                    provided.overlay(provider.evaluate(&context));
+                }
+            }
             provided.decoration.clone_from(&decoration);
             if std::mem::take(&mut first_read) {
                 extensions.emit(SessionEvent::Reading(snapshot.clone()));

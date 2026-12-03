@@ -66,6 +66,8 @@ pub struct SessionSnapshot {
     /// or provider overrides. Present for prompt providers, reading events, and
     /// submission callbacks in an interactive session.
     pub original_prompt: Option<String>,
+    /// Whether this read is at the Windows virtual drive picker.
+    pub at_windows_virtual_root: bool,
 }
 
 /// Start of one interactive submission's foreground execution.
@@ -710,6 +712,7 @@ impl SessionExtensions {
             working_dir: shell.working_dir().to_owned(),
             last_exit_status: shell.last_exit_status(),
             original_prompt: None,
+            at_windows_virtual_root: cfg!(windows) && shell.at_windows_virtual_root(),
         }
     }
 

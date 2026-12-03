@@ -1,3 +1,5 @@
+//! Stores styled input segments and renders them around the insertion point.
+
 use nu_ansi_term::Style;
 
 use crate::Prompt;
@@ -37,6 +39,12 @@ impl StyledText {
     /// whole grapheme instead of splitting it. Pairs the range does not touch
     /// are kept whole; no zero-length pair is ever produced.
     pub fn style_range(&mut self, from: usize, to: usize, new_style: Style) {
+        self.map_style_range(from, to, |_| new_style);
+    }
+
+    /// Updates each existing style intersecting the range, with the same
+    /// grapheme boundary behavior as [`Self::style_range`].
+    pub fn map_style_range(&mut self, from: usize, to: usize, apply: impl Fn(Style) -> Style) {
         let (from, to) = (from.min(to), from.max(to));
         let mut rebuilt = Vec::with_capacity(self.buffer.len() + 2);
         let mut start = 0;
@@ -48,7 +56,7 @@ impl StyledText {
 
             match (text.get(..lo), text.get(lo..hi), text.get(hi..)) {
                 (Some(before), Some(styled), Some(after)) if lo < hi => {
-                    let pieces = [(style, before), (new_style, styled), (style, after)];
+                    let pieces = [(style, before), (apply(style), styled), (style, after)];
                     rebuilt.extend(
                         pieces
                             .into_iter()

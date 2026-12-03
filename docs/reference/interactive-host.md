@@ -144,6 +144,28 @@ later round makes the request stale. A restart opens a new editor round with
 the existing Bash prompt, including any continuation prompt already expanded. It emits
 `InputRestarted` and skips command dispatch.
 
+## Frame presentation
+
+Register `PromptPresentation` and `HighlightPresentation` in
+`SessionContributions` to derive display overrides from editor input. Reedline
+captures the raw draft and the visible inline suggestion before layout. It
+compares text, cursor, selection, and the suggestion with the previous frame to
+produce refresh reasons. Each provider runs on input start and can subscribe to
+additional changes. Highlighters also refresh automatically when text, cursor,
+or preview changes. Plain repaints reuse the cached provider results.
+
+`PromptContext` contains the native prompt already prepared for the Bash read.
+Refreshing a prompt within a read reuses that native prompt. Backends without
+frame presentation call prompt providers at input start. Providers are evaluated
+outside the shell and editor locks.
+
+`HighlightContext` contains semantic draft spans and, when a suggestion is
+visible, its replacement range and semantic spans for the prospective text.
+Request `with_ast` to also receive parse status and an AST for complete inputs.
+`HighlightOverride` uses `StylePatch` for field-wise overrides. The renderer
+clips preview styles to the inserted fragment and applies them over the history
+suggestion palette. A failing callback leaves the base styles in place.
+
 ## Runtime builtin registration
 
 Use `Shell::builtins_mut().register_host_commands` to install a group of

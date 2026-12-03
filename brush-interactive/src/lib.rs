@@ -22,6 +22,9 @@ pub use options::{HistoryNavigationDedup, UIOptions};
 /// Host integration for interactive sessions.
 pub mod session;
 
+/// Shared contexts and refresh reasons for editor presentation providers.
+pub mod presentation;
+
 /// Shared interactive palette and style overrides.
 #[cfg(feature = "highlighting")]
 pub mod theme;
