@@ -430,7 +430,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             }
 
             // Compose the prompt.
-            let primary = match shell.compose_prompt().await {
+            let (primary, styled_default) = match shell.compose_primary_prompt_for_display().await {
                 Ok(prompt) => prompt,
                 Err(err) => {
                     if let Some(result) = err.expansion_control_flow() {
@@ -440,7 +440,13 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                     return Err(err.into());
                 }
             };
-            let original = self.extensions.as_ref().map(|_| primary.clone());
+            let original = self.extensions.as_ref().map(|_| {
+                if styled_default {
+                    strip_ansi_escapes::strip_str(&primary)
+                } else {
+                    primary.clone()
+                }
+            });
             let displayed = Self::compose_prompt(
                 &mut shell,
                 &self.terminal_integration,

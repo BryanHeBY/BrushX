@@ -14,6 +14,9 @@ use crate::{error, escape, extensions};
 pub struct ShellVariable {
     /// The value currently associated with the variable.
     value: ShellValue,
+    /// Display template for a shell-initialized PS1. An empty template uses the value as-is.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    default_prompt_display: Option<&'static str>,
     /// Whether or not the variable is marked as exported to child processes.
     exported: bool,
     /// Whether or not the variable is marked as read-only.
@@ -48,6 +51,7 @@ impl Default for ShellVariable {
     fn default() -> Self {
         Self {
             value: ShellValue::String(String::new()),
+            default_prompt_display: None,
             exported: false,
             readonly: false,
             enumerable: true,
@@ -70,6 +74,17 @@ impl ShellVariable {
             value: value.into(),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn default_primary_prompt(spec: &str, display: Option<&'static str>) -> Self {
+        Self {
+            default_prompt_display: Some(display.unwrap_or_default()),
+            ..Self::new(spec)
+        }
+    }
+
+    pub(crate) const fn default_prompt_display(&self) -> Option<&'static str> {
+        self.default_prompt_display
     }
 
     /// Returns the value associated with the variable.
@@ -212,6 +227,7 @@ impl ShellVariable {
                     self.value.to_cow_str_without_dynamic_support().to_string(),
                 );
                 self.value = ShellValue::IndexedArray(new_values);
+                self.default_prompt_display = None;
                 Ok(())
             }
         }
@@ -231,6 +247,7 @@ impl ShellVariable {
                     self.value.to_cow_str_without_dynamic_support().to_string(),
                 );
                 self.value = ShellValue::AssociativeArray(new_values);
+                self.default_prompt_display = None;
                 Ok(())
             }
         }
@@ -249,6 +266,7 @@ impl ShellVariable {
         }
 
         let value = self.convert_value_literal_for_assignment(value);
+        self.default_prompt_display = None;
 
         if append {
             match (&self.value, &value) {

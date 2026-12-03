@@ -71,6 +71,108 @@ fn noediting_reads_without_cursor_position_queries() -> anyhow::Result<()> {
     expect_responsive_shell(session, false)
 }
 
+#[cfg(minimal_backend)]
+#[test]
+fn stock_prompt_uses_terminal_colors_and_leaves_ps1_plain() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut session = spawn_shell(stock_prompt_command(home.path(), true)?)?;
+    let prompt_end = session.expect(expectrl::Regex("\x1b\\[1;95m[\\$#]\x1b\\[0m "))?;
+    let opening = String::from_utf8_lossy(prompt_end.before());
+    assert!(
+        opening.contains("\x1b[90m[\x1b[0m\x1b[1;32m"),
+        "{opening:?}"
+    );
+    assert!(
+        opening.contains("\x1b[1;34msample repo\x1b[0m\x1b[90m]\x1b[0m"),
+        "{opening:?}"
+    );
+
+    // An assignment is explicit even if it writes the same plain template.
+    session.send_line(r#"printf 'PS1_%s\n' "$PS1"; PS1="$PS1""#)?;
+    session.expect(r"PS1_[\u@\h \W]\$ ")?;
+    let plain_prompt = session.expect(expectrl::Regex(r" sample repo\][\$#] "))?;
+    assert!(!plain_prompt.before().contains(&0x1b));
+    session.send_line("exit")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
+}
+
+#[cfg(minimal_backend)]
+#[test]
+fn stock_prompt_respects_terminal_color_settings() -> anyhow::Result<()> {
+    for (term, no_color, flags) in [
+        ("dumb", None, &[][..]),
+        ("xterm-256color", Some("1"), &[][..]),
+        ("xterm-256color", None, &["--disable-color"][..]),
+    ] {
+        let home = tempfile::tempdir()?;
+        let mut cmd = stock_prompt_command(home.path(), true)?;
+        cmd.env("TERM", term).args(flags);
+        if let Some(no_color) = no_color {
+            cmd.env("NO_COLOR", no_color);
+        }
+        let mut session = spawn_shell(cmd)?;
+        let prompt = session.expect(expectrl::Regex(r" sample repo\][\$#] "))?;
+        assert!(!prompt.before().contains(&0x1b));
+        session.send_line("exit")?;
+        session.expect(expectrl::Eof)?;
+    }
+    Ok(())
+}
+
+#[cfg(minimal_backend)]
+#[test]
+fn stock_prompt_yields_to_explicit_values() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut cmd = stock_prompt_command(home.path(), true)?;
+    cmd.env("PS1", "environment> ");
+    expect_prompt_and_exit(cmd, "environment> ")?;
+
+    let rc = home.path().join("startup");
+    std::fs::write(&rc, "PS1='startup> '\n")?;
+    let mut cmd = stock_prompt_command(home.path(), false)?;
+    cmd.arg("--rcfile").arg(rc);
+    expect_prompt_and_exit(cmd, "startup> ")?;
+
+    let mut cmd = stock_prompt_command(home.path(), true)?;
+    cmd.env("PROMPT_COMMAND", "PS1='hook> '");
+    expect_prompt_and_exit(cmd, "hook> ")?;
+
+    let mut cmd = stock_prompt_command(home.path(), true)?;
+    cmd.env("PS1", "");
+    let mut session = spawn_shell(cmd)?;
+    session.send_line(r#"printf 'EMPTY_%s\n' "${PS1+x}:${#PS1}"; exit"#)?;
+    let capture = session.expect("EMPTY_x:0")?;
+    assert!(!String::from_utf8_lossy(capture.before()).contains("sample repo]"));
+    session.expect(expectrl::Eof)?;
+    Ok(())
+}
+
+#[cfg(minimal_backend)]
+#[test]
+fn compatibility_modes_keep_their_prompt_initialization() -> anyhow::Result<()> {
+    for flag in ["--posix", "--sh"] {
+        let home = tempfile::tempdir()?;
+        let mut cmd = stock_prompt_command(home.path(), true)?;
+        cmd.arg(flag);
+        let mut session = spawn_shell(cmd)?;
+        session.send_line(r#"printf 'SPEC_%s\n' "$PS1"; exit"#)?;
+        session.expect(r"SPEC_\s-\v\$ ")?;
+        session.expect(expectrl::Eof)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn default_input_backend_displays_styled_stock_prompt() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut cmd = stock_prompt_environment(home.path())?;
+    cmd.arg("--norc");
+    let mut session = spawn_shell(cmd)?;
+    expect_answering_queries(&mut session, "\x1b[1;95m")?;
+    expect_responsive_shell(session, false)
+}
+
 /// The shell invoked with an explicit `-l`, as terminal emulators configured to start
 /// login shells do. This is a distinct code path from argv0-based login detection, which
 /// `login_shell_via_argv0_shows_prompt` in `interactive_tests.rs` covers.
@@ -149,6 +251,44 @@ fn brush_command(extra_args: &[&str]) -> std::process::Command {
     cmd.env("TERM", "linux");
 
     cmd
+}
+
+#[cfg(minimal_backend)]
+fn stock_prompt_command(
+    home: &std::path::Path,
+    skip_rc: bool,
+) -> anyhow::Result<std::process::Command> {
+    let mut cmd = stock_prompt_environment(home)?;
+    cmd.arg("--input-backend=minimal");
+    if skip_rc {
+        cmd.arg("--norc");
+    }
+    Ok(cmd)
+}
+
+fn stock_prompt_environment(home: &std::path::Path) -> anyhow::Result<std::process::Command> {
+    let cwd = home.join("sample repo");
+    std::fs::create_dir_all(&cwd)?;
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin!("brush"));
+    cmd.args(["--noprofile", "--no-config", "--disable-bracketed-paste"])
+        .current_dir(cwd)
+        .env("HOME", home)
+        .env("HISTFILE", "")
+        .env("TERM", "xterm-256color")
+        .env_remove("PS1")
+        .env_remove("PROMPT_COMMAND")
+        .env_remove("NO_COLOR");
+    Ok(cmd)
+}
+
+#[cfg(minimal_backend)]
+fn expect_prompt_and_exit(cmd: std::process::Command, prompt: &str) -> anyhow::Result<()> {
+    let mut session = spawn_shell(cmd)?;
+    let capture = session.expect(prompt)?;
+    assert!(!capture.before().contains(&0x1b));
+    session.send_line("exit")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
 }
 
 fn spawn_shell(cmd: std::process::Command) -> anyhow::Result<PtySession> {

@@ -598,6 +598,7 @@ dependencies = [
  "nu-ansi-term",
  "pretty_assertions",
  "radix_trie",
+ "strip-ansi-escapes",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

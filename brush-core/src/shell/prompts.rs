@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::{Shell, error, extensions, prompt};
+use crate::{Shell, ShellVariable, error, extensions, prompt};
 
 impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Returns the default prompt string for the shell.
@@ -22,15 +22,62 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
 
     /// Composes the shell's prompt, applying all appropriate expansions.
     pub async fn compose_prompt(&mut self) -> Result<String, error::Error> {
+        self.compose_primary_prompt(false)
+            .await
+            .map(|(text, _)| text)
+    }
+
+    /// Replaces the shell-initialized PS1. An explicitly configured or unset PS1 is left alone.
+    ///
+    /// The optional display specification is expanded in place of the plain specification
+    /// when the interactive front end draws the default prompt.
+    pub fn set_default_primary_prompt(
+        &mut self,
+        spec: &str,
+        display: Option<&'static str>,
+    ) -> Result<(), error::Error> {
+        if self
+            .env_var("PS1")
+            .and_then(ShellVariable::default_prompt_display)
+            .is_some()
+        {
+            self.set_env_global("PS1", ShellVariable::default_primary_prompt(spec, display))?;
+        }
+        Ok(())
+    }
+
+    /// Composes the primary prompt for display. The second value indicates that
+    /// the default's display specification was used in place of PS1.
+    pub async fn compose_primary_prompt_for_display(
+        &mut self,
+    ) -> Result<(String, bool), error::Error> {
+        self.compose_primary_prompt(true).await
+    }
+
+    async fn compose_primary_prompt(
+        &mut self,
+        for_display: bool,
+    ) -> Result<(String, bool), error::Error> {
         let params = self.default_exec_params();
         if self.at_windows_virtual_root()
             && let Some(spec) = self.options().windows_virtual_root_prompt.clone()
         {
             // An explicit, even empty, override takes precedence over PS1.
-            return self.expand_prompt_spec(&spec, &params).await;
+            return Ok((self.expand_prompt_spec(&spec, &params).await?, false));
         }
-        self.expand_prompt_var("PS1", self.default_prompt(), &params)
-            .await
+        if for_display
+            && let Some(display) = self
+                .env_var("PS1")
+                .and_then(ShellVariable::default_prompt_display)
+            && !display.is_empty()
+        {
+            return Ok((self.expand_prompt_spec(display, &params).await?, true));
+        }
+        Ok((
+            self.expand_prompt_var("PS1", self.default_prompt(), &params)
+                .await?,
+            false,
+        ))
     }
 
     /// Composes the shell's alternate-side prompt, applying all appropriate expansions.

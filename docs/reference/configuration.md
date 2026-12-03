@@ -71,6 +71,13 @@ Options such as `-l` and `--color` are orange (`#FFB178`). Set `italics = true` 
 also use italics for options, shell keywords, operators, and Reedline history
 suggestions. This setting does not alter your prompt or Tab completion menu.
 
+When Brush opens an interactive terminal with the built-in `PS1`, the prompt
+looks like `[user@host project]$ `. It uses gray brackets, a green user and host,
+a blue directory name, and a purple `$` or `#`. The prompt uses the terminal
+palette. `--disable-color`, a nonempty `NO_COLOR`, and `TERM=dumb` give the
+same layout in plain text. An explicit `PS1`, including an empty one, takes
+precedence. POSIX and `sh` invocations keep their compatibility defaults.
+
 `history-suggestion-navigation` lets Up and Down preview older or newer
 history matches at the end of an input line. The entire draft is the prefix,
 including spaces, and stays editable even when there is no match. An empty

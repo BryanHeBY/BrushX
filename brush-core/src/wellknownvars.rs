@@ -519,9 +519,10 @@ pub(crate) fn init_well_known_vars(
     // PS1 / PS2
     if shell.options().interactive {
         if !shell.env().is_set("PS1") {
-            shell
-                .env_mut()
-                .set_global("PS1", ShellVariable::new(r"\s-\v\$ "))?;
+            shell.env_mut().set_global(
+                "PS1",
+                ShellVariable::default_primary_prompt(r"\s-\v\$ ", None),
+            )?;
         }
 
         if !shell.env().is_set("PS2") {

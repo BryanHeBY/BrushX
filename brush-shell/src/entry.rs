@@ -29,6 +29,15 @@ static TRACE_EVENT_CONFIG: LazyLock<Arc<tokio::sync::Mutex<Option<events::TraceE
 type BrushShellExtensions = brush_core::extensions::ShellExtensionsImpl<error_formatter::Formatter>;
 type BrushShell = brush_core::Shell<BrushShellExtensions>;
 
+const DEFAULT_PRIMARY_PROMPT: &str = r"[\u@\h \W]\$ ";
+const COLORED_PRIMARY_PROMPT: &str = concat!(
+    r"\[\e[90m\][\[\e[0m\]",
+    r"\[\e[1;32m\]\u@\h\[\e[0m\] ",
+    r"\[\e[1;34m\]\W\[\e[0m\]",
+    r"\[\e[90m\]]\[\e[0m\]",
+    r"\[\e[1;95m\]\$\[\e[0m\] ",
+);
+
 fn parse_words(words: &[OsString]) -> Result<CommandLineArgs, ParseError> {
     CommandLineArgs::parse_words(&winnow_args::words(words)).map_err(|err| render_parse_error(&err))
 }
@@ -391,11 +400,28 @@ async fn run_in_shell(
     let read_commands_from_stdin = args.will_read_commands_from_stdin();
     let interactive_options: brush_interactive::InteractiveOptions = ui_options.into();
 
-    // Apply the history write policy before config files load history.
-    shell_ref
-        .lock()
-        .await
-        .set_history_write_mode(interactive_options.history_write_mode);
+    // Establish the defaults before startup files can replace them.
+    {
+        let mut shell = shell_ref.lock().await;
+        shell.set_history_write_mode(interactive_options.history_write_mode);
+        if read_commands_from_stdin
+            && shell.options().interactive
+            && !shell.options().posix_mode
+            && !shell.options().sh_mode
+            && std::io::stdin().is_terminal()
+            && std::io::stderr().is_terminal()
+        {
+            let colored = !args.disable_color
+                && std::env::var_os("TERM").as_deref() != Some(std::ffi::OsStr::new("dumb"))
+                && std::env::var_os("NO_COLOR")
+                    .as_deref()
+                    .is_none_or(std::ffi::OsStr::is_empty);
+            shell.set_default_primary_prompt(
+                DEFAULT_PRIMARY_PROMPT,
+                colored.then_some(COLORED_PRIMARY_PROMPT),
+            )?;
+        }
+    }
 
     // Before config files run, so they (and what they source) observe it -- and only for a
     // shell that goes on to read commands interactively below, since only such a shell
