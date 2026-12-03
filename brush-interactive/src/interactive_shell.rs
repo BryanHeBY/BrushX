@@ -90,6 +90,7 @@ pub struct InteractiveShell<'a, IB: InputBackend, SE: brush_core::ShellExtension
     command_number: u64,
     host_owns_terminal: bool,
     command_io: Option<CommandIoProvider>,
+    session_io: Option<CommandIo>,
 }
 
 impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a, IB, SE> {
@@ -156,7 +157,16 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             command_number: 0,
             host_owns_terminal,
             command_io: None,
+            session_io: None,
         })
+    }
+
+    /// Routes inherited streams for session hooks and diagnostics, and for
+    /// commands that have no separate streams supplied by the host.
+    #[must_use]
+    pub fn with_session_io(mut self, io: CommandIo) -> Self {
+        self.session_io = Some(io);
+        self
     }
 
     /// Prepares inherited streams after pre-execution hooks and before a command runs.
@@ -219,6 +229,13 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let mut announce_exit = shell.options().interactive;
 
         shell.start_interactive_session()?;
+        let previous_stdio = self.session_io.as_ref().map(|io| {
+            shell.set_inherited_stdio(Some([
+                io.stdin.clone(),
+                io.stdout.clone(),
+                io.stderr.clone(),
+            ]))
+        });
         let native_terminal = self
             .host_owns_terminal
             .then(|| shell.set_host_terminal(true));
@@ -251,7 +268,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         // when an earlier one failed, and the loop's error is the one reported.
         let ended = shell.end_interactive_session();
 
-        if announce_exit && !crate::hangup::requested() {
+        if announce_exit && !self.host_owns_terminal && !crate::hangup::requested() {
             let message = if shell.options().login_shell {
                 "logout"
             } else {
@@ -281,6 +298,9 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         }
         if let Some(previous) = native_terminal {
             shell.set_host_terminal(previous);
+        }
+        if let Some(previous) = previous_stdio {
+            shell.set_inherited_stdio(previous);
         }
         drop(shell);
         if self.extensions.is_some() {
@@ -478,7 +498,9 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             ReadResult::BoundCommand(read_result) => {
                 drop(input_config);
                 // We got a line that was bound to keybindings; execute it.
-                self.execute_line(read_result, None, None).await.map(Some)
+                self.execute_line(read_result, None, None, false)
+                    .await
+                    .map(Some)
             }
             ReadResult::Eof => {
                 // We're done!
@@ -638,8 +660,13 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         // Execution can outlive the editor by an arbitrary amount of time.
         drop(input_config);
         match decision {
-            SubmissionDecision::Bash => self
-                .execute_line(text, Some(source), command)
+            SubmissionDecision::Bash | SubmissionDecision::BashAsync => self
+                .execute_line(
+                    text,
+                    Some(source),
+                    command,
+                    matches!(decision, SubmissionDecision::BashAsync),
+                )
                 .await
                 .map(Some),
             SubmissionDecision::Consumed => {
@@ -665,6 +692,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         read_result: String,
         source: Option<InputSource>,
         command: Option<CommandId>,
+        background: bool,
     ) -> Result<InteractiveExecutionResult, ShellError> {
         let mut shell = self.shell.lock().await;
 
@@ -734,6 +762,9 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                 session: extensions.id().get(),
                 command: start.command.get(),
             });
+            let job_events = (*extensions).clone();
+            params = params
+                .with_job_observer(move |event| job_events.emit(SessionEvent::JobChanged(event)));
             if let Some(provider) = &self.command_io {
                 drop(shell);
                 prepared = provider(start.clone()).await;
@@ -746,7 +777,13 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                 if let Some(io) = io {
                     params = params.with_inherited_stdio(io.stdin, io.stdout, io.stderr);
                 }
-                shell.run_string(read_result, &source_info, &params).await
+                if background {
+                    shell
+                        .run_async_string(read_result, &source_info, &params)
+                        .await
+                } else {
+                    shell.run_string(read_result, &source_info, &params).await
+                }
             }
         };
         if let Some(((extensions, start, began), process_observer)) =
@@ -846,8 +883,14 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                 }
             };
             if !precmd_prompt.is_empty() {
-                eprint!("{precmd_prompt}");
-                std::io::stderr().flush()?;
+                if shell.default_exec_params().host_owns_terminal() {
+                    let mut stderr = shell.stderr();
+                    write!(stderr, "{precmd_prompt}")?;
+                    stderr.flush()?;
+                } else {
+                    eprint!("{precmd_prompt}");
+                    std::io::stderr().flush()?;
+                }
             }
         }
 

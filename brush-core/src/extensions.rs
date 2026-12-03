@@ -89,6 +89,10 @@ impl ErrorFormatter for DefaultErrorFormatter {}
 ///   pipeline stage after the first is asked to run in the shell's group
 ///   ([`ProcessGroup::Inherit`](crate::processes::ProcessGroup::Inherit)), not
 ///   the first stage's.
+///
+/// A launcher that delegates to a supervisor can instead return
+/// [`ChildProcess::from_managed`], which reports stops and delegates job control
+/// to the supervisor without relying on local child notifications.
 pub trait ProcessLauncher: Clone + Default + Send + Sync + 'static {
     /// Starts a process.
     ///
@@ -104,6 +108,14 @@ pub trait ProcessLauncher: Clone + Default + Send + Sync + 'static {
     ///
     /// * `request` - The process to start.
     fn spawn(&self, request: LaunchRequest) -> Result<ChildProcess, std::io::Error>;
+
+    /// Starts a process, optionally awaiting a supervisor's launch acknowledgement.
+    fn spawn_async(
+        &self,
+        request: LaunchRequest,
+    ) -> impl Future<Output = Result<ChildProcess, std::io::Error>> + Send {
+        async move { self.spawn(request) }
+    }
 
     /// Replaces the shell's process with a new one, for `exec`. Returns only if
     /// that fails, with the reason why.

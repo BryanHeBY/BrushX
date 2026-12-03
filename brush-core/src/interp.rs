@@ -39,9 +39,6 @@ struct PipelineExecutionContext<'a, SE: extensions::ShellExtensions> {
 pub struct ExecutionParameters {
     /// The open files tracked by the current context.
     open_files: openfiles::OpenFiles,
-    inherited_stdio: Option<Arc<openfiles::OpenFiles>>,
-    execution_id: Option<crate::processes::ExecutionId>,
-    host_owns_terminal: bool,
     /// Policy for how to manage spawned external processes.
     pub process_group_policy: ProcessGroupPolicy,
     /// Whether `errexit` (exit on error) behavior should be
@@ -56,9 +53,33 @@ struct ExecutionReporting {
     /// prompt hook, without reporting it on every synthetic-root redraw.
     prompt_blocked_external: Option<Arc<AtomicBool>>,
     foreground: Option<crate::results::ForegroundObservation>,
+    jobs: Option<Arc<dyn Fn(jobs::ObservedJobEvent) + Send + Sync>>,
+    inherited_stdio: Option<openfiles::OpenFiles>,
+    execution_id: Option<crate::processes::ExecutionId>,
+    host_owns_terminal: bool,
 }
 
 impl ExecutionParameters {
+    /// Reports lifecycle transitions for jobs originating from this execution.
+    #[must_use]
+    pub fn with_job_observer(
+        mut self,
+        observer: impl Fn(jobs::ObservedJobEvent) + Send + Sync + 'static,
+    ) -> Self {
+        self.reporting_mut().jobs = Some(Arc::new(observer));
+        self
+    }
+
+    fn observe_job(&self, job: &mut jobs::Job) {
+        if let Some(observer) = self
+            .reporting
+            .as_ref()
+            .and_then(|reporting| reporting.jobs.as_ref())
+        {
+            job.observe(self.execution_id(), observer.clone());
+        }
+    }
+
     /// Substitutes the three inherited process streams for this execution only.
     /// Shell redirections, including closed descriptors, retain precedence.
     #[must_use]
@@ -68,54 +89,71 @@ impl ExecutionParameters {
         stdout: OpenFile,
         stderr: OpenFile,
     ) -> Self {
-        self.inherited_stdio = Some(Arc::new(openfiles::OpenFiles::from(
+        self.reporting_mut().inherited_stdio = Some(openfiles::OpenFiles::from(
             [(0, stdin), (1, stdout), (2, stderr)].into_iter(),
-        )));
+        ));
         self
     }
 
     /// Associates all external processes spawned in this execution with a host record.
     #[must_use]
-    pub const fn with_execution_id(mut self, id: crate::processes::ExecutionId) -> Self {
-        self.execution_id = Some(id);
+    pub fn with_execution_id(mut self, id: crate::processes::ExecutionId) -> Self {
+        self.reporting_mut().execution_id = Some(id);
         self
     }
 
     /// The host, rather than Brush, controls foreground access to the physical terminal.
     #[must_use]
-    pub const fn with_host_terminal(mut self) -> Self {
-        self.host_owns_terminal = true;
+    pub fn with_host_terminal(mut self) -> Self {
+        self.reporting_mut().host_owns_terminal = true;
         self
     }
 
-    pub(crate) const fn execution_id(&self) -> Option<crate::processes::ExecutionId> {
-        self.execution_id
+    pub(crate) fn execution_id(&self) -> Option<crate::processes::ExecutionId> {
+        self.reporting.as_ref()?.execution_id
     }
 
     /// Whether foreground transitions on the physical terminal belong to the host.
-    pub const fn host_owns_terminal(&self) -> bool {
-        self.host_owns_terminal
+    pub fn host_owns_terminal(&self) -> bool {
+        self.reporting
+            .as_ref()
+            .is_some_and(|options| options.host_owns_terminal)
     }
 
     /// Returns the physical terminal to Brush for native execution.
     pub fn restore_terminal_foreground(&self) -> std::io::Result<()> {
-        if self.host_owns_terminal {
+        if self.host_owns_terminal() {
             Ok(())
         } else {
             sys::terminal::move_self_to_foreground()
         }
     }
 
-    fn resolve_inherited_file(&self, file: &OpenFile) -> OpenFile {
-        let fd = match file {
-            OpenFile::Stdin(_) => openfiles::OpenFiles::STDIN_FD,
-            OpenFile::Stdout(_) => openfiles::OpenFiles::STDOUT_FD,
-            OpenFile::Stderr(_) => openfiles::OpenFiles::STDERR_FD,
+    fn resolve_inherited_file(
+        &self,
+        shell: &Shell<impl extensions::ShellExtensions>,
+        file: &OpenFile,
+    ) -> OpenFile {
+        let (fd, session) = match file {
+            OpenFile::Stdin(_) => (
+                openfiles::OpenFiles::STDIN_FD,
+                shell.inherited_stdio.as_ref().map(|[stdin, _, _]| stdin),
+            ),
+            OpenFile::Stdout(_) => (
+                openfiles::OpenFiles::STDOUT_FD,
+                shell.inherited_stdio.as_ref().map(|[_, stdout, _]| stdout),
+            ),
+            OpenFile::Stderr(_) => (
+                openfiles::OpenFiles::STDERR_FD,
+                shell.inherited_stdio.as_ref().map(|[_, _, stderr]| stderr),
+            ),
             _ => return file.clone(),
         };
-        self.inherited_stdio
+        self.reporting
             .as_ref()
+            .and_then(|options| options.inherited_stdio.as_ref())
             .and_then(|stdio| stdio.try_fd(fd))
+            .or(session)
             .unwrap_or(file)
             .clone()
     }
@@ -268,7 +306,7 @@ impl ExecutionParameters {
                 shell
                     .persistent_open_files()
                     .try_fd(fd)
-                    .map(|file| self.resolve_inherited_file(file))
+                    .map(|file| self.resolve_inherited_file(shell, file))
             }
         }
     }
@@ -318,7 +356,7 @@ impl ExecutionParameters {
                 (
                     fd,
                     if resolve_stdio {
-                        self.resolve_inherited_file(file)
+                        self.resolve_inherited_file(shell, file)
                     } else {
                         file.clone()
                     },
@@ -457,13 +495,23 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     shell: &'a mut Shell<SE>,
     params: &ExecutionParameters,
 ) -> &'a jobs::Job {
+    spawn_async_command(ao_list.clone(), ao_list.to_string(), shell, params)
+}
+
+pub(crate) fn spawn_async_command<'a, SE: extensions::ShellExtensions>(
+    command: impl Execute + Send + Sync + 'static,
+    text: String,
+    shell: &'a mut Shell<SE>,
+    params: &ExecutionParameters,
+) -> &'a jobs::Job {
     // Clone the inputs.
     let mut cloned_shell = shell.clone();
     let mut cloned_params = params.clone();
-    if cloned_params.foreground_observation().is_some() {
-        cloned_params.reporting_mut().foreground = None;
+    if cloned_params.reporting.is_some() {
+        let reporting = cloned_params.reporting_mut();
+        reporting.foreground = None;
+        reporting.jobs = None;
     }
-    let cloned_ao_list = ao_list.clone();
 
     // Mark the child shell as not interactive; we don't want it messing with the terminal too much.
     cloned_shell.options_mut().interactive = false;
@@ -475,17 +523,17 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
 
     // The job runs in a shell of its own, so only its status leaves it.
     let join_handle = shell.task_spawner().spawn(async move {
-        let result = cloned_ao_list
-            .execute(&mut cloned_shell, &cloned_params)
-            .await;
+        let result = command.execute(&mut cloned_shell, &cloned_params).await;
         Ok(cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell)))
     });
 
-    shell.jobs_mut().add_as_current(jobs::Job::new(
+    let mut job = jobs::Job::new(
         [jobs::JobTask::Internal(join_handle)],
-        ao_list.to_string(),
+        text,
         jobs::JobState::Running,
-    ))
+    );
+    params.observe_job(&mut job);
+    shell.jobs_mut().add_as_current(job)
 }
 
 #[async_trait::async_trait]
@@ -766,13 +814,20 @@ async fn wait_for_pipeline_processes_and_update_status(
     // Most single-stage builtins return immediately. Only keep an allocated
     // wait future for executions that may suspend.
     let mut job = jobs::Job::from_pipeline(process_spawn_results, pipefail);
+    if job.has_pending_stages() {
+        params.observe_job(&mut job);
+    }
+    let managed = job.managed_control();
     let waited = if job.has_pending_stages() {
         Box::pin(job.wait_stages(Some(params))).await
     } else {
         Ok(None)
     };
     let restored = if shell.options().interactive {
-        params.restore_terminal_foreground()
+        managed.map_or_else(
+            || params.restore_terminal_foreground(),
+            |managed| managed.set_foreground(false),
+        )
     } else {
         Ok(())
     };
@@ -2239,6 +2294,82 @@ fn setup_open_file_with_contents(contents: &str) -> Result<OpenFile, error::Erro
 #[cfg(target_os = "linux")] // ast-grep-ignore: platform-cfg-outside-sys
 #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
 mod tests {
+    #[tokio::test]
+    #[allow(clippy::panic_in_result_fn, reason = "test assertions")]
+    async fn host_streams_do_not_replace_persistent_or_closed_descriptors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Read as _, Seek as _, Write as _};
+
+        let mut shell = Shell::builder()
+            .profile(crate::ProfileLoadBehavior::Skip)
+            .rc(crate::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+        let mut session_output = tempfile::tempfile()?;
+        let mut command_output = tempfile::tempfile()?;
+        let mut redirected_output = tempfile::tempfile()?;
+        shell.set_inherited_stdio(Some([
+            openfiles::null()?,
+            session_output.try_clone()?.into(),
+            openfiles::null()?,
+        ]));
+        let mut params = shell.default_exec_params().with_inherited_stdio(
+            openfiles::null()?,
+            command_output.try_clone()?.into(),
+            openfiles::null()?,
+        );
+        write!(params.stdout(&shell), "command")?;
+        params.set_fd(
+            openfiles::OpenFiles::STDOUT_FD,
+            redirected_output.try_clone()?.into(),
+        );
+        params.open_files.remove_fd(openfiles::OpenFiles::STDIN_FD);
+        crate::ExecutionContext::new(&mut shell, "exec".to_owned(), params.clone())
+            .persist_redirections();
+        assert!(shell.default_exec_params().try_stdin(&shell).is_none());
+        write!(shell.stdout(), "redirected")?;
+
+        let read = |file: &mut std::fs::File| -> std::io::Result<String> {
+            let mut text = String::new();
+            file.rewind()?;
+            file.read_to_string(&mut text)?;
+            Ok(text)
+        };
+        assert_eq!(read(&mut session_output)?, "");
+        assert_eq!(read(&mut command_output)?, "command");
+        assert_eq!(read(&mut redirected_output)?, "redirected");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[allow(clippy::panic_in_result_fn, reason = "test assertions")]
+    async fn async_submission_does_not_commit_its_shell_state_or_final_status()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut shell = Shell::builder()
+            .profile(crate::ProfileLoadBehavior::Skip)
+            .rc(crate::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+        let source = crate::SourceInfo::from("host");
+        let params = shell.default_exec_params();
+        let exit = shell
+            .run_async_string(
+                "hosted_value=child; [[ $hosted_value == parent ]]".to_owned(),
+                &source,
+                &params,
+            )
+            .await?;
+        assert!(exit.is_success());
+        assert!(shell.env_str("hosted_value").is_none());
+        shell.set_last_exit_status(23);
+        let job = shell
+            .jobs_mut()
+            .current_job_mut()
+            .ok_or_else(|| std::io::Error::other("missing background job"))?;
+        assert_eq!(u8::from(job.wait().await?.exit_code), 1);
+        assert_eq!(shell.last_exit_status(), 23);
+        Ok(())
+    }
     use super::*;
     use crate::{ProfileLoadBehavior, RcLoadBehavior};
 

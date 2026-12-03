@@ -157,6 +157,8 @@ pub enum SessionEvent {
     CommandStarted(CommandStart),
     /// The interpreter returned foreground control.
     CommandReturned(CommandReturn),
+    /// A job associated with this session changed state.
+    JobChanged(brush_core::jobs::ObservedJobEvent),
     /// The shell finished its exit actions and history handling.
     Ended(SessionSnapshot),
 }

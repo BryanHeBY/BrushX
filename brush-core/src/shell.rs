@@ -84,6 +84,10 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) host_owns_terminal: bool,
 
+    /// Replacement streams for the process's inherited stdin, stdout and stderr.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) inherited_stdio: Option<[openfiles::OpenFile; 3]>,
+
     /// The current working directory.
     working_dir: PathBuf,
 
@@ -198,6 +202,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             traps: self.traps.clone(),
             open_files: self.open_files.clone(),
             host_owns_terminal: self.host_owns_terminal,
+            inherited_stdio: self.inherited_stdio.clone(),
             working_dir: self.working_dir.clone(),
             env: self.env.clone(),
             funcs: self.funcs.clone(),
@@ -246,6 +251,15 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Sets who controls the physical terminal and returns the previous setting.
     pub const fn set_host_terminal(&mut self, host_owns_terminal: bool) -> bool {
         std::mem::replace(&mut self.host_owns_terminal, host_owns_terminal)
+    }
+
+    /// Replaces inherited stdin, stdout and stderr for the session and returns
+    /// their previous bindings. Persistent and per-command redirections win.
+    pub fn set_inherited_stdio(
+        &mut self,
+        streams: Option<[openfiles::OpenFile; 3]>,
+    ) -> Option<[openfiles::OpenFile; 3]> {
+        std::mem::replace(&mut self.inherited_stdio, streams)
     }
 }
 

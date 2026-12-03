@@ -326,6 +326,38 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .await
     }
 
+    /// Accepts an explicitly asynchronous submission. The parsed program runs
+    /// in its own shell job, and the returned status indicates submission.
+    /// The job's final status is reported separately.
+    pub async fn run_async_string(
+        &mut self,
+        command: String,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let parsed = match self.parse_string(command.clone()) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return self
+                    .run_parsed_result(
+                        Err::<brush_parser::ast::Program, _>(error),
+                        source_info,
+                        params,
+                    )
+                    .await;
+            }
+        };
+        let show_job = self.options().interactive && !self.is_subshell();
+        let mut stderr = params.stderr(self);
+        let job = crate::interp::spawn_async_command(parsed, command, self, params);
+        if show_job {
+            let job = job.to_pid_style_string();
+            writeln!(stderr, "{job}")?;
+        }
+        self.set_last_exit_status(0);
+        Ok(ExecutionResult::success())
+    }
+
     /// Executes the given command, provided to a shell executable on the command
     /// line (i.e., via `-c`).
     ///

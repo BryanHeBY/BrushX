@@ -15,6 +15,57 @@ use crate::traps;
 
 pub(crate) type JobResult = (Job, Result<ExecutionResult, error::Error>);
 
+/// Stable identity for a job observed by a host, independent of `%job` numbering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ObservedJobId(u64);
+
+impl ObservedJobId {
+    /// Returns the process-local job identity.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Lifecycle changes observed by the shell while running or polling a job.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum ObservedJobState {
+    /// The job started.
+    Started,
+    /// The shell assigned a `%job` number.
+    Registered,
+    /// A stop returned control to Brush.
+    Stopped(i32),
+    /// Brush continued the job.
+    Continued,
+    /// Final status of the job or pipeline.
+    Exited(u8),
+    /// Waiting for the job failed.
+    Failed,
+}
+
+/// An observed job transition linked to the originating execution.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ObservedJobEvent {
+    /// Stable job identity.
+    pub job: ObservedJobId,
+    /// Host command key, when provided on the execution parameters.
+    pub execution: Option<processes::ExecutionId>,
+    /// Brush job number, if registered in the job table.
+    pub shell_job: Option<usize>,
+    /// Transition as observed by Brush.
+    pub state: ObservedJobState,
+}
+
+type JobObserver = std::sync::Arc<dyn Fn(ObservedJobEvent) + Send + Sync>;
+
+struct JobObservation {
+    id: ObservedJobId,
+    execution: Option<processes::ExecutionId>,
+    publish: JobObserver,
+}
+
 /// Manages the jobs that are currently managed by the shell.
 #[derive(Default)]
 pub struct JobManager {
@@ -141,6 +192,7 @@ impl JobManager {
         let id = self.jobs.len() + 1;
         job.id = id;
         job.annotation = JobAnnotation::Current;
+        job.publish(ObservedJobState::Registered);
         self.jobs.push(job);
 
         #[allow(clippy::unwrap_used, reason = "we just pushed an element")]
@@ -292,6 +344,7 @@ impl Display for JobAnnotation {
 
 /// Encapsulates a set of processes managed by the shell as a single unit.
 pub struct Job {
+    observation: Option<JobObservation>,
     /// The tasks that make up the job.
     stages: Vec<JobStage>,
 
@@ -334,6 +387,7 @@ impl Job {
         I: IntoIterator<Item = JobTask>,
     {
         Self {
+            observation: None,
             id: 0,
             stages: tasks.into_iter().map(JobStage::pending).collect(),
             pipefail: false,
@@ -362,6 +416,32 @@ impl Job {
             .collect();
         job.pipefail = pipefail;
         job
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        execution: Option<processes::ExecutionId>,
+        publish: JobObserver,
+    ) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+        self.observation = Some(JobObservation {
+            id: ObservedJobId(NEXT_JOB.fetch_add(1, Ordering::Relaxed)),
+            execution,
+            publish,
+        });
+        self.publish(ObservedJobState::Started);
+    }
+
+    fn publish(&self, state: ObservedJobState) {
+        if let Some(observation) = &self.observation {
+            (observation.publish)(ObservedJobEvent {
+                job: observation.id,
+                execution: observation.execution,
+                shell_job: (self.id != 0).then_some(self.id),
+                state,
+            });
+        }
     }
 
     /// Returns a pid-style string for the job.
@@ -461,7 +541,14 @@ impl Job {
         for stage in &mut self.stages {
             if let JobStage::Pending { task, stopped_by } = stage {
                 if stopped_by.is_none() {
-                    match task.wait_observed(params).await? {
+                    let waited = match task.wait_observed(params).await {
+                        Ok(waited) => waited,
+                        Err(error) => {
+                            self.publish(ObservedJobState::Failed);
+                            return Err(error);
+                        }
+                    };
+                    match waited {
                         StageWait::Completed(result) => {
                             *stage = JobStage::Completed(Ok(result));
                             continue;
@@ -472,7 +559,10 @@ impl Job {
                 stopped = stopped.or(*stopped_by);
             }
         }
-        self.state = if stopped.is_some() {
+        self.state = if let Some(signal) = stopped {
+            if !matches!(self.state, JobState::Stopped) {
+                self.publish(ObservedJobState::Stopped(signal));
+            }
             JobState::Stopped
         } else {
             JobState::Done
@@ -506,11 +596,15 @@ impl Job {
         {
             result.exit_code = failure;
         }
+        self.publish(ObservedJobState::Exited(result.exit_code.into()));
         Ok(result)
     }
 
     /// Moves the job to execute in the background.
     pub fn move_to_background(&mut self) -> Result<(), error::Error> {
+        if let Some(managed) = self.managed_control() {
+            managed.set_foreground(false)?;
+        }
         self.continue_job()
     }
 
@@ -527,7 +621,9 @@ impl Job {
         // The job gets the terminal before it's continued, so that it doesn't find itself in the
         // background and stop again on reading from the terminal. (Without a terminal, as in a
         // script that enables job control, there's none to give it, and it's continued anyway.)
-        if !host_owns_terminal
+        if let Some(managed) = self.managed_control() {
+            managed.set_foreground(true)?;
+        } else if !host_owns_terminal
             && let Some(pgid) = self.own_process_group()
             && let Err(err) = sys::terminal::move_to_foreground(pgid)
         {
@@ -552,17 +648,23 @@ impl Job {
     }
 
     fn mark_running(&mut self) {
+        let was_stopped = matches!(self.state, JobState::Stopped);
         for stage in &mut self.stages {
             if let JobStage::Pending { stopped_by, .. } = stage {
                 *stopped_by = None;
             }
         }
         self.state = JobState::Running;
+        if was_stopped {
+            self.publish(ObservedJobState::Continued);
+        }
     }
 
     /// Continues the job's stopped processes: all of its process group, if it has one.
     fn continue_processes(&self) -> Result<(), error::Error> {
-        if let Some(pgid) = self.own_process_group() {
+        if let Some(managed) = self.managed_control() {
+            managed.resume().map_err(Into::into)
+        } else if let Some(pgid) = self.own_process_group() {
             sys::signal::continue_process_group(pgid)
         } else if let Some(pid) = self.representative_pid() {
             sys::signal::continue_process(pid)
@@ -573,7 +675,9 @@ impl Job {
 
     /// Checks whether the job can be signaled.
     pub fn check_signalable(&self) -> Result<(), error::Error> {
-        if let Some(pgid) = self.own_process_group() {
+        if let Some(managed) = self.managed_control() {
+            managed.check_signalable().map_err(Into::into)
+        } else if let Some(pgid) = self.own_process_group() {
             sys::signal::check_process_group_signalable(pgid)
         } else if let Some(pid) = self.representative_pid() {
             sys::signal::check_signalable(pid)
@@ -589,7 +693,9 @@ impl Job {
     ///
     /// * `signal` - The signal to send to the job.
     pub fn kill(&mut self, signal: traps::TrapSignal) -> Result<(), error::Error> {
-        if let Some(pgid) = self.own_process_group() {
+        if let Some(managed) = self.managed_control() {
+            managed.signal(signal)?;
+        } else if let Some(pgid) = self.own_process_group() {
             sys::signal::kill_process_group(pgid, signal)?;
         } else if let Some(pid) = self.representative_pid() {
             sys::signal::kill_process(pid, signal)?;
@@ -642,5 +748,91 @@ impl Job {
                 JobTask::External(child) => child.pgid(),
                 JobTask::Internal(_) => None,
             })
+    }
+
+    /// Returns the supervisor's control handle, if this job uses a managed terminal.
+    pub fn managed_control(&self) -> Option<std::sync::Arc<dyn processes::ManagedJobControl>> {
+        self.stages
+            .iter()
+            .filter_map(JobStage::task)
+            .find_map(|task| match task {
+                JobTask::External(child) => child.managed_job().cloned(),
+                JobTask::Internal(_) => None,
+            })
+    }
+}
+
+#[cfg(test)]
+mod managed_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Controller(Mutex<Vec<String>>);
+
+    impl processes::ManagedJobControl for Controller {
+        fn set_foreground(&self, foreground: bool) -> std::io::Result<()> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("test controller mutex poisoned"))?
+                .push(format!("foreground={foreground}"));
+            Ok(())
+        }
+
+        fn resume(&self) -> std::io::Result<()> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("test controller mutex poisoned"))?
+                .push("continue".to_owned());
+            Ok(())
+        }
+
+        fn signal(&self, signal: traps::TrapSignal) -> std::io::Result<()> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("test controller mutex poisoned"))?
+                .push(signal.to_string());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::panic_in_result_fn, reason = "test assertions")]
+    async fn managed_job_stops_then_resumes_and_returns_its_real_status()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (stop, stops) = tokio::sync::mpsc::unbounded_channel();
+        let (exit, exited) = tokio::sync::oneshot::channel();
+        let control = Arc::new(Controller::default());
+        let child = processes::ChildProcess::from_managed(
+            async move {
+                Ok((
+                    ExecutionResult::new(exited.await.map_err(std::io::Error::other)?),
+                    None,
+                ))
+            },
+            stops,
+            control.clone(),
+            None,
+            None,
+        );
+        let mut job = Job::new(
+            [JobTask::External(child)],
+            "hosted".to_owned(),
+            JobState::Running,
+        );
+        stop.send(20)?;
+        assert_eq!(u8::from(job.wait().await?.exit_code), 148);
+        assert!(matches!(job.state, JobState::Stopped));
+        job.move_to_foreground_with_host(true)?;
+        let calls = control
+            .0
+            .lock()
+            .map_err(|_| std::io::Error::other("test controller mutex poisoned"))?
+            .clone();
+        assert_eq!(calls, ["foreground=true", "continue"]);
+        exit.send(17)
+            .map_err(|_| std::io::Error::other("test process exited early"))?;
+        assert_eq!(u8::from(job.wait().await?.exit_code), 17);
+        Ok(())
     }
 }

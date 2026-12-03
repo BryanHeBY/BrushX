@@ -57,6 +57,15 @@ The provider can await a host service without holding the shell lock. Returning
 an error aborts the command. Pipelines, explicit and persistent redirections,
 and closed descriptors still take precedence over the inherited streams.
 The `LaunchRequest::execution_id` identifies the same command to a launch backend.
+Use `with_session_io` for output between submissions, such as prompt hook output
+and job notifications. To route startup scripts too, set the shell's inherited
+streams before loading configuration.
+
+A supervisor can implement `ProcessLauncher::spawn_async` and return a
+`ChildProcess::from_managed`. It supplies per-process stop and exit
+notifications plus a `ManagedJobControl` for the process group. The launcher
+handles the foreground request in `ProcessGroup::New` when launching the job.
+Relinquishing the foreground must be safe after the last process has exited.
 
 ## Observing execution
 
@@ -88,6 +97,12 @@ waited-for native processes. A stop leaves a managed job that can be resumed
 with `fg`. The native signal list remains empty for an ordinary exit with
 status 130. A successful `exec` replaces Brush, so a recording host should close
 the record when it observes the process or transport end.
+
+`JobChanged` reports shell-observed job transitions. Use its stable job ID
+for host records. The optional `%job` number is only a shell job-table index.
+`SubmissionDecision::BashAsync` explicitly runs a submission in its own shell
+job. Its foreground return acknowledges scheduling; use the job's lifecycle
+to learn the eventual status.
 
 ## Contributing interactive behavior
 

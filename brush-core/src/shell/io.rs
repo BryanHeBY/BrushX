@@ -2,23 +2,27 @@
 
 use std::io::Write;
 
-use crate::{error, extensions, ioutils};
+use crate::{ExecutionParameters, error, extensions, ioutils};
 
 impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     /// Returns a value that can be used to write to the shell's currently configured
     /// standard output stream using `write!` et al.
     pub fn stdout(&self) -> impl std::io::Write + 'static {
-        self.open_files.try_stdout().cloned().unwrap_or_else(|| {
-            ioutils::FailingReaderWriter::new("standard output not available").into()
-        })
+        ExecutionParameters::default()
+            .try_stdout(self)
+            .unwrap_or_else(|| {
+                ioutils::FailingReaderWriter::new("standard output not available").into()
+            })
     }
 
     /// Returns a value that can be used to write to the shell's currently configured
     /// standard error stream using `write!` et al.
     pub fn stderr(&self) -> impl std::io::Write + 'static {
-        self.open_files.try_stderr().cloned().unwrap_or_else(|| {
-            ioutils::FailingReaderWriter::new("standard error not available").into()
-        })
+        ExecutionParameters::default()
+            .try_stderr(self)
+            .unwrap_or_else(|| {
+                ioutils::FailingReaderWriter::new("standard error not available").into()
+            })
     }
 
     /// Outputs `set -x` style trace output for a command. Intentionally does not return

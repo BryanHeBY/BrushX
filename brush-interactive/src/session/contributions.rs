@@ -28,6 +28,9 @@ pub enum SubmissionDecision {
     /// Execute as shell code.
     #[default]
     Bash,
+    /// Run the submission as an asynchronous Bash job. The shell's return
+    /// status acknowledges submission and the job reports completion separately.
+    BashAsync,
     /// The host handled the submission. Start the next prompt with an empty draft.
     Consumed,
     /// Put the draft back for further editing.

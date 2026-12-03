@@ -493,7 +493,9 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         };
 
         if let Some(path) = path {
-            self.execute_via_external(&path)
+            // A supervisor may suspend during launch. Keep its state off the
+            // interpreter's hot futures for simple commands and builtins.
+            Box::pin(self.execute_via_external(&path)).await
         } else {
             // Bash updates $_ even when the command is not found, so mirror
             // that here before reporting the error.
@@ -681,7 +683,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         result
     }
 
-    fn execute_via_external(self, path: &Path) -> Result<ExecutionSpawnResult, error::Error> {
+    async fn execute_via_external(self, path: &Path) -> Result<ExecutionSpawnResult, error::Error> {
         let mut shell = self.shell;
         let last_arg = Self::take_last_arg(&self.args);
 
@@ -693,7 +695,8 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             self.process_group_id,
             self.argv0.as_deref(),
             &self.args[1..],
-        );
+        )
+        .await;
 
         // Update $_ after command execution.
         shell.update_last_arg_variable(last_arg);
@@ -702,7 +705,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     }
 }
 
-pub(crate) fn execute_external_command(
+pub(crate) async fn execute_external_command(
     context: ExecutionContext<'_, impl extensions::ShellExtensions>,
     executable_path: &Path,
     process_group_id: Option<i32>,
@@ -771,7 +774,7 @@ pub(crate) fn execute_external_command(
         request.args.join(" ")
     );
 
-    match context.shell.process_launcher().spawn(request) {
+    match context.shell.process_launcher().spawn_async(request).await {
         Ok(child) => Ok(ExecutionSpawnResult::StartedProcess(child)),
         Err(spawn_err) => {
             if context.shell.options().interactive {

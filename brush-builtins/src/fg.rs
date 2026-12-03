@@ -41,13 +41,16 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for FgCommand {
             return Ok(ExecutionResult::general_error());
         };
 
+        let managed = job.managed_control();
         let waited = async {
             job.move_to_foreground_with_host(context.params.host_owns_terminal())?;
             writeln!(stdout, "{}", job.command_line)?;
             job.wait_foreground(&context.params).await
         }
         .await;
-        let restored = if is_interactive {
+        let restored = if let Some(managed) = managed {
+            managed.set_foreground(false)
+        } else if is_interactive {
             context.params.restore_terminal_foreground()
         } else {
             Ok(())

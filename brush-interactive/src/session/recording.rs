@@ -155,6 +155,9 @@ impl EventObservers {
     }
 
     pub(super) fn emit(&mut self, event: SessionEvent) {
+        if self.ended {
+            return;
+        }
         self.sequence += 1;
         let ended = matches!(event, SessionEvent::Ended(_));
         let event = Arc::new(event);

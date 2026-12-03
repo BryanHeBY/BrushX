@@ -1,10 +1,35 @@
 //! Process management
 
-use std::{path::PathBuf, sync::PoisonError};
+use std::{
+    path::PathBuf,
+    sync::{Arc, PoisonError},
+};
 
 use futures::FutureExt;
 
 use crate::{ExecutionResult, error, openfiles::OpenFiles, sys};
+
+/// Controls a process group whose terminal and children belong to a host supervisor.
+pub trait ManagedJobControl: Send + Sync {
+    /// Grants or relinquishes the job's foreground access to its terminal.
+    fn set_foreground(&self, foreground: bool) -> std::io::Result<()>;
+
+    /// Continues the job after a stop.
+    fn resume(&self) -> std::io::Result<()>;
+
+    /// Sends a signal to the job's process group.
+    fn signal(&self, signal: crate::traps::TrapSignal) -> std::io::Result<()>;
+
+    /// Checks whether the host can still signal the job.
+    fn check_signalable(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct ManagedProcess {
+    stops: tokio::sync::mpsc::UnboundedReceiver<i32>,
+    job: Arc<dyn ManagedJobControl>,
+}
 
 /// A waitable future that will yield the results of a child process's execution.
 type WaitableChildProcess = std::pin::Pin<
@@ -23,9 +48,27 @@ pub struct ChildProcess {
     pid: Option<sys::process::ProcessId>,
     /// If available, the process group ID of the child.
     pgid: Option<sys::process::ProcessId>,
+    managed: Option<ManagedProcess>,
 }
 
 impl ChildProcess {
+    /// Wraps a process owned by a supervisor, with independent stop and exit notifications.
+    /// A stop does not resolve `exit`; the same child can continue and exit later.
+    /// IDs, when supplied, are actual process and process group IDs in this host's namespace.
+    pub fn from_managed(
+        exit: impl Future<Output = Result<(ExecutionResult, Option<i32>), std::io::Error>>
+        + Send
+        + 'static,
+        stops: tokio::sync::mpsc::UnboundedReceiver<i32>,
+        job: Arc<dyn ManagedJobControl>,
+        pid: Option<i32>,
+        pgid: Option<i32>,
+    ) -> Self {
+        let mut child = Self::with_completion(exit, pid, pgid);
+        child.managed = Some(ManagedProcess { stops, job });
+        child
+    }
+
     /// Wraps a future that yields the result of a process, for a
     /// [`ProcessLauncher`](crate::extensions::ProcessLauncher) to return.
     ///
@@ -53,7 +96,12 @@ impl ChildProcess {
             exec_future: std::sync::Mutex::new(Box::pin(future)),
             pid,
             pgid,
+            managed: None,
         }
+    }
+
+    pub(crate) fn managed_job(&self) -> Option<&Arc<dyn ManagedJobControl>> {
+        self.managed.as_ref().map(|managed| &managed.job)
     }
 
     /// Returns the process's ID, if it's a native process of the shell's.
@@ -75,6 +123,21 @@ impl ChildProcess {
     }
 
     pub(crate) async fn wait_with_signal(&mut self) -> Result<ChildWait, error::Error> {
+        if let Some(managed) = &mut self.managed {
+            let flight = self
+                .exec_future
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            let (result, signal) = tokio::select! {
+                biased;
+                output = flight.as_mut() => output?,
+                stopped = managed.stops.recv() => {
+                    if let Some(signal) = stopped { return Ok(ChildWait::Stopped(signal)); }
+                    flight.await?
+                },
+            };
+            return Ok(ChildWait::Completed(result, signal));
+        }
         #[allow(unused_mut, reason = "the stub listener has no state")]
         let mut child_state = sys::signal::child_state_listener()?;
 
