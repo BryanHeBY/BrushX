@@ -349,19 +349,52 @@ impl SessionExtensions {
         self.editor().round
     }
 
-    /// Queues a restart for this exact editing round. Clearing or replacing the
-    /// draft also targets the revision visible when the request is queued.
+    /// Captures the current round and draft under the same editor lock.
+    pub fn input_round_snapshot(&self) -> Option<(InputRoundId, EditSnapshot)> {
+        let editor = self.editor();
+        Some((editor.round?, editor.snapshot.clone()?))
+    }
+
+    /// Queues a restart for this exact editing round. Changes to the draft
+    /// target the revision visible when the request is queued.
     pub fn request_input_restart(&self, round: InputRoundId, draft: RestartDraft) -> EditRequest {
+        self.queue_input_restart(round, None, draft)
+    }
+
+    /// Queues a restart only if both the round and the caller's draft revision
+    /// still match. The editor checks the revision again before restarting.
+    pub fn request_input_restart_at(
+        &self,
+        round: InputRoundId,
+        input: InputVersion,
+        draft: RestartDraft,
+    ) -> EditRequest {
+        self.queue_input_restart(round, Some(input), draft)
+    }
+
+    fn queue_input_restart(
+        &self,
+        round: InputRoundId,
+        expected: Option<InputVersion>,
+        draft: RestartDraft,
+    ) -> EditRequest {
         #[cfg(reedline_backend)]
         {
-            if let RestartDraft::Replace { text, cursor } = &draft
-                && !text.is_char_boundary(*cursor)
-            {
-                return EditRequest::Rejected(UpdateStatus::Failed);
-            }
             let mut editor = self.editor();
-            if editor.round != Some(round) {
+            if editor.round != Some(round) || expected.is_some_and(|input| input != editor.version)
+            {
                 return EditRequest::Rejected(UpdateStatus::Stale);
+            }
+            let valid = match &draft {
+                RestartDraft::Replace { text, cursor } => text.is_char_boundary(*cursor),
+                RestartDraft::MoveCursor { cursor } => editor
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.text.is_char_boundary(*cursor)),
+                RestartDraft::Keep | RestartDraft::Clear => true,
+            };
+            if !valid {
+                return EditRequest::Rejected(UpdateStatus::Failed);
             }
             let Some(wake) = editor.wake.clone() else {
                 return EditRequest::Rejected(UpdateStatus::Unsupported);
@@ -370,10 +403,12 @@ impl SessionExtensions {
                 return EditRequest::Rejected(UpdateStatus::Failed);
             }
             let (response, result) = tokio::sync::oneshot::channel();
+            let input = expected
+                .or_else(|| (!matches!(draft, RestartDraft::Keep)).then_some(editor.version));
             editor.restart = Some(editing::PendingRestart {
                 round,
                 draft,
-                input: editor.version,
+                input,
                 response,
             });
             drop(editor);
@@ -382,7 +417,7 @@ impl SessionExtensions {
         }
         #[cfg(not(reedline_backend))]
         {
-            let _ = (round, draft);
+            let _ = (round, expected, draft);
             EditRequest::Rejected(UpdateStatus::Unsupported)
         }
     }

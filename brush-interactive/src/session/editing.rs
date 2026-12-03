@@ -23,6 +23,11 @@ pub enum RestartDraft {
     Keep,
     /// Clear the draft if it still matches the revision at request time.
     Clear,
+    /// Keep the draft text and move the cursor if the revision still matches.
+    MoveCursor {
+        /// Cursor byte offset at a UTF-8 boundary in the current text.
+        cursor: usize,
+    },
     /// Replace the draft if it still matches the revision at request time.
     Replace {
         /// Text to open in the new round.
@@ -36,7 +41,7 @@ pub enum RestartDraft {
 pub(crate) struct PendingRestart {
     pub(crate) round: InputRoundId,
     pub(crate) draft: RestartDraft,
-    pub(crate) input: InputVersion,
+    pub(crate) input: Option<InputVersion>,
     pub(crate) response: oneshot::Sender<UpdateStatus>,
 }
 
@@ -83,6 +88,11 @@ pub struct CompletionSnapshot {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum EditAction {
+    /// Move the cursor without replacing the draft text.
+    MoveCursor {
+        /// Cursor byte offset at a UTF-8 boundary in the current text.
+        cursor: usize,
+    },
     /// Replace the draft with owned text, at a UTF-8 boundary.
     Replace {
         /// New input text.

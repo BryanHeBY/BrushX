@@ -664,8 +664,11 @@ fn install_host_hook(
                 readline_session.lock().invalidate_completion();
                 repaint.request_repaint();
             }
-            let raw = process_host_actions(&extensions, reedline, byte_oriented)
-                || dispatch_host_key(&extensions, &keymaps);
+            let mut raw = process_host_actions(&extensions, reedline, byte_oriented);
+            if !raw && let Some(submit) = dispatch_host_key(&extensions, &keymaps) {
+                // A key callback can enqueue an edit. Apply it before accepting another key.
+                raw = submit || process_host_actions(&extensions, reedline, byte_oriented);
+            }
             submitted_raw.store(raw, std::sync::atomic::Ordering::Relaxed);
             if raw {
                 reedline::HostEditAction::SubmitRaw
@@ -686,7 +689,7 @@ fn take_input_restart(
         return reedline::HostEditAction::Continue;
     };
     if state.round != Some(request.round)
-        || (!matches!(request.draft, RestartDraft::Keep) && request.input != state.version)
+        || request.input.is_some_and(|input| input != state.version)
     {
         drop(state);
         let _ = request.response.send(UpdateStatus::Stale);
@@ -699,6 +702,10 @@ fn take_input_restart(
     let keep_draft = match request.draft {
         RestartDraft::Keep => true,
         RestartDraft::Clear => false,
+        RestartDraft::MoveCursor { cursor } => {
+            move_host_cursor(reedline, cursor);
+            true
+        }
         RestartDraft::Replace { text, cursor } => {
             reedline.set_host_buffer(text, cursor);
             true
@@ -721,18 +728,28 @@ fn take_host_key(
 fn dispatch_host_key(
     extensions: &SessionExtensions,
     keymaps: &tokio::sync::Mutex<edit_mode::BindingMaps>,
-) -> bool {
-    if let Some((version, handler)) = take_host_key(keymaps)
-        && version == extensions.active_config_version()
-        && let Some(edit) = extensions.edit_snapshot()
-    {
-        match handler(&edit) {
-            Ok(KeyDecision::SubmitRaw) => return version == extensions.active_config_version(),
-            Ok(KeyDecision::Resume) => {}
-            Err(error) => tracing::debug!("interactive key handler failed: {error}"),
-        }
+) -> Option<bool> {
+    let (version, handler) = take_host_key(keymaps)?;
+    if version != extensions.active_config_version() {
+        return None;
     }
-    false
+    let edit = extensions.edit_snapshot()?;
+    Some(match handler(&edit) {
+        Ok(KeyDecision::SubmitRaw) => version == extensions.active_config_version(),
+        Ok(KeyDecision::Resume) => false,
+        Err(error) => {
+            tracing::debug!("interactive key handler failed: {error}");
+            false
+        }
+    })
+}
+
+fn move_host_cursor(reedline: &mut reedline::Reedline, cursor: usize) {
+    reedline.dismiss_host_completions();
+    reedline.run_edit_commands(&[reedline::EditCommand::MoveToPosition {
+        position: cursor,
+        select: false,
+    }]);
 }
 
 fn process_host_actions(
@@ -750,6 +767,13 @@ fn process_host_actions(
             continue;
         }
         let applied = match request.action {
+            EditAction::MoveCursor { cursor } => state.snapshot.as_ref().is_some_and(|snapshot| {
+                let valid = snapshot.text.is_char_boundary(cursor);
+                if valid {
+                    move_host_cursor(reedline, cursor);
+                }
+                valid
+            }),
             EditAction::Replace { text, cursor } if text.is_char_boundary(cursor) => {
                 reedline.dismiss_host_completions();
                 reedline.set_host_buffer(text, cursor);
@@ -1025,6 +1049,60 @@ mod tests {
         );
         assert_eq!(applied.try_recv().ok(), Some(UpdateStatus::Applied));
         assert_eq!(reedline.host_buffer(), ("猫X".to_owned(), "猫".len()));
+        Ok(())
+    }
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn revision_guard_applies_to_restarts_that_keep_the_draft()
+    -> Result<(), crate::session::HostError> {
+        use crate::session::{EditRequest, HostError};
+
+        let extensions = SessionExtensions::with_input_config_snapshots();
+        let mut reedline = reedline::Reedline::create();
+        let round = InputRoundId(extensions.id(), 1);
+        {
+            let mut editor = extensions.editor();
+            editor.round = Some(round);
+            editor.wake = Some(std::sync::Arc::new(|| {}));
+            publish_edit(&mut editor, &reedline, false);
+            drop(editor);
+        }
+        let (active, before) = extensions
+            .input_round_snapshot()
+            .ok_or_else(|| HostError("missing input round snapshot".to_owned()))?;
+        let EditRequest::Queued(mut pending) =
+            extensions.request_input_restart_at(active, before.version, RestartDraft::Keep)
+        else {
+            return Err(HostError("restart was not queued".to_owned()));
+        };
+        reedline.set_host_buffer("new text".to_owned(), 3);
+        publish_edit(&mut extensions.editor(), &reedline, false);
+        assert_eq!(
+            take_input_restart(&extensions, &mut reedline),
+            reedline::HostEditAction::Continue
+        );
+        assert_eq!(pending.try_recv().ok(), Some(UpdateStatus::Stale));
+        assert!(matches!(
+            extensions.request_input_restart_at(active, before.version, RestartDraft::Keep),
+            EditRequest::Rejected(UpdateStatus::Stale)
+        ));
+        let (round, current) = extensions
+            .input_round_snapshot()
+            .ok_or_else(|| HostError("missing current input round snapshot".to_owned()))?;
+        let EditRequest::Queued(mut moved) = extensions.request_input_restart_at(
+            round,
+            current.version,
+            RestartDraft::MoveCursor { cursor: 0 },
+        ) else {
+            return Err(HostError("cursor move was not queued".to_owned()));
+        };
+        assert_eq!(
+            take_input_restart(&extensions, &mut reedline),
+            reedline::HostEditAction::Restart { keep_draft: true }
+        );
+        assert_eq!(moved.try_recv().ok(), Some(UpdateStatus::Applied));
+        assert_eq!(reedline.host_buffer(), ("new text".to_owned(), 0));
         Ok(())
     }
 
