@@ -88,3 +88,8 @@ fn get_current_user_groups() -> Result<Vec<uzers::Group>, error::Error> {
     let groups = uzers::get_user_groups(&username, gid).unwrap_or_default();
     Ok(groups)
 }
+
+pub(crate) fn has_elevated_ids() -> bool {
+    uzers::get_current_uid() != uzers::get_effective_uid()
+        || uzers::get_current_gid() != uzers::get_effective_gid()
+}

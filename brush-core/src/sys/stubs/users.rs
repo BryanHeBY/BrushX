@@ -48,3 +48,7 @@ pub(crate) fn get_all_users() -> Result<Vec<String>, error::Error> {
 pub(crate) fn get_all_groups() -> Result<Vec<String>, error::Error> {
     Ok(vec![])
 }
+
+pub(crate) const fn has_elevated_ids() -> bool {
+    false
+}

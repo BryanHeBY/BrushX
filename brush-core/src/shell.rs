@@ -100,6 +100,10 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// Shell aliases.
     aliases: HashMap<String, String>,
 
+    /// Whether login-shell logout processing has started.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    logout_started: bool,
+
     /// The status of the last completed command.
     last_exit_status: u8,
 
@@ -191,6 +195,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             options: self.options.clone(),
             jobs: jobs::JobManager::new(),
             aliases: self.aliases.clone(),
+            logout_started: self.logout_started,
             last_exit_status: self.last_exit_status,
             last_exit_status_change_count: self.last_exit_status_change_count,
             last_pipeline_statuses: self.last_pipeline_statuses.clone(),

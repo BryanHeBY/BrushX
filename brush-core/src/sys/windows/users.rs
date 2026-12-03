@@ -84,3 +84,7 @@ pub(crate) fn get_all_groups() -> Result<Vec<String>, error::Error> {
     // TODO(windows): implement some version of this for Windows
     Ok(vec![])
 }
+
+pub(crate) const fn has_elevated_ids() -> bool {
+    false
+}

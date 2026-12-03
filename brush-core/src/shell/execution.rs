@@ -21,27 +21,6 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         params
     }
 
-    pub(super) async fn source_if_exists(
-        &mut self,
-        path: impl AsRef<Path>,
-        params: &ExecutionParameters,
-    ) -> Result<bool, error::Error> {
-        let path = path.as_ref();
-        if path.exists() {
-            // TODO(startup): an `exit` in a startup file should end the shell, but
-            // `load_config` has no way to tell its caller to stop; until it does, the
-            // file's result is dropped. Tracked by the compat case "exit in an rc file
-            // ends the shell".
-            let _ = self
-                .source_script(path, std::iter::empty::<String>(), params)
-                .await?;
-            Ok(true)
-        } else {
-            tracing::debug!("skipping non-existent file: {}", path.display());
-            Ok(false)
-        }
-    }
-
     /// Source the given file as a shell script, returning the execution result.
     ///
     /// # Arguments

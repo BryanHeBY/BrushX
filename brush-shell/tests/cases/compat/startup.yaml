@@ -1,0 +1,71 @@
+name: "Shell startup and logout"
+cases:
+  - name: "BASH_ENV expands a startup filename in noninteractive mode"
+    env:
+      BASH_ENV: '$STARTUP_NAME'
+      STARTUP_NAME: 'startup file'
+    args: ["-c", 'printf "command=%s arg=%s\n" "$STARTUP_MARK" "$1"', "zero", "one"]
+    test_files:
+      - path: "startup file"
+        contents: |
+          STARTUP_MARK=loaded
+          printf 'startup=%s\n' "$1"
+  - name: "empty BASH_ENV has no effect"
+    env:
+      BASH_ENV: ""
+    args: ["-c", "echo ran"]
+  - name: "BASH_ENV is independent of --noprofile in a login shell"
+    env:
+      BASH_ENV: "startup"
+    args: ["-l", "-c", "echo command"]
+    test_files:
+      - path: "startup"
+        contents: |
+          echo startup
+  - name: "an exit from BASH_ENV skips the main command and invokes the EXIT trap"
+    env:
+      BASH_ENV: "startup"
+    args: ["-c", "echo unexpected"]
+    test_files:
+      - path: "startup"
+        contents: |
+          trap 'echo "trap=$?"' EXIT
+          exit 19
+  - name: "POSIX interactive shells expand ENV even with --norc"
+    env:
+      ENV: '$STARTUP_NAME'
+      STARTUP_NAME: "startup"
+      BASH_ENV: "wrong"
+    args: ["--posix", "-i", "-c", 'echo "command=$STARTUP_MARK"']
+    ignore_stderr: true
+    test_files:
+      - path: "startup"
+        contents: |
+          STARTUP_MARK=ENV
+      - path: "wrong"
+        contents: |
+          echo unexpected
+  - name: "POSIX noninteractive shells omit both environment startup files"
+    env:
+      ENV: "startup"
+      BASH_ENV: "startup"
+    args: ["--posix", "-c", "echo command"]
+    test_files:
+      - path: "startup"
+        contents: |
+          echo unexpected
+  - name: "explicit login exit runs logout before EXIT and preserves status"
+    home_dir: "home"
+    args: ["-l", "-c", "trap 'echo trap=$?' EXIT; false; exit 37"]
+    test_files:
+      - path: "home/.bash_logout"
+        contents: |
+          echo "logout=$?"
+          false
+  - name: "noninteractive login command completion skips logout"
+    home_dir: "home"
+    args: ["-l", "-c", "trap 'echo trap=$?' EXIT; false"]
+    test_files:
+      - path: "home/.bash_logout"
+        contents: |
+          echo unexpected

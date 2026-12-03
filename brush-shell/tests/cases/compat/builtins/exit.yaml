@@ -92,7 +92,6 @@ cases:
       echo "next line: $?"
 
   - name: "logout outside a login shell fails"
-    known_failure: true # TODO(logout): brush reports logout as unimplemented (status 99)
     ignore_stderr: true
     stdin: |
       logout
@@ -101,7 +100,6 @@ cases:
       echo "logout -Z: $?"
 
   - name: "exit in an rc file ends the shell"
-    known_failure: true # TODO(startup): an exit in a startup file doesn't end the shell
     removed_default_args: ["--norc"]
     ignore_stderr: true # an interactive shell prompts on stderr
     args: ["--rcfile", "exitrc", "-i"]

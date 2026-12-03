@@ -374,7 +374,12 @@ async fn run_in_shell(
     }
 
     // Load profile and rc files as appropriate.
-    initialize_shell(shell_ref, &args).await?;
+    if let Some(result) = initialize_shell(shell_ref, &args).await? {
+        let mut shell = shell_ref.lock().await;
+        shell.set_last_exit_status(result.exit_code.into());
+        shell.on_exit().await?;
+        return Ok(shell.last_exit_status());
+    }
 
     // If a command was specified via -c, then run that command and then exit. Its result
     // is also the shell's last exit status, which is what's returned below for every mode.
@@ -415,7 +420,7 @@ async fn run_in_shell(
 async fn initialize_shell(
     shell_ref: &brush_interactive::ShellRef<impl brush_core::ShellExtensions>,
     args: &CommandLineArgs,
-) -> Result<(), brush_interactive::ShellError> {
+) -> Result<Option<brush_core::ExecutionResult>, brush_interactive::ShellError> {
     // Compute desired profile-loading behavior.
     let profile = if args.no_profile {
         brush_core::ProfileLoadBehavior::Skip
@@ -436,7 +441,9 @@ async fn initialize_shell(
     // Deliberately load the inputrc *after* the startup files: an rc file may export a new
     // INPUTRC, and the first prompt must use it. A `bind` call inside the rc loads it on
     // demand, before applying the rc's own bindings.
-    shell.load_config(&profile, &rc).await?;
+    if let Some(result) = shell.load_config_for_invocation(&profile, &rc).await? {
+        return Ok(Some(result));
+    }
     if shell.options().interactive
         && !args.no_editing
         && args.will_read_commands_from_stdin()
@@ -446,7 +453,7 @@ async fn initialize_shell(
     }
     drop(shell);
 
-    Ok(())
+    Ok(None)
 }
 
 /// Instantiates a shell from command-line arguments. Does *not* run any code in the shell.

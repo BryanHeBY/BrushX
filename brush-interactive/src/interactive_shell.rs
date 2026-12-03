@@ -205,7 +205,12 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let ended = shell.end_interactive_session();
 
         if announce_exit && !crate::hangup::requested() {
-            let _ = writeln!(shell.stderr(), "exit");
+            let message = if shell.options().login_shell {
+                "logout"
+            } else {
+                "exit"
+            };
+            let _ = writeln!(shell.stderr(), "{message}");
         }
 
         // Run on-exit operations (including an EXIT trap) before saving, so history changes the
@@ -300,6 +305,12 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                     drop(shell);
                 }
                 InteractiveExecutionResult::Eof => {
+                    let mut shell = self.shell.lock().await;
+                    if shell.options().interactive && !crate::hangup::requested() {
+                        let status = shell.last_exit_status();
+                        let status = shell.run_login_logout(status).await;
+                        shell.set_last_exit_status(status);
+                    }
                     break Ok(());
                 }
             }

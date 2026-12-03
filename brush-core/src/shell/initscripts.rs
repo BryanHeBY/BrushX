@@ -1,8 +1,8 @@
 //! Init script support for shells.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::{Shell, error, extensions, interp};
+use crate::{ExecutionParameters, ExecutionResult, Shell, error, extensions, interp, sys};
 
 /// Behavior for loading profile files.
 #[derive(Default)]
@@ -54,8 +54,26 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         profile_behavior: &ProfileLoadBehavior,
         rc_behavior: &RcLoadBehavior,
     ) -> Result<(), error::Error> {
-        self.load_config_files(profile_behavior, rc_behavior)
+        self.load_config_for_invocation(profile_behavior, rc_behavior)
             .await?;
+        Ok(())
+    }
+
+    /// Loads startup files and history for a shell invocation.
+    ///
+    /// A returned result requests termination from within a startup file.
+    /// Callers should run exit handling and skip the main command source in that case.
+    pub async fn load_config_for_invocation(
+        &mut self,
+        profile_behavior: &ProfileLoadBehavior,
+        rc_behavior: &RcLoadBehavior,
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        if let Some(result) = self
+            .load_config_files(profile_behavior, rc_behavior)
+            .await?
+        {
+            return Ok(Some(result));
+        }
 
         // As bash does, skip the file if startup files already added entries (e.g. via
         // `history -s`). Do NOT fail if we can't load history.
@@ -71,99 +89,194 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             let _ = self.load_startup_history();
         }
 
-        Ok(())
+        Ok(None)
     }
 
     async fn load_config_files(
         &mut self,
         profile_behavior: &ProfileLoadBehavior,
         rc_behavior: &RcLoadBehavior,
-    ) -> Result<(), error::Error> {
+    ) -> Result<Option<ExecutionResult>, error::Error> {
         let mut params = self.default_exec_params();
         params.process_group_policy = interp::ProcessGroupPolicy::SameProcessGroup;
+        let login = self.options.login_shell;
+        let interactive = self.options.interactive;
+        let sh_mode = self.options.sh_mode;
+        let posix = self.options.posix_mode;
+        let privileged = self.options.real_effective_uid_mismatch;
 
-        if self.options.login_shell {
-            // --noprofile means skip this.
-            if matches!(profile_behavior, ProfileLoadBehavior::Skip) {
-                return Ok(());
-            }
-
-            //
-            // Source the system profile if it exists.
-            //
-            // Next source the first of these that exists and is readable (if any):
-            //     * ~/.bash_profile
-            //     * ~/.bash_login
-            //     * ~/.profile
-            //
-            if let Some(system_profile) = crate::sys::fs::get_system_profile_path() {
-                self.source_if_exists(system_profile, &params).await?;
-            }
-            if let Some(home_path) = self.home_dir() {
-                if self.options.sh_mode {
-                    self.source_if_exists(home_path.join(".profile").as_path(), &params)
-                        .await?;
-                } else {
-                    if !self
-                        .source_if_exists(home_path.join(".bash_profile").as_path(), &params)
-                        .await?
-                    {
-                        if !self
-                            .source_if_exists(home_path.join(".bash_login").as_path(), &params)
-                            .await?
-                        {
-                            self.source_if_exists(home_path.join(".profile").as_path(), &params)
-                                .await?;
-                        }
-                    }
-                }
-            }
-        } else {
-            if self.options.interactive {
-                match rc_behavior {
-                    _ if self.options.sh_mode => (),
-                    RcLoadBehavior::Skip => (),
-                    RcLoadBehavior::LoadCustom(rc_file) => {
-                        // If an explicit rc file is provided, source it.
-                        self.source_if_exists(rc_file, &params).await?;
-                    }
-                    RcLoadBehavior::LoadDefault => {
-                        //
-                        // Otherwise, for non-login interactive shells, load in this order:
-                        //
-                        //     system rc file (e.g. /etc/bash.bashrc on Unix)
-                        //     ~/.bashrc
-                        //
-                        if let Some(system_rc) = crate::sys::fs::get_system_rc_path() {
-                            self.source_if_exists(system_rc, &params).await?;
-                        }
-                        if let Some(home_path) = self.home_dir() {
-                            self.source_if_exists(home_path.join(".bashrc").as_path(), &params)
-                                .await?;
-                            self.source_if_exists(home_path.join(".brushrc").as_path(), &params)
-                                .await?;
-                        }
-                    }
-                }
-            } else {
-                let env_var_name = if self.options.sh_mode {
-                    "ENV"
-                } else {
-                    "BASH_ENV"
-                };
-
-                if self.env.is_set(env_var_name) {
-                    //
-                    // TODO(well-known-vars): look at $ENV/BASH_ENV; source its expansion if that
-                    // file exists
-                    //
-                    return error::unimp(
-                        "load config from $ENV/BASH_ENV for non-interactive, non-login shell",
-                    );
-                }
-            }
+        if sys::users::has_elevated_ids() {
+            return Ok(None);
         }
 
-        Ok(())
+        if login
+            && (!posix || sh_mode)
+            && !profile_behavior.skip()
+            && let Some(result) = self.load_profiles(sh_mode, &params).await?
+        {
+            return Ok(Some(result));
+        }
+
+        if interactive && (sh_mode || posix) {
+            if !privileged {
+                return self.load_environment_file("ENV", &params).await;
+            }
+        } else if interactive && !login {
+            return self.load_rc(rc_behavior, true, &params).await;
+        } else if !interactive && !privileged && !sh_mode && !posix {
+            if !login && !rc_behavior.skip() && self.is_remote_command(&params) {
+                return self.load_rc(rc_behavior, false, &params).await;
+            }
+            return self.load_environment_file("BASH_ENV", &params).await;
+        }
+
+        Ok(None)
+    }
+
+    async fn load_profiles(
+        &mut self,
+        sh_mode: bool,
+        params: &ExecutionParameters,
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        if let Some(path) = sys::fs::get_system_profile_path()
+            && let Some(result) = self.source_startup_file(path, params).await?
+            && result.is_exit()
+        {
+            return Ok(Some(result));
+        }
+        let Some(home) = self.home_dir() else {
+            return Ok(None);
+        };
+        let names: &[_] = if sh_mode {
+            &[".profile"]
+        } else {
+            &[".bash_profile", ".bash_login", ".profile"]
+        };
+        for name in names {
+            if let Some(result) = self.source_startup_file(&home.join(name), params).await? {
+                return Ok(result.is_exit().then_some(result));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn load_rc(
+        &mut self,
+        behavior: &RcLoadBehavior,
+        include_brushrc: bool,
+        params: &ExecutionParameters,
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        match behavior {
+            RcLoadBehavior::Skip => Ok(None),
+            RcLoadBehavior::LoadCustom(path) => Ok(self
+                .source_startup_file(path, params)
+                .await?
+                .filter(ExecutionResult::is_exit)),
+            RcLoadBehavior::LoadDefault => {
+                if let Some(path) = sys::fs::get_system_rc_path()
+                    && let Some(result) = self.source_startup_file(path, params).await?
+                    && result.is_exit()
+                {
+                    return Ok(Some(result));
+                }
+                if let Some(home) = self.home_dir() {
+                    if let Some(result) = self
+                        .source_startup_file(&home.join(".bashrc"), params)
+                        .await?
+                        && result.is_exit()
+                    {
+                        return Ok(Some(result));
+                    }
+                    if include_brushrc {
+                        return Ok(self
+                            .source_startup_file(&home.join(".brushrc"), params)
+                            .await?
+                            .filter(ExecutionResult::is_exit));
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    async fn load_environment_file(
+        &mut self,
+        name: &str,
+        params: &ExecutionParameters,
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        let Some(value) = self
+            .env_str(name)
+            .filter(|value| !value.is_empty())
+            .map(std::borrow::Cow::into_owned)
+        else {
+            return Ok(None);
+        };
+        let path = self.basic_expand_string(params, value).await?;
+        if path.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .source_startup_file(Path::new(&path), params)
+            .await?
+            .filter(ExecutionResult::is_exit))
+    }
+
+    fn is_remote_command(&self, params: &ExecutionParameters) -> bool {
+        self.options.command_string_mode
+            && self
+                .env_str("SHLVL")
+                .and_then(|level| level.parse::<u32>().ok())
+                == Some(1)
+            && (self.env.is_set("SSH_CLIENT")
+                || self.env.is_set("SSH2_CLIENT")
+                || self.env.is_set("SSH_CONNECTION")
+                || params
+                    .try_stdin(self)
+                    .as_ref()
+                    .is_some_and(sys::network::is_connected_socket))
+    }
+
+    async fn source_startup_file(
+        &mut self,
+        path: &Path,
+        params: &ExecutionParameters,
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        match self
+            .source_script(path, std::iter::empty::<String>(), params)
+            .await
+        {
+            Ok(result) => Ok(Some(result)),
+            Err(err) if matches!(err.kind(), error::ErrorKind::FailedSourcingFile(_, _)) => {
+                if let error::ErrorKind::FailedSourcingFile(_, io) = err.kind()
+                    && io.kind() != std::io::ErrorKind::NotFound
+                {
+                    let _ = self.display_error(&mut params.stderr(self), &err);
+                }
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Runs a login shell's logout file once on explicit exit or interactive EOF.
+    ///
+    /// The incoming exit status is used unless the file itself exits the shell.
+    /// A cloned subshell never runs the login shell's logout file.
+    pub async fn run_login_logout(&mut self, status: u8) -> u8 {
+        if !self.options.login_shell || self.is_subshell() || self.logout_started {
+            return status;
+        }
+        self.logout_started = true;
+
+        let Some(home) = self.home_dir() else {
+            return status;
+        };
+        let mut params = self.default_exec_params();
+        params.process_group_policy = interp::ProcessGroupPolicy::SameProcessGroup;
+        let path = home.join(".bash_logout");
+        match self.source_startup_file(&path, &params).await {
+            Ok(Some(result)) if result.is_exit() => result.exit_code.into(),
+            _ => status,
+        }
     }
 }

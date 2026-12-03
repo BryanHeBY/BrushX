@@ -1,3 +1,5 @@
+use std::io::Write as _;
+
 use brush_core::{ExecutionControlFlow, ExecutionResult, builtins};
 
 /// Exit the shell.
@@ -7,9 +9,24 @@ pub(crate) struct ExitCommand {
     /// The exit code to return.
     #[arg(positional, allow_negative_numbers)]
     code: Option<i64>,
+
+    #[arg(skip)]
+    logout_usage_error: Option<builtins::UsageError>,
 }
 
-brush_winnow_args_adapter::impl_parse_args!(ExitCommand);
+brush_winnow_args_adapter::impl_parse_args!(
+    ExitCommand,
+    parse = |invocation: builtins::Invocation<'_>| {
+        let logout = invocation.name() == "logout";
+        match brush_winnow_args_adapter::__private::parse::<ExitCommand>(invocation) {
+            Err(error) if logout => Ok(ExitCommand {
+                code: None,
+                logout_usage_error: Some(error),
+            }),
+            result => result,
+        }
+    }
+);
 
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExitCommand {
     type Error = brush_core::Error;
@@ -18,6 +35,18 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExitCommand {
         self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
+        if context.command_name == "logout" && !context.shell.options().login_shell {
+            writeln!(context.stderr(), "logout: not login shell: use `exit'")?;
+            return Ok(ExecutionResult::general_error());
+        }
+        if let Some(error) = self.logout_usage_error {
+            if error.is_help() {
+                writeln!(context.stdout(), "{error}")?;
+            } else {
+                writeln!(context.stderr(), "{error}")?;
+            }
+            return Ok(brush_core::ExecutionExitCode::InvalidUsage.into());
+        }
         #[expect(clippy::cast_sign_loss)]
         let code_8bit = if let Some(code_32bit) = &self.code {
             (code_32bit & 0xFF) as u8
@@ -25,7 +54,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExitCommand {
             context.shell.last_exit_status()
         };
 
-        let mut result = ExecutionResult::new(code_8bit);
+        let status = context.shell.run_login_logout(code_8bit).await;
+        let mut result = ExecutionResult::new(status);
         result.next_control_flow = ExecutionControlFlow::ExitShell;
 
         Ok(result)

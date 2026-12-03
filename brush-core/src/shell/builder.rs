@@ -262,6 +262,7 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             options: options::RuntimeOptions::default(),
             jobs: jobs::JobManager::default(),
             aliases: HashMap::default(),
+            logout_started: false,
             last_exit_status: 0,
             last_exit_status_change_count: 0,
             last_pipeline_statuses: vec![0],
