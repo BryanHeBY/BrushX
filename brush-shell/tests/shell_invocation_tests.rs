@@ -93,3 +93,26 @@ fn native_script_path_and_invalid_text_arguments_do_not_panic() -> anyhow::Resul
     assert_eq!(output.stdout, b"");
     Ok(())
 }
+
+#[test]
+fn invalid_startup_filename_is_reported_before_the_command_runs() -> anyhow::Result<()> {
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("brush"))
+        .env_clear()
+        .env("BASH_ENV", "${MISSING:?missing startup filename}")
+        .args([
+            "--no-config",
+            "--noprofile",
+            "--norc",
+            "-e",
+            "-c",
+            "echo command:$?",
+        ])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"command:1\n");
+    assert!(
+        String::from_utf8(output.stderr)?.contains("missing startup filename"),
+        "missing the startup filename diagnostic"
+    );
+    Ok(())
+}

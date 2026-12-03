@@ -211,3 +211,27 @@ cases:
       - path: "home/startup"
         contents: |
           echo home-path
+  - name: "BASH_ENV filename expansion failure continues the main command"
+    env:
+      BASH_ENV: '${MISSING:?missing startup filename}'
+    args: ["-e", "-c", 'echo "command=$?"']
+    ignore_stderr: true # The diagnostic prefix varies with the shell.
+  - name: "BASH_ENV arithmetic expansion failure leaves the status visible"
+    env:
+      BASH_ENV: '$((1 / 0))'
+    args: ["-c", 'echo "command=$?"']
+    ignore_stderr: true # Arithmetic diagnostic wording differs.
+  - name: "POSIX ENV filename expansion failure continues the main command"
+    env:
+      ENV: '${MISSING:?missing startup filename}'
+    args: ["--posix", "-i", "-c", 'echo "command=$?"']
+    ignore_stderr: true # Bash may also issue job control diagnostics.
+  - name: "BASH_ENV retains filename substitution status"
+    env:
+      BASH_ENV: '$(exit 19)'
+    args: ["-c", 'echo "command=$?"']
+  - name: "POSIX ENV preserves status after filename substitution"
+    env:
+      ENV: '$(exit 19)'
+    args: ["--posix", "-i", "-c", 'echo "command=$?"']
+    ignore_stderr: true # Bash may issue job control diagnostics.

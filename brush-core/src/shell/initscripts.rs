@@ -217,7 +217,25 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         else {
             return Ok(None);
         };
-        let path = crate::expansion::expand_startup_filename(self, params, &value).await?;
+        let previous_status = self.last_exit_status();
+        let path = match crate::expansion::expand_startup_filename(self, params, &value).await {
+            Ok(path) => path,
+            Err(err) => {
+                if let Some(result) = err.expansion_control_flow()
+                    && result.is_exit()
+                {
+                    return Ok(Some(result));
+                }
+                let _ = self.display_error(&mut params.stderr(self), &err);
+                self.set_last_exit_status(1);
+                return Ok(None);
+            }
+        };
+        // POSIX ENV does not retain the status of a filename command
+        // substitution. BASH_ENV exposes it to the file and main command.
+        if name == "ENV" && self.last_exit_status() != previous_status {
+            self.set_last_exit_status(previous_status);
+        }
         if path.is_empty() {
             return Ok(None);
         }
