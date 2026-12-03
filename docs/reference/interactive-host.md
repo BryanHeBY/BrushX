@@ -126,6 +126,18 @@ Interactive providers and handlers are synchronous and run without a held
 `ShellRef` lock. Host implementations can schedule slower work elsewhere and
 send back a versioned update.
 
+## Restarting an editor round
+
+With Reedline, use `input_round` to obtain the round ID and
+`request_input_restart` to queue a restart for that ID. The returned receiver
+reports whether the editing thread accepted the request. `RestartDraft::Keep`
+keeps the latest text and cursor. `Clear` and `Replace { text, cursor }` require
+the draft version from the time of the request. A replacement cursor is a
+zero-based UTF-8 byte offset into the new text. A concurrent submission or a
+later round makes the request stale. A restart opens a new editor round with
+the existing Bash prompt, including any continuation prompt already expanded. It emits
+`InputRestarted` and skips command dispatch.
+
 ## Runtime builtin registration
 
 Use `Shell::builtins_mut().register_host_commands` to install a group of
@@ -158,6 +170,7 @@ Inspect `InputBackend::extension_capabilities` for the active backend.
 | Edit snapshots and versioned actions | Yes | | |
 | Explicit raw submit and host keys | Yes | | |
 | Host styles and completion transforms | Yes, style requires color | | |
+| Restart an active editor round | Yes | | |
 
 The live editor does not expose input-area screen coordinates. In byte-oriented
 Readline mode, the adapter omits the selection and reports the cursor in the

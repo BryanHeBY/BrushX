@@ -11,7 +11,10 @@ mod zsh_hooks;
 pub use zsh_hooks::init as init_zsh_style_hooks;
 
 mod input_backend;
-pub use input_backend::{InputBackend, InputCapabilities, InteractivePrompt, ReadResult};
+pub use input_backend::{
+    EditorReadOptions, EditorReadResult, InputBackend, InputCapabilities, InteractivePrompt,
+    ReadResult,
+};
 
 mod options;
 pub use options::{HistoryNavigationDedup, UIOptions};

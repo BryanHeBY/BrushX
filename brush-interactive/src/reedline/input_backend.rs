@@ -5,10 +5,14 @@ use reedline::MenuBuilder;
 
 use super::{completer, edit_mode, highlighter, history, readline, validator};
 use crate::session::{
-    ConfigVersion, EditAction, EditSnapshot, InputSource, KeyDecision, KeyHandler, PromptOverride,
-    SessionExtensions, SessionSnapshot, SubmissionMetadata, UpdateStatus,
+    ConfigVersion, EditAction, EditSnapshot, InputRoundId, InputSource, KeyDecision, KeyHandler,
+    PromptOverride, RestartDraft, SessionExtensions, SessionSnapshot, SubmissionMetadata,
+    UpdateStatus,
 };
-use crate::{InputBackend, ReadResult, ShellError, input_backend::InteractivePrompt, refs};
+use crate::{
+    EditorReadOptions, EditorReadResult, InputBackend, ReadResult, ShellError,
+    input_backend::InteractivePrompt, refs,
+};
 
 /// Represents an interactive shell capable of taking commands from standard input
 /// and reporting results to standard output and standard error streams.
@@ -264,6 +268,7 @@ impl InputBackend for ReedlineInputBackend {
             highlight_styles: self.allow_color,
             completion: true,
             host_keys: true,
+            restart_input: true,
         }
     }
 
@@ -290,14 +295,14 @@ impl InputBackend for ReedlineInputBackend {
         prompt: InteractivePrompt,
         lazy_continuation: bool,
     ) -> Result<ReadResult, ShellError> {
-        self.read_with_host(
-            shell,
-            prompt,
+        let mut options = EditorReadOptions {
             lazy_continuation,
-            None,
-            PromptOverride::default(),
+            ..EditorReadOptions::default()
+        };
+        finished_read(
+            self.read_with_host(shell, prompt, &mut options, None, false)
+                .await?,
         )
-        .await
     }
 
     async fn read_line_in_session(
@@ -308,7 +313,31 @@ impl InputBackend for ReedlineInputBackend {
         snapshot: &SessionSnapshot,
         provided: PromptOverride,
     ) -> Result<ReadResult, ShellError> {
-        self.read_with_host(shell, prompt, lazy_continuation, Some(snapshot), provided)
+        let mut options = EditorReadOptions {
+            lazy_continuation,
+            ..EditorReadOptions::default()
+        };
+        finished_read(
+            self.read_with_host(
+                shell,
+                prompt,
+                &mut options,
+                Some((snapshot, provided)),
+                false,
+            )
+            .await?,
+        )
+    }
+
+    async fn read_editor_round(
+        &mut self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+        options: &mut EditorReadOptions,
+        snapshot: &SessionSnapshot,
+        provided: PromptOverride,
+    ) -> Result<EditorReadResult, ShellError> {
+        self.read_with_host(shell, prompt, options, Some((snapshot, provided)), true)
             .await
     }
 
@@ -327,18 +356,25 @@ impl InputBackend for ReedlineInputBackend {
     }
 }
 
+fn finished_read(result: EditorReadResult) -> Result<ReadResult, ShellError> {
+    match result {
+        EditorReadResult::Finished(read) => Ok(read),
+        EditorReadResult::Restart => Err(ShellError::UnexpectedInputFailure),
+    }
+}
+
 impl ReedlineInputBackend {
     async fn read_with_host(
         &mut self,
         shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
         prompt: InteractivePrompt,
-        lazy_continuation: bool,
-        snapshot: Option<&SessionSnapshot>,
-        provided: PromptOverride,
-    ) -> Result<ReadResult, ShellError> {
+        editor_read: &mut EditorReadOptions,
+        host_prompt: Option<(&SessionSnapshot, PromptOverride)>,
+        allow_restart: bool,
+    ) -> Result<EditorReadResult, ShellError> {
         self.submission = None;
         if crate::hangup::requested() {
-            return Ok(ReadResult::Eof);
+            return Ok(EditorReadResult::Finished(ReadResult::Eof));
         }
 
         let (options, raw_input) =
@@ -349,10 +385,11 @@ impl ReedlineInputBackend {
             });
         }
         let Some(reedline) = &mut self.reedline else {
-            return Ok(ReadResult::Eof);
+            return Ok(EditorReadResult::Finished(ReadResult::Eof));
         };
         configure_editor(reedline, &self.terminal_input, &options, raw_input);
         let _terminal_modes = TerminalModes::enter(&options).map_err(ShellError::InputError)?;
+        let lazy_continuation = editor_read.lazy_continuation;
         let expand_continuation = || {
             tokio::task::block_in_place(|| {
                 tokio::runtime::Handle::current().block_on(prompt.continuation(
@@ -362,24 +399,28 @@ impl ReedlineInputBackend {
                 ))
             })
         };
-        let host = self.extensions.as_ref().zip(snapshot).map(|session| {
-            let provided = std::sync::Arc::new(std::sync::Mutex::new(provided));
-            let submitted_raw = install_host_hook(
-                reedline,
-                &self.keymaps,
-                &self.readline_session,
-                options.byte_oriented,
-                session,
-                &provided,
-            );
-            (provided, session.0, submitted_raw)
-        });
+        let host =
+            self.extensions
+                .as_ref()
+                .zip(host_prompt)
+                .map(|(extensions, (snapshot, provided))| {
+                    let provided = std::sync::Arc::new(std::sync::Mutex::new(provided));
+                    let submitted_raw = install_host_hook(
+                        reedline,
+                        &self.keymaps,
+                        &self.readline_session,
+                        options.byte_oriented,
+                        (extensions, snapshot, allow_restart),
+                        &provided,
+                    );
+                    (provided, extensions, submitted_raw)
+                });
         let prompt = super::prompt::ReadlinePrompt {
             prompt: &prompt,
             options: &options,
             keymaps: &self.keymaps,
             expand_continuation: &expand_continuation,
-            continuation: std::cell::RefCell::new(None),
+            continuation: std::cell::RefCell::new(editor_read.continuation.take().map(Ok)),
             lazy_continuation,
             host_prompt: host
                 .as_ref()
@@ -392,50 +433,69 @@ impl ReedlineInputBackend {
         let raw = host
             .as_ref()
             .is_some_and(|(_, _, flag)| flag.load(std::sync::atomic::Ordering::Relaxed));
-        if let Some(extensions) = &self.extensions {
-            reedline.set_host_edit_hook(None);
-            reedline.capture_submit_cursor(false);
-            let mut state = extensions.editor();
-            let cursor = reedline.take_submit_cursor();
-            self.submission = cursor.map(|cursor| {
-                SubmissionMetadata::new(
-                    if raw {
-                        InputSource::Raw
-                    } else {
-                        InputSource::Enter
-                    },
-                    state.version,
-                    cursor,
-                )
-            });
-            state.end_read();
-        }
+        self.submission = self
+            .extensions
+            .as_ref()
+            .and_then(|extensions| finish_host_read(reedline, extensions, raw));
         if host.is_some() {
             // The last frame and any unhandled key belong to the read that just ended.
             let styles = std::mem::take(&mut *crate::session::lock(&self.frame_styles));
             let key = take_host_key(&self.keymaps);
             drop((styles, key));
         }
-        match signal {
-            Ok(reedline::Signal::Success(s)) => Ok(ReadResult::Input(s)),
-            Ok(reedline::Signal::CtrlC(_)) => Ok(ReadResult::Interrupted),
-            Ok(reedline::Signal::CtrlD) => Ok(ReadResult::Eof),
-            Ok(reedline::Signal::ContinuationAborted) => Err(prompt.continuation_error()),
-            Ok(reedline::Signal::HostCommand(cmd)) if cmd == RELOAD_INPUTRC => {
-                let command = options
-                    .init_file
-                    .as_ref()
-                    .and_then(|path| path.to_str())
-                    .map_or_else(String::new, |path| {
-                        format!("builtin bind -f {}", brush_core::escape::single_quote(path))
-                    });
-                Ok(ReadResult::BoundCommand(command))
-            }
-            Ok(reedline::Signal::ExternalBreak(_)) => Ok(ReadResult::Eof),
-            Ok(reedline::Signal::HostCommand(cmd)) => Ok(ReadResult::BoundCommand(cmd)),
-            Ok(_) => Err(ShellError::UnexpectedInputFailure),
-            Err(err) => Err(ShellError::InputError(err)),
+        if matches!(signal, Ok(reedline::Signal::RestartInput)) {
+            editor_read.continuation = prompt.continuation.into_inner().and_then(Result::ok);
+            return Ok(EditorReadResult::Restart);
         }
+        map_editor_signal(signal, prompt).map(EditorReadResult::Finished)
+    }
+}
+
+fn finish_host_read(
+    reedline: &mut reedline::Reedline,
+    extensions: &SessionExtensions,
+    raw: bool,
+) -> Option<SubmissionMetadata> {
+    reedline.set_host_edit_hook(None);
+    reedline.capture_submit_cursor(false);
+    let mut state = extensions.editor();
+    let submission = reedline.take_submit_cursor().map(|cursor| {
+        let source = if raw {
+            InputSource::Raw
+        } else {
+            InputSource::Enter
+        };
+        SubmissionMetadata::new(source, state.version, cursor)
+    });
+    state.end_read();
+    drop(state);
+    submission
+}
+
+fn map_editor_signal(
+    signal: std::io::Result<reedline::Signal>,
+    prompt: super::prompt::ReadlinePrompt<'_>,
+) -> Result<ReadResult, ShellError> {
+    match signal {
+        Ok(reedline::Signal::Success(s)) => Ok(ReadResult::Input(s)),
+        Ok(reedline::Signal::CtrlC(_)) => Ok(ReadResult::Interrupted),
+        Ok(reedline::Signal::CtrlD) => Ok(ReadResult::Eof),
+        Ok(reedline::Signal::ContinuationAborted) => Err(prompt.continuation_error()),
+        Ok(reedline::Signal::HostCommand(cmd)) if cmd == RELOAD_INPUTRC => {
+            let command = prompt
+                .options
+                .init_file
+                .as_ref()
+                .and_then(|path| path.to_str())
+                .map_or_else(String::new, |path| {
+                    format!("builtin bind -f {}", brush_core::escape::single_quote(path))
+                });
+            Ok(ReadResult::BoundCommand(command))
+        }
+        Ok(reedline::Signal::ExternalBreak(_)) => Ok(ReadResult::Eof),
+        Ok(reedline::Signal::HostCommand(cmd)) => Ok(ReadResult::BoundCommand(cmd)),
+        Ok(_) => Err(ShellError::UnexpectedInputFailure),
+        Err(err) => Err(ShellError::InputError(err)),
     }
 }
 
@@ -505,16 +565,20 @@ fn install_host_hook(
     keymaps: &std::sync::Arc<tokio::sync::Mutex<edit_mode::BindingMaps>>,
     readline_session: &readline::Session,
     byte_oriented: bool,
-    session: (&SessionExtensions, &SessionSnapshot),
+    session: (&SessionExtensions, &SessionSnapshot, bool),
     provided: &std::sync::Arc<std::sync::Mutex<PromptOverride>>,
 ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
     let submitted_raw = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
-        let (extensions, snapshot) = session;
+        let (extensions, snapshot, allow_restart) = session;
         let repaint = reedline.repaint_signal();
         let mut state = extensions.editor();
         let wake = repaint.clone();
         state.wake = Some(std::sync::Arc::new(move || wake.request_repaint()));
+        if allow_restart {
+            state.next_round += 1;
+            state.round = Some(InputRoundId(extensions.id(), state.next_round));
+        }
         publish_edit(&mut state, reedline, byte_oriented);
         drop(state);
 
@@ -525,7 +589,7 @@ fn install_host_hook(
         let keymaps = keymaps.clone();
         let readline_session = readline_session.clone();
         let submitted_raw = submitted_raw.clone();
-        reedline.set_host_edit_hook(Some(Box::new(move |reedline| {
+        reedline.set_host_edit_action_hook(Some(Box::new(move |reedline| {
             let version = crate::session::lock(&provided).version;
             if version != extensions.active_config_version() {
                 let mut new_prompt = extensions.prompt(&snapshot);
@@ -540,10 +604,45 @@ fn install_host_hook(
             let raw = process_host_actions(&extensions, reedline, byte_oriented)
                 || dispatch_host_key(&extensions, &keymaps);
             submitted_raw.store(raw, std::sync::atomic::Ordering::Relaxed);
-            raw
+            if raw {
+                reedline::HostEditAction::SubmitRaw
+            } else {
+                take_input_restart(&extensions, reedline)
+            }
         })));
     }
     submitted_raw
+}
+
+fn take_input_restart(
+    extensions: &SessionExtensions,
+    reedline: &mut reedline::Reedline,
+) -> reedline::HostEditAction {
+    let mut state = extensions.editor();
+    let Some(request) = state.restart.take() else {
+        return reedline::HostEditAction::Continue;
+    };
+    if state.round != Some(request.round)
+        || (!matches!(request.draft, RestartDraft::Keep) && request.input != state.version)
+    {
+        drop(state);
+        let _ = request.response.send(UpdateStatus::Stale);
+        return reedline::HostEditAction::Continue;
+    }
+    state.end_read();
+    drop(state);
+    // The old round is closed. Install a replacement on the editing thread
+    // before Reedline clears its transient state and opens the next round.
+    let keep_draft = match request.draft {
+        RestartDraft::Keep => true,
+        RestartDraft::Clear => false,
+        RestartDraft::Replace { text, cursor } => {
+            reedline.set_host_buffer(text, cursor);
+            true
+        }
+    };
+    let _ = request.response.send(UpdateStatus::Applied);
+    reedline::HostEditAction::Restart { keep_draft }
 }
 
 fn take_host_key(
@@ -739,6 +838,132 @@ fn compose_key_bindings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn restart_validates_the_round_and_the_target_draft() -> Result<(), crate::session::HostError> {
+        use crate::session::{EditRequest, HostError};
+
+        let extensions = SessionExtensions::with_input_config_snapshots();
+        let mut reedline = reedline::Reedline::create();
+        let round = InputRoundId(extensions.id(), 1);
+        {
+            let mut editor = extensions.editor();
+            editor.round = Some(round);
+            editor.wake = Some(std::sync::Arc::new(|| {}));
+            publish_edit(&mut editor, &reedline, false);
+            drop(editor);
+        }
+        let EditRequest::Queued(mut clear) =
+            extensions.request_input_restart(round, RestartDraft::Clear)
+        else {
+            return Err(HostError("clear request was not queued".to_owned()));
+        };
+        reedline.set_host_buffer("new text".to_owned(), 3);
+        publish_edit(&mut extensions.editor(), &reedline, false);
+        assert_eq!(
+            take_input_restart(&extensions, &mut reedline),
+            reedline::HostEditAction::Continue
+        );
+        assert_eq!(clear.try_recv().ok(), Some(UpdateStatus::Stale));
+        assert_eq!(reedline.host_buffer(), ("new text".to_owned(), 3));
+
+        let EditRequest::Queued(mut keep) =
+            extensions.request_input_restart(round, RestartDraft::Keep)
+        else {
+            return Err(HostError("keep request was not queued".to_owned()));
+        };
+        assert_eq!(
+            take_input_restart(&extensions, &mut reedline),
+            reedline::HostEditAction::Restart { keep_draft: true }
+        );
+        assert_eq!(keep.try_recv().ok(), Some(UpdateStatus::Applied));
+        assert!(matches!(
+            extensions.request_input_restart(round, RestartDraft::Keep),
+            EditRequest::Rejected(UpdateStatus::Stale)
+        ));
+
+        let next = InputRoundId(extensions.id(), 2);
+        {
+            let mut editor = extensions.editor();
+            editor.round = Some(next);
+            editor.wake = Some(std::sync::Arc::new(|| {}));
+        }
+        let EditRequest::Queued(mut pending) = extensions.request_input_restart(
+            next,
+            RestartDraft::Replace {
+                text: "replacement".to_owned(),
+                cursor: 0,
+            },
+        ) else {
+            return Err(HostError("replacement was not queued".to_owned()));
+        };
+        // A normal submission ends the round before the host request is consumed.
+        extensions.editor().end_read();
+        assert_eq!(pending.try_recv().ok(), Some(UpdateStatus::Stale));
+        assert_eq!(
+            take_input_restart(&extensions, &mut reedline),
+            reedline::HostEditAction::Continue
+        );
+        assert_eq!(reedline.host_buffer(), ("new text".to_owned(), 3));
+        Ok(())
+    }
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn restart_replacement_checks_the_cursor_and_draft_revision()
+    -> Result<(), crate::session::HostError> {
+        use crate::session::{EditRequest, HostError};
+
+        let extensions = SessionExtensions::with_input_config_snapshots();
+        let mut reedline = reedline::Reedline::create();
+        let round = InputRoundId(extensions.id(), 1);
+        reedline.set_host_buffer("new text".to_owned(), 3);
+        {
+            let mut editor = extensions.editor();
+            editor.round = Some(round);
+            editor.wake = Some(std::sync::Arc::new(|| {}));
+            publish_edit(&mut editor, &reedline, false);
+            drop(editor);
+        }
+        let replacement = RestartDraft::Replace {
+            text: "猫X".to_owned(),
+            cursor: "猫".len(),
+        };
+        let invalid = RestartDraft::Replace {
+            text: "猫X".to_owned(),
+            cursor: 1,
+        };
+        assert!(matches!(
+            extensions.request_input_restart(round, invalid),
+            EditRequest::Rejected(UpdateStatus::Failed)
+        ));
+        let EditRequest::Queued(mut stale) =
+            extensions.request_input_restart(round, replacement.clone())
+        else {
+            return Err(HostError("replacement was not queued".to_owned()));
+        };
+        reedline.set_host_buffer("new text".to_owned(), 4);
+        publish_edit(&mut extensions.editor(), &reedline, false);
+        assert_eq!(
+            take_input_restart(&extensions, &mut reedline),
+            reedline::HostEditAction::Continue
+        );
+        assert_eq!(stale.try_recv().ok(), Some(UpdateStatus::Stale));
+        assert_eq!(reedline.host_buffer(), ("new text".to_owned(), 4));
+
+        let EditRequest::Queued(mut applied) = extensions.request_input_restart(round, replacement)
+        else {
+            return Err(HostError("replacement was not queued".to_owned()));
+        };
+        assert_eq!(
+            take_input_restart(&extensions, &mut reedline),
+            reedline::HostEditAction::Restart { keep_draft: true }
+        );
+        assert_eq!(applied.try_recv().ok(), Some(UpdateStatus::Applied));
+        assert_eq!(reedline.host_buffer(), ("猫X".to_owned(), "猫".len()));
+        Ok(())
+    }
 
     #[test]
     #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]

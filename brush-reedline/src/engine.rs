@@ -1,3 +1,5 @@
+//! Runs Reedline edit sessions and coordinates input events, history, and painting.
+
 use std::{
     collections::{HashMap, VecDeque},
     ffi::{OsStr, OsString},
@@ -371,7 +373,7 @@ pub struct Reedline {
     // Callback function that is called periodically while waiting for input.
     // Useful for processing external events (e.g., GUI updates) during idle time.
     idle_callback: Option<Box<dyn FnMut() + Send>>,
-    host_edit_hook: Option<HostEditHook>,
+    host_edit_hook: Option<HostEditActionHook>,
     capture_submit_cursor: bool,
     submit_cursor: Option<usize>,
 }
@@ -630,6 +632,23 @@ fn is_pasted_newline(event: &Event) -> bool {
 /// A callback running between input events with access to the active editor.
 /// Return true to submit the current buffer without multiline validation.
 pub type HostEditHook = Box<dyn FnMut(&mut Reedline) -> bool + Send>;
+
+/// An action requested by a host on the editing thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostEditAction {
+    /// Continue reading keys.
+    Continue,
+    /// Submit the draft without multiline validation.
+    SubmitRaw,
+    /// Reopen the editor at the same screen position.
+    Restart {
+        /// Retain the draft and its cursor on the next read.
+        keep_draft: bool,
+    },
+}
+
+/// Callback for hosts that need to submit or restart an editor read.
+pub type HostEditActionHook = Box<dyn FnMut(&mut Reedline) -> HostEditAction + Send>;
 
 impl Reedline {
     /// Create a new [`Reedline`] engine with a local [`History`] that is not synchronized to a file:
@@ -1474,6 +1493,19 @@ impl Reedline {
     /// Installs a callback invoked on the editing thread between input events.
     /// A true return submits the current text without multiline validation.
     pub fn set_host_edit_hook(&mut self, hook: Option<HostEditHook>) {
+        self.host_edit_hook = hook.map(|mut hook| {
+            Box::new(move |editor: &mut Self| {
+                if hook(editor) {
+                    HostEditAction::SubmitRaw
+                } else {
+                    HostEditAction::Continue
+                }
+            }) as HostEditActionHook
+        });
+    }
+
+    /// Installs the host action callback, replacing any previous host edit hook.
+    pub fn set_host_edit_action_hook(&mut self, hook: Option<HostEditActionHook>) {
         self.host_edit_hook = hook;
     }
 
@@ -1558,7 +1590,12 @@ impl Reedline {
         } else {
             buffer.floor_char_boundary(cursor.min(buffer.len()))
         };
-        if current == buffer {
+        // A lossy view of byte-oriented input can equal the replacement even
+        // when its original bytes differ.
+        if current == buffer
+            && (!self.byte_oriented
+                || crate::byte_buffer::encode(&buffer) == self.editor.get_buffer())
+        {
             if current_cursor != cursor {
                 self.run_edit_commands(&[EditCommand::MoveToPosition {
                     position: cursor,
@@ -1714,10 +1751,27 @@ impl Reedline {
             }
 
             if let Some(mut hook) = self.host_edit_hook.take() {
-                let submit = hook(self);
+                let action = hook(self);
                 self.host_edit_hook = Some(hook);
-                if submit && let EventStatus::Exits(signal) = self.submit_buffer(prompt)? {
-                    return Ok(signal);
+                match action {
+                    HostEditAction::Continue => {}
+                    HostEditAction::SubmitRaw => {
+                        if let EventStatus::Exits(signal) = self.submit_buffer(prompt)? {
+                            return Ok(signal);
+                        }
+                    }
+                    HostEditAction::Restart { keep_draft } => {
+                        self.input_mode = InputMode::Regular;
+                        self.last_render_snapshot = None;
+                        self.suspended_state = Some(self.painter.state_before_suspension());
+                        self.dismiss_host_completions();
+                        if !keep_draft {
+                            self.set_host_buffer(String::new(), 0);
+                        }
+                        self.editor.clear_selection();
+                        self.editor.reset_undo_stack();
+                        return Ok(Signal::RestartInput);
+                    }
                 }
             }
 
@@ -4414,6 +4468,19 @@ mod tests {
     use rstest::rstest;
     use std::borrow::Cow;
     use std::path::Path;
+
+    #[test]
+    fn host_replacement_updates_lossy_byte_oriented_text() {
+        let mut reedline = Reedline::create();
+        reedline.set_byte_oriented(true);
+        reedline.run_edit_commands(&[EditCommand::InsertChar(crate::byte_buffer::encode_byte(
+            0xff,
+        ))]);
+        assert_eq!(reedline.host_buffer(), ("�".to_owned(), 1));
+
+        reedline.set_host_buffer("�".to_owned(), "�".len());
+        assert_eq!(reedline.host_buffer(), ("�".to_owned(), "�".len()));
+    }
 
     fn seam_engine(edit_mode: Box<dyn EditMode>) -> Reedline {
         let mut rl = Reedline::create().with_edit_mode(edit_mode);

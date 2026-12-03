@@ -7,13 +7,13 @@ use std::time::{Instant, SystemTime};
 
 use crate::session::{
     CommandId, CommandResult, CommandReturn, CommandStart, InputConfigScope, InputSource,
-    SessionEvent, SessionExtensions, Submission, SubmissionDecision,
+    SessionEvent, SessionExtensions, SessionSnapshot, Submission, SubmissionDecision,
 };
 
-use crate::InputBackend;
 use crate::InteractivePrompt;
 use crate::ReadResult;
 use crate::ShellError;
+use crate::{EditorReadOptions, EditorReadResult, InputBackend};
 
 /// Result of an interactive execution.
 pub enum InteractiveExecutionResult {
@@ -391,48 +391,19 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         });
         drop(shell);
 
-        // Keep the captured contributions alive after the editor returns so
-        // submission uses the same configuration as the prompt and key bindings.
-        let input_config = match &self.extensions {
-            Some(extensions) => extensions.begin_input_config()?,
-            None => None,
-        };
-        let read = if let Some((extensions, snapshot)) =
-            self.extensions.as_ref().zip(snapshot.as_ref())
-        {
-            let mut provided = extensions.prompt(snapshot);
-            let prefix = self.terminal_integration.pre_prompt();
-            if !prefix.is_empty() {
-                provided.decoration = Some((
-                    format!(
-                        "{prefix}{}",
-                        self.terminal_integration.report_cwd(&snapshot.working_dir)
-                    ),
-                    self.terminal_integration.post_prompt().into_owned(),
-                ));
-            }
-            extensions.emit(SessionEvent::Reading(snapshot.clone()));
-            self.input
-                .read_line_in_session(&self.shell, prompt, lazy_continuation, snapshot, provided)
-                .await
-        } else {
-            self.input
-                .read_line_with_continuation(&self.shell, prompt, lazy_continuation)
-                .await
-        };
-
+        let read = self
+            .read_prepared_input(prompt, lazy_continuation, snapshot.as_ref())
+            .await;
         let original_prompt = snapshot.and_then(|snapshot| snapshot.original_prompt);
-        self.handle_read_result(read, input_config, original_prompt)
-            .await
+        self.handle_read_result(read, original_prompt).await
     }
 
     async fn handle_read_result(
         &mut self,
-        read: Result<ReadResult, ShellError>,
-        input_config: Option<InputConfigScope>,
+        read: Result<(ReadResult, Option<InputConfigScope>), ShellError>,
         original_prompt: Option<String>,
     ) -> Result<Option<InteractiveExecutionResult>, ShellError> {
-        let read_result = match read {
+        let (read_result, input_config) = match read {
             Err(ShellError::ShellError(err)) => {
                 if let Some(result) = err.expansion_control_flow() {
                     self.shell
@@ -472,6 +443,62 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                     .await
                     .set_last_exit_status(result.exit_code.into());
                 Ok(Some(InteractiveExecutionResult::Executed(result)))
+            }
+        }
+    }
+
+    async fn read_prepared_input(
+        &mut self,
+        prompt: InteractivePrompt,
+        lazy_continuation: bool,
+        snapshot: Option<&SessionSnapshot>,
+    ) -> Result<(ReadResult, Option<InputConfigScope>), ShellError> {
+        let Some((extensions, snapshot)) = self.extensions.as_ref().zip(snapshot) else {
+            return self
+                .input
+                .read_line_with_continuation(&self.shell, prompt, lazy_continuation)
+                .await
+                .map(|read| (read, None));
+        };
+        let prefix = self.terminal_integration.pre_prompt();
+        let decoration = (!prefix.is_empty()).then(|| {
+            (
+                format!(
+                    "{prefix}{}",
+                    self.terminal_integration.report_cwd(&snapshot.working_dir)
+                ),
+                self.terminal_integration.post_prompt().into_owned(),
+            )
+        });
+        let mut options = EditorReadOptions {
+            lazy_continuation,
+            ..EditorReadOptions::default()
+        };
+        let mut first_read = true;
+        loop {
+            // The guard also covers the final submission decision.
+            let input_config = extensions.begin_input_config()?;
+            let mut provided = extensions.prompt(snapshot);
+            provided.decoration.clone_from(&decoration);
+            if std::mem::take(&mut first_read) {
+                extensions.emit(SessionEvent::Reading(snapshot.clone()));
+            }
+            let result = self
+                .input
+                .read_editor_round(
+                    &self.shell,
+                    prompt.clone(),
+                    &mut options,
+                    snapshot,
+                    provided,
+                )
+                .await?;
+            match result {
+                EditorReadResult::Finished(read) => return Ok((read, input_config)),
+                EditorReadResult::Restart => {
+                    drop(input_config);
+                    extensions.emit(SessionEvent::InputRestarted(snapshot.clone()));
+                }
             }
         }
     }

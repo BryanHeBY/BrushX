@@ -1,3 +1,5 @@
+//! Defines input backend contracts, prompt data, and editor read results.
+
 use crate::ShellError;
 
 /// Represents an input backend for reading lines of input.
@@ -52,6 +54,23 @@ pub trait InputBackend: Send {
         self.read_line_with_continuation(shell, prompt, lazy_continuation)
     }
 
+    /// Reads one host-configured editing round. The same options survive a
+    /// restart within the outer shell prompt cycle.
+    fn read_editor_round(
+        &mut self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+        options: &mut EditorReadOptions,
+        snapshot: &crate::session::SessionSnapshot,
+        provided: crate::session::PromptOverride,
+    ) -> impl Future<Output = Result<EditorReadResult, ShellError>> {
+        async move {
+            self.read_line_in_session(shell, prompt, options.lazy_continuation, snapshot, provided)
+                .await
+                .map(EditorReadResult::Finished)
+        }
+    }
+
     /// Takes backend metadata for a preceding `ReadResult::Input`, if any.
     fn take_submission_metadata(&mut self) -> Option<crate::session::SubmissionMetadata> {
         None
@@ -91,6 +110,32 @@ pub struct InputCapabilities {
     pub completion: bool,
     /// Supports fallback host key handlers.
     pub host_keys: bool,
+    /// Can reopen an active read to apply a fresh host configuration.
+    pub restart_input: bool,
+}
+
+/// Prompt state carried across restarts within one shell read.
+#[derive(Default)]
+pub struct EditorReadOptions {
+    pub(crate) lazy_continuation: bool,
+    #[cfg(reedline_backend)]
+    pub(crate) continuation: Option<String>,
+}
+
+impl EditorReadOptions {
+    /// Whether the continuation prompt is expanded only when displayed.
+    pub const fn lazy_continuation(&self) -> bool {
+        self.lazy_continuation
+    }
+}
+
+/// A host-configured read either finishes normally or reopens the editor.
+#[non_exhaustive]
+pub enum EditorReadResult {
+    /// The editor finished this shell read.
+    Finished(ReadResult),
+    /// Reopen with fresh host contributions and the prepared shell prompt.
+    Restart,
 }
 
 /// Result of a read operation.
@@ -106,7 +151,7 @@ pub enum ReadResult {
 }
 
 /// Represents an interactive prompt.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct InteractivePrompt {
     /// Prompt to display.
     pub prompt: String,

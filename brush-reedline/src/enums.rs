@@ -1,3 +1,5 @@
+//! Defines Reedline events, edit commands, and read-loop outcomes.
+
 // The derives on `EditCommand` (strum's `From` impls in particular) are sibling
 // items, so only a module-level allow reaches them while the deprecated
 // `MoveWordRightEnd` is still defined here.
@@ -55,6 +57,9 @@ pub enum Signal {
     /// An external signal requested that `read_line()` return.
     /// Contains the current buffer contents at the time of interruption.
     ExternalBreak(String),
+
+    /// The host asked to reopen the editor without submitting its buffer.
+    RestartInput,
 
     /// The prompt provider aborted after an incomplete submission.
     ContinuationAborted,

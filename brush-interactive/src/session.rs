@@ -13,7 +13,10 @@ mod editing;
 mod recording;
 pub use contributions::*;
 pub(crate) use editing::EditorState;
-pub use editing::{CandidateId, CompletionSnapshot, EditAction, EditRequest, SubmissionMetadata};
+pub use editing::{
+    CandidateId, CompletionSnapshot, EditAction, EditRequest, InputRoundId, RestartDraft,
+    SubmissionMetadata,
+};
 use recording::EventObservers;
 pub use recording::{RecordedSessionEvent, SessionEventSubscription};
 
@@ -120,6 +123,8 @@ pub enum SessionEvent {
     Started(SessionSnapshot),
     /// Prompt preparation finished and the shell is about to read input.
     Reading(SessionSnapshot),
+    /// A host reopened the editor with the prepared prompt and the latest configuration.
+    InputRestarted(SessionSnapshot),
     /// An interactive submission is about to run.
     CommandStarted(CommandStart),
     /// The interpreter returned foreground control.
@@ -335,6 +340,49 @@ impl SessionExtensions {
     /// Returns the latest published edit state, while a supported editor is reading.
     pub fn edit_snapshot(&self) -> Option<EditSnapshot> {
         self.editor().snapshot.clone()
+    }
+
+    /// Returns the round currently accepting restart requests.
+    pub fn input_round(&self) -> Option<InputRoundId> {
+        self.editor().round
+    }
+
+    /// Queues a restart for this exact editing round. Clearing or replacing the
+    /// draft also targets the revision visible when the request is queued.
+    pub fn request_input_restart(&self, round: InputRoundId, draft: RestartDraft) -> EditRequest {
+        #[cfg(reedline_backend)]
+        {
+            if let RestartDraft::Replace { text, cursor } = &draft
+                && !text.is_char_boundary(*cursor)
+            {
+                return EditRequest::Rejected(UpdateStatus::Failed);
+            }
+            let mut editor = self.editor();
+            if editor.round != Some(round) {
+                return EditRequest::Rejected(UpdateStatus::Stale);
+            }
+            let Some(wake) = editor.wake.clone() else {
+                return EditRequest::Rejected(UpdateStatus::Unsupported);
+            };
+            if editor.restart.is_some() {
+                return EditRequest::Rejected(UpdateStatus::Failed);
+            }
+            let (response, result) = tokio::sync::oneshot::channel();
+            editor.restart = Some(editing::PendingRestart {
+                round,
+                draft,
+                input: editor.version,
+                response,
+            });
+            drop(editor);
+            wake();
+            EditRequest::Queued(result)
+        }
+        #[cfg(not(reedline_backend))]
+        {
+            let _ = (round, draft);
+            EditRequest::Rejected(UpdateStatus::Unsupported)
+        }
     }
 
     /// Returns the latest published generation for registration changes.

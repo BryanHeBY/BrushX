@@ -1,10 +1,44 @@
+//! Tracks live drafts, versioned edit requests, and editor restart requests.
+
 #[cfg(reedline_backend)]
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use tokio::sync::oneshot;
 
-use super::{CompletionCandidate, ConfigVersion, EditSnapshot, InputVersion, UpdateStatus};
+use super::{
+    CompletionCandidate, ConfigVersion, EditSnapshot, InputVersion, SessionId, UpdateStatus,
+};
+
+/// Identifies an editing round, independent of changes to its draft and configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InputRoundId(pub(crate) SessionId, pub(crate) u64);
+
+/// How to begin the new round after reopening the editor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RestartDraft {
+    /// Retain the latest draft and cursor.
+    #[default]
+    Keep,
+    /// Clear the draft if it still matches the revision at request time.
+    Clear,
+    /// Replace the draft if it still matches the revision at request time.
+    Replace {
+        /// Text to open in the new round.
+        text: String,
+        /// Cursor byte offset at a UTF-8 boundary in the new text.
+        cursor: usize,
+    },
+}
+
+#[cfg(reedline_backend)]
+pub(crate) struct PendingRestart {
+    pub(crate) round: InputRoundId,
+    pub(crate) draft: RestartDraft,
+    pub(crate) input: InputVersion,
+    pub(crate) response: oneshot::Sender<UpdateStatus>,
+}
 
 /// Extra information about a backend's most recent submission.
 #[derive(Clone, Copy, Debug)]
@@ -83,6 +117,11 @@ pub(crate) struct PendingAction {
 
 #[derive(Default)]
 pub(crate) struct EditorState {
+    pub(crate) round: Option<InputRoundId>,
+    #[cfg(reedline_backend)]
+    pub(crate) next_round: u64,
+    #[cfg(reedline_backend)]
+    pub(crate) restart: Option<PendingRestart>,
     pub(crate) snapshot: Option<EditSnapshot>,
     #[cfg(reedline_backend)]
     pub(crate) version: InputVersion,
@@ -116,9 +155,13 @@ impl EditorState {
     }
 
     pub(crate) fn end_read(&mut self) {
+        self.round = None;
         self.wake = None;
         self.snapshot = None;
         self.completions = None;
+        if let Some(restart) = self.restart.take() {
+            let _ = restart.response.send(UpdateStatus::Stale);
+        }
         for pending in self.pending.drain(..) {
             let _ = pending.response.send(UpdateStatus::Stale);
         }
