@@ -1,6 +1,6 @@
 //! Execution support for shell.
 
-use std::io::{BufRead as _, BufReader, ErrorKind as IoErrorKind};
+use std::io::{BufRead, BufReader, ErrorKind as IoErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::{
@@ -103,10 +103,24 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .map_err(|err| error::ErrorKind::FailedSourcingFile(path.to_owned(), err))?;
 
         let source_info = crate::SourceInfo::from(path.to_owned());
-        let parse_result = self.parse(opened_file);
-
-        self.run_in_script_frame(call_type, &source_info, args, parse_result, params)
-            .await
+        if matches!(call_type, callstack::ScriptCallType::Source)
+            && !self.options().print_shell_input_lines
+        {
+            let parsed = self.parse(opened_file);
+            return self
+                .run_in_script_frame(call_type, &source_info, args, parsed, params)
+                .await;
+        }
+        let mut shell = self.enter_script(call_type, &source_info, args.map(Into::into));
+        let result = shell
+            .run_input_units(
+                BufReader::new(opened_file),
+                &source_info,
+                params,
+                matches!(call_type, callstack::ScriptCallType::Run),
+            )
+            .await?;
+        Ok(finish_script_result(result))
     }
 
     fn open_script_file(
@@ -175,20 +189,85 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         parse_result: Result<P, brush_parser::ParseError>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let mut result = self
+        let result = self
             .enter_script(call_type, source_info, args.map(Into::into))
             .run_parsed_result(parse_result, source_info, params)
             .await?;
 
-        // A `return` that ended the script has been used up at the script's boundary. All
-        // other control flow is preserved.
-        if matches!(
-            result.next_control_flow,
-            ExecutionControlFlow::ReturnFromFunctionOrScript
-        ) {
-            result.next_control_flow = ExecutionControlFlow::Normal;
-        }
+        Ok(finish_script_result(result))
+    }
 
+    /// Echoes input read by the shell to standard error when verbose mode is on.
+    pub fn echo_shell_input(
+        &self,
+        text: &str,
+        params: &ExecutionParameters,
+    ) -> std::io::Result<()> {
+        if self.options().print_shell_input_lines && !text.is_empty() {
+            let mut stderr = params.stderr(self);
+            stderr.write_all(text.as_bytes())?;
+            if !text.ends_with('\n') {
+                stderr.write_all(b"\n")?;
+            }
+            stderr.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Reads complete command units from an invocation's file or command string.
+    async fn run_input_units(
+        &mut self,
+        mut reader: impl BufRead,
+        source: &SourceInfo,
+        params: &ExecutionParameters,
+        honor_onecmd: bool,
+    ) -> Result<ExecutionResult, error::Error> {
+        let mut input = String::new();
+        let mut result = ExecutionResult::new(self.last_exit_status());
+        let mut lines = 0;
+        loop {
+            let offset = input.len();
+            let eof = reader.read_line(&mut input)? == 0;
+            if eof && input.is_empty() {
+                break;
+            }
+            if !eof {
+                self.echo_shell_input(&input[offset..], params)?;
+                lines += 1;
+            }
+            let Some(parsed) = (if eof {
+                Some(self.parse_string(input.as_str()))
+            } else {
+                self.parse_input_unit(&input)
+            }) else {
+                continue;
+            };
+
+            // A blank line is an input unit for -t but does not change $?'s value.
+            if !parsed
+                .as_ref()
+                .is_ok_and(|program| program.complete_commands.is_empty())
+            {
+                let location = self.call_stack().current_frame().map_or_else(
+                    || source.clone(),
+                    |frame| {
+                        let mut location = frame.adjusted_source_info();
+                        location.source.clone_from(&source.source);
+                        location
+                    },
+                );
+                result = self.run_parsed_result(parsed, &location, params).await?;
+            }
+            if !result.is_normal_flow()
+                || eof
+                || (honor_onecmd && self.options().exit_after_one_command)
+            {
+                break;
+            }
+            self.call_stack.increment_current_line_offset(lines);
+            input.clear();
+            lines = 0;
+        }
         Ok(result)
     }
 
@@ -229,9 +308,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         // Execute the command string.
         let params = self.default_exec_params();
         let source_info = SourceInfo::from("-c");
-        let mut result = self.run_string(command, &source_info, &params).await?;
-
+        let command = command.into();
+        let result = self
+            .run_input_units(command.as_bytes(), &source_info, &params, false)
+            .await;
         self.end_command_string_mode()?;
+        let mut result = result?;
 
         // Give the shell a chance to run on-exit tasks. An `exit` there sets the shell's
         // status; a failure there doesn't change the command's outcome.
@@ -298,7 +380,6 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                     .take_while(|&&byte| byte != b'\n')
                     .any(|&byte| byte == 0);
                 if binary {
-                    use std::io::Write as _;
                     writeln!(
                         params.stderr(self),
                         "{}: cannot execute binary file",
@@ -307,7 +388,6 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                     self.script_open_failure(crate::ExecutionExitCode::CannotExecute)
                 } else {
                     let source_info = SourceInfo::from(path);
-                    let parsed = self.parse(reader);
                     let mut shell = self.enter_script(
                         callstack::ScriptCallType::Run,
                         &source_info,
@@ -316,16 +396,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                     shell
                         .call_stack
                         .set_invoked_script_name(operand.to_string_lossy().into_owned());
-                    let mut result = shell
-                        .run_parsed_result(parsed, &source_info, &params)
-                        .await?;
-                    if matches!(
-                        result.next_control_flow,
-                        ExecutionControlFlow::ReturnFromFunctionOrScript
-                    ) {
-                        result.next_control_flow = ExecutionControlFlow::Normal;
-                    }
-                    result
+                    finish_script_result(
+                        shell
+                            .run_input_units(reader, &source_info, &params, true)
+                            .await?,
+                    )
                 }
             }
             Err(err) => {
@@ -405,4 +480,15 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ) -> Result<i64, error::Error> {
         Ok(expr.eval(self)?)
     }
+}
+
+fn finish_script_result(mut result: ExecutionResult) -> ExecutionResult {
+    // A return has been used up at the script's boundary.
+    if matches!(
+        result.next_control_flow,
+        ExecutionControlFlow::ReturnFromFunctionOrScript
+    ) {
+        result.next_control_flow = ExecutionControlFlow::Normal;
+    }
+    result
 }

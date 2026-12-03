@@ -110,3 +110,48 @@ cases:
     test_files:
       - path: "script-dir/file"
         contents: ""
+  - name: "onecmd executes the first complete unit of a script"
+    args: ["-t", "units"]
+    test_files:
+      - path: "units"
+        contents: |
+          if true; then
+            echo first
+          fi
+          echo unexpected
+  - name: "onecmd stops before parsing a later malformed unit"
+    args: ["-t", "units"]
+    test_files:
+      - path: "units"
+        contents: |
+          echo first; echo same-unit
+          if
+  - name: "onecmd stops after an empty first unit"
+    args: ["-t", "units"]
+    test_files:
+      - path: "units"
+        contents: |
+          # first unit
+          echo unexpected
+  - name: "onecmd keeps reading the entire command string"
+    args:
+      - "-t"
+      - "-c"
+      - |
+        echo first
+        echo second
+  - name: "verbose is applied to input as script options change"
+    args: ["verbose-script"]
+    test_files:
+      - path: "verbose-script"
+        contents: |
+          set -v
+          echo first
+          set +v
+          echo second
+  - name: "verbose echoes noninteractive stdin"
+    args: ["-v", "-s"]
+    stdin: |
+      # text from stdin
+      printf 'first\n'
+      printf 'second\n'

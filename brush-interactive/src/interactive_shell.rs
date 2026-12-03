@@ -429,7 +429,13 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             other => other?,
         };
         match read_result {
-            ReadResult::Input(read_result) => self.submit_line(read_result, input_config).await,
+            ReadResult::Input(read_result) => {
+                {
+                    let shell = self.shell.lock().await;
+                    shell.echo_shell_input(&read_result, &shell.default_exec_params())?;
+                }
+                self.submit_line(read_result, input_config).await
+            }
             ReadResult::BoundCommand(read_result) => {
                 drop(input_config);
                 // We got a line that was bound to keybindings; execute it.

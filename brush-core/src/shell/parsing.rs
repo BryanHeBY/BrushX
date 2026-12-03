@@ -31,6 +31,37 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         parse_string_impl(&s, &self.parser_options())
     }
 
+    /// Parses a unit of line-oriented shell input. Returns `None` when further
+    /// input could complete the current command.
+    ///
+    /// At EOF, callers can use [`Self::parse_string`] to report incomplete input.
+    pub fn parse_input_unit(
+        &self,
+        text: &str,
+    ) -> Option<Result<brush_parser::ast::Program, brush_parser::ParseError>> {
+        use brush_parser::ParseError;
+
+        let parse = self.parse_string(text);
+        match &parse {
+            Err(ParseError::Tokenizing { inner, .. }) if inner.is_incomplete() => None,
+            Err(ParseError::ParsingAtEndOfInput) => None,
+            // A trailing backslash-newline is dropped by the tokenizer. Without
+            // the newline an unclosed escape tells us that the unit continues.
+            Ok(_)
+                if text.strip_suffix('\n').is_some_and(|line| {
+                    line.ends_with('\\')
+                        && matches!(
+                            self.parse_string(line),
+                            Err(ParseError::Tokenizing { inner, .. }) if inner.is_incomplete()
+                        )
+                }) =>
+            {
+                None
+            }
+            _ => Some(parse),
+        }
+    }
+
     /// Returns the options that should be used for parsing shell programs; reflects
     /// the current configuration state of the shell and may change over time.
     pub const fn parser_options(&self) -> brush_parser::ParserOptions {
