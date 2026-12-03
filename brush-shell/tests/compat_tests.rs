@@ -135,6 +135,17 @@ async fn run_compat_tests(mut options: TestOptions) -> Result<bool> {
 }
 
 fn main() -> Result<()> {
+    #[cfg(unix)]
+    {
+        // SIG_IGN survives exec. Use the same baseline for both shells even
+        // when the process that launched the test harness ignored SIGQUIT.
+        // SAFETY: SIG_DFL installs a default disposition, with no Rust handler.
+        let previous = unsafe { libc::signal(libc::SIGQUIT, libc::SIG_DFL) };
+        if previous == libc::SIG_ERR {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+
     let unparsed_args: Vec<_> = std::env::args().collect();
     let options = TestOptions::parse_from(unparsed_args);
 
