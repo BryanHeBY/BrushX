@@ -134,6 +134,13 @@ impl JobTask {
             }
         }
     }
+
+    async fn wait_for_exit(&mut self) -> Result<ExecutionResult, error::Error> {
+        match self {
+            Self::External(process) => Ok(process.wait_for_exit().await?.0),
+            Self::Internal(handle) => Ok(handle.await??),
+        }
+    }
 }
 
 enum StageWait {
@@ -257,6 +264,14 @@ impl JobManager {
             let _ = job.wait().await?;
         }
 
+        Ok(self.sweep_completed_jobs())
+    }
+
+    /// Waits for all managed jobs to exit, ignoring stop notifications.
+    pub async fn wait_all_terminated(&mut self) -> Result<Vec<Job>, error::Error> {
+        for job in &mut self.jobs {
+            let _ = job.wait_terminated().await?;
+        }
         Ok(self.sweep_completed_jobs())
     }
 
@@ -502,6 +517,28 @@ impl Job {
     /// Waits for the job to complete.
     pub async fn wait(&mut self) -> Result<ExecutionResult, error::Error> {
         self.wait_observed(None).await
+    }
+
+    /// Waits for every stage's final exit, including stages that are stopped.
+    pub async fn wait_terminated(&mut self) -> Result<ExecutionResult, error::Error> {
+        self.wait_stages_until_exit().await?;
+        self.take_result(None)
+    }
+
+    pub(crate) async fn wait_stages_until_exit(&mut self) -> Result<(), error::Error> {
+        for stage in &mut self.stages {
+            if let JobStage::Pending { task, .. } = stage {
+                match task.wait_for_exit().await {
+                    Ok(result) => *stage = JobStage::Completed(Ok(result)),
+                    Err(error) => {
+                        self.publish(ObservedJobState::Failed);
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        self.state = JobState::Done;
+        Ok(())
     }
 
     /// Waits on a foreground job and reports stops and process signals when
@@ -794,6 +831,33 @@ mod managed_tests {
                 .push(signal.to_string());
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::panic_in_result_fn, reason = "test assertions")]
+    async fn wait_for_termination_ignores_a_stop() -> Result<(), Box<dyn std::error::Error>> {
+        let (stop, stops) = tokio::sync::mpsc::unbounded_channel();
+        let (exit, exited) = tokio::sync::oneshot::channel();
+        let child = processes::ChildProcess::from_managed(
+            async move {
+                let result = exited.await.map_err(std::io::Error::other)?;
+                Ok((ExecutionResult::new(result), None))
+            },
+            stops,
+            Arc::new(Controller::default()),
+            None,
+            None,
+        );
+        let mut job = Job::new([JobTask::External(child)], String::new(), JobState::Running);
+        stop.send(20)?;
+        assert_eq!(u8::from(job.wait().await?.exit_code), 148);
+        let waiting = job.wait_terminated();
+        tokio::pin!(waiting);
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        exit.send(9)
+            .map_err(|_| std::io::Error::other("test process exited early"))?;
+        assert_eq!(u8::from(waiting.await?.exit_code), 9);
+        Ok(())
     }
 
     #[tokio::test]

@@ -33,9 +33,6 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
         self,
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
-        if self.wait_for_terminate {
-            return error::unimp("wait -f");
-        }
         if self.wait_for_first_or_next {
             return error::unimp("wait -n");
         }
@@ -52,7 +49,13 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                     if let Some(job) = context.shell.jobs_mut().resolve_job_spec(id) {
                         // Take the job's status, but not its control flow: an `exit` in a
                         // background job ends only that job.
-                        result = job.wait().await?.exit_code.into();
+                        result = if self.wait_for_terminate {
+                            job.wait_terminated().await?
+                        } else {
+                            job.wait().await?
+                        }
+                        .exit_code
+                        .into();
                     } else {
                         writeln!(
                             context.stderr(),
@@ -70,7 +73,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
             }
         } else {
             // Wait for all jobs.
-            let jobs = context.shell.jobs_mut().wait_all().await?;
+            let jobs = if self.wait_for_terminate {
+                context.shell.jobs_mut().wait_all_terminated().await?
+            } else {
+                context.shell.jobs_mut().wait_all().await?
+            };
 
             if context.shell.options().enable_job_control {
                 for job in jobs {

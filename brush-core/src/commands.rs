@@ -270,6 +270,7 @@ pub fn compose_launch_request<S: AsRef<str>, SE: extensions::ShellExtensions>(
         kill_on_drop: context.shell.options().kill_external_commands_on_drop,
         execution_id: context.params.execution_id(),
         host_owns_terminal: context.params.host_owns_terminal(),
+        in_background: context.params.in_background(),
     }
 }
 

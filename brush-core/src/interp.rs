@@ -44,6 +44,7 @@ pub struct ExecutionParameters {
     /// Whether `errexit` (exit on error) behavior should be
     /// suppressed in this execution context. Defaults to `false`.
     pub suppress_errexit: bool,
+    in_background: bool,
     reporting: Option<Arc<ExecutionReporting>>,
 }
 
@@ -60,6 +61,10 @@ struct ExecutionReporting {
 }
 
 impl ExecutionParameters {
+    pub(crate) const fn in_background(&self) -> bool {
+        self.in_background
+    }
+
     /// Reports lifecycle transitions for jobs originating from this execution.
     #[must_use]
     pub fn with_job_observer(
@@ -507,6 +512,7 @@ pub(crate) fn spawn_async_command<'a, SE: extensions::ShellExtensions>(
     // Clone the inputs.
     let mut cloned_shell = shell.clone();
     let mut cloned_params = params.clone();
+    cloned_params.in_background = true;
     if cloned_params.reporting.is_some() {
         let reporting = cloned_params.reporting_mut();
         reporting.foreground = None;
@@ -818,7 +824,9 @@ async fn wait_for_pipeline_processes_and_update_status(
         params.observe_job(&mut job);
     }
     let managed = job.managed_control();
-    let waited = if job.has_pending_stages() {
+    let waited = if params.in_background() && managed.is_some() {
+        job.wait_stages_until_exit().await.map(|()| None)
+    } else if job.has_pending_stages() {
         Box::pin(job.wait_stages(Some(params))).await
     } else {
         Ok(None)

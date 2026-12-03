@@ -171,6 +171,17 @@ impl ChildProcess {
         }
     }
 
+    /// Waits for the final exit, even when the process has stopped.
+    pub(crate) async fn wait_for_exit(
+        &mut self,
+    ) -> Result<(ExecutionResult, Option<i32>), error::Error> {
+        self.exec_future
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .await
+            .map_err(Into::into)
+    }
+
     pub(crate) fn poll(&mut self) -> Option<Result<ExecutionResult, error::Error>> {
         let checkable_future = self
             .exec_future
@@ -227,6 +238,8 @@ pub struct LaunchRequest {
     pub execution_id: Option<ExecutionId>,
     /// The host is responsible for physical terminal foreground transitions.
     pub host_owns_terminal: bool,
+    /// Whether this process is part of a shell asynchronous list or submission.
+    pub in_background: bool,
 }
 
 /// Identifies one execution across the shell and the process launcher.

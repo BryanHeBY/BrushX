@@ -255,7 +255,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
 
     /// Replaces inherited stdin, stdout and stderr for the session and returns
     /// their previous bindings. Persistent and per-command redirections win.
-    pub fn set_inherited_stdio(
+    pub const fn set_inherited_stdio(
         &mut self,
         streams: Option<[openfiles::OpenFile; 3]>,
     ) -> Option<[openfiles::OpenFile; 3]> {
