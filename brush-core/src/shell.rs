@@ -80,6 +80,10 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// Manages files opened and accessible via redirection operators.
     open_files: openfiles::OpenFiles,
 
+    /// The embedding host controls the physical terminal.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) host_owns_terminal: bool,
+
     /// The current working directory.
     working_dir: PathBuf,
 
@@ -193,6 +197,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             builtin_states: self.builtin_states.clone(),
             traps: self.traps.clone(),
             open_files: self.open_files.clone(),
+            host_owns_terminal: self.host_owns_terminal,
             working_dir: self.working_dir.clone(),
             env: self.env.clone(),
             funcs: self.funcs.clone(),
@@ -234,6 +239,13 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             depth: self.depth + 1,
             command_number: self.command_number,
         }
+    }
+}
+
+impl<SE: extensions::ShellExtensions> Shell<SE> {
+    /// Sets who controls the physical terminal and returns the previous setting.
+    pub const fn set_host_terminal(&mut self, host_owns_terminal: bool) -> bool {
+        std::mem::replace(&mut self.host_owns_terminal, host_owns_terminal)
     }
 }
 

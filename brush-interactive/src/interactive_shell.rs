@@ -6,8 +6,9 @@ use std::ops::ControlFlow;
 use std::time::{Instant, SystemTime};
 
 use crate::session::{
-    CommandId, CommandResult, CommandReturn, CommandStart, InputConfigScope, InputSource,
-    SessionEvent, SessionExtensions, SessionSnapshot, Submission, SubmissionDecision,
+    CommandId, CommandIo, CommandResult, CommandReturn, CommandStart, InputConfigScope,
+    InputSource, ResolvedSubmission, SessionEvent, SessionExtensions, SessionSnapshot, Submission,
+    SubmissionDecision,
 };
 
 use crate::InteractivePrompt;
@@ -15,6 +16,10 @@ use crate::ReadResult;
 use crate::ShellError;
 use crate::presentation::{PromptContext, PromptDefaults, RefreshReason};
 use crate::{EditorReadOptions, EditorReadResult, InputBackend};
+
+type CommandIoFuture =
+    std::pin::Pin<Box<dyn Future<Output = std::io::Result<Option<CommandIo>>> + Send>>;
+type CommandIoProvider = Box<dyn Fn(CommandStart) -> CommandIoFuture + Send + Sync>;
 
 /// Result of an interactive execution.
 pub enum InteractiveExecutionResult {
@@ -83,6 +88,8 @@ pub struct InteractiveShell<'a, IB: InputBackend, SE: brush_core::ShellExtension
     options: InteractiveOptions,
     extensions: Option<SessionExtensions>,
     command_number: u64,
+    host_owns_terminal: bool,
+    command_io: Option<CommandIoProvider>,
 }
 
 impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a, IB, SE> {
@@ -98,7 +105,26 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         input: &'a mut IB,
         options: &InteractiveOptions,
     ) -> Result<Self, ShellError> {
-        let stdin_is_terminal = std::io::stdin().is_terminal();
+        Self::create(shell, input, options, false)
+    }
+
+    /// Constructs a session whose host owns the physical terminal and terminal input.
+    /// Use an input backend that reads and renders through the host.
+    pub fn new_hosted(
+        shell: &crate::ShellRef<SE>,
+        input: &'a mut IB,
+        options: &InteractiveOptions,
+    ) -> Result<Self, ShellError> {
+        Ok(Self::create(shell, input, options, true)?.with_extensions(SessionExtensions::new()))
+    }
+
+    fn create(
+        shell: &crate::ShellRef<SE>,
+        input: &'a mut IB,
+        options: &InteractiveOptions,
+        host_owns_terminal: bool,
+    ) -> Result<Self, ShellError> {
+        let stdin_is_terminal = !host_owns_terminal && std::io::stdin().is_terminal();
 
         if let Ok(mut shell) = shell.try_lock() {
             shell.set_history_write_mode(options.history_write_mode);
@@ -128,7 +154,23 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             options: options.clone(),
             extensions: None,
             command_number: 0,
+            host_owns_terminal,
+            command_io: None,
         })
+    }
+
+    /// Prepares inherited streams after pre-execution hooks and before a command runs.
+    /// The provider can await a host service without holding the shell lock.
+    /// `None` keeps the shell's inherited streams. An error aborts the command.
+    #[must_use]
+    pub fn with_command_io<F, Fut>(mut self, provider: F) -> Self
+    where
+        F: Fn(CommandStart) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::io::Result<Option<CommandIo>>> + Send + 'static,
+    {
+        self.command_io = Some(Box::new(move |start| Box::pin(provider(start))));
+        self.extensions.get_or_insert_with(SessionExtensions::new);
+        self
     }
 
     /// Enables host integration on this interactive session. Backends may
@@ -177,6 +219,9 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let mut announce_exit = shell.options().interactive;
 
         shell.start_interactive_session()?;
+        let native_terminal = self
+            .host_owns_terminal
+            .then(|| shell.set_host_terminal(true));
         let extensions = self
             .extensions
             .clone()
@@ -193,7 +238,8 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
 
         crate::hangup::reset();
         #[cfg(unix)]
-        let hangup_watcher = std::io::stdin().is_terminal().then(Self::watch_for_hangup);
+        let hangup_watcher = (!self.host_owns_terminal && std::io::stdin().is_terminal())
+            .then(Self::watch_for_hangup);
         #[cfg(not(unix))]
         let hangup_watcher: Option<()> = None;
 
@@ -232,6 +278,9 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
 
         if let Some(extensions) = &self.extensions {
             extensions.emit(SessionEvent::Ended(extensions.snapshot(&shell)));
+        }
+        if let Some(previous) = native_terminal {
+            shell.set_host_terminal(previous);
         }
         drop(shell);
         if self.extensions.is_some() {
@@ -429,7 +478,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             ReadResult::BoundCommand(read_result) => {
                 drop(input_config);
                 // We got a line that was bound to keybindings; execute it.
-                self.execute_line(read_result, None).await.map(Some)
+                self.execute_line(read_result, None, None).await.map(Some)
             }
             ReadResult::Eof => {
                 // We're done!
@@ -554,9 +603,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
     ) -> Result<Option<InteractiveExecutionResult>, ShellError> {
         let submission = self.input.take_submission_metadata();
         let source = submission.map_or(InputSource::Enter, |metadata| metadata.source);
-        let (text, decision) = if let Some(extensions) = &self.extensions
-            && let Some(handler) = extensions.submission_handler()
-        {
+        let (text, decision, command) = if let Some(extensions) = &self.extensions {
             let mut snapshot = extensions.snapshot(&*self.shell.lock().await);
             snapshot.original_prompt = original_prompt;
             let input = Submission {
@@ -565,18 +612,36 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                 text,
                 input_version: submission.map(|metadata| metadata.version),
             };
-            let decision = handler(&input).unwrap_or_else(|error| {
-                tracing::debug!("interactive submission handler failed: {error}");
-                SubmissionDecision::Bash
+            let decision =
+                extensions
+                    .submission_handler()
+                    .map_or(SubmissionDecision::Bash, |handler| {
+                        handler(&input).unwrap_or_else(|error| {
+                            tracing::debug!("interactive submission handler failed: {error}");
+                            SubmissionDecision::Bash
+                        })
+                    });
+            let command = (!matches!(decision, SubmissionDecision::KeepEditing)).then(|| {
+                self.command_number += 1;
+                CommandId(self.command_number)
             });
-            (input.text, decision)
+            let text = input.text.clone();
+            extensions.emit(SessionEvent::SubmissionResolved(ResolvedSubmission {
+                submission: input,
+                decision,
+                command,
+            }));
+            (text, decision, command)
         } else {
-            (text, SubmissionDecision::Bash)
+            (text, SubmissionDecision::Bash, None)
         };
         // Execution can outlive the editor by an arbitrary amount of time.
         drop(input_config);
         match decision {
-            SubmissionDecision::Bash => self.execute_line(text, Some(source)).await.map(Some),
+            SubmissionDecision::Bash => self
+                .execute_line(text, Some(source), command)
+                .await
+                .map(Some),
             SubmissionDecision::Consumed => {
                 self.input.set_read_buffer(String::new(), 0);
                 Ok(None)
@@ -599,6 +664,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         &mut self,
         read_result: String,
         source: Option<InputSource>,
+        command: Option<CommandId>,
     ) -> Result<InteractiveExecutionResult, ShellError> {
         let mut shell = self.shell.lock().await;
 
@@ -618,11 +684,17 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         // need to do a few more things before executing it. A hook that exited the shell
         // stands in for the command: the line never runs, and neither does the bookkeeping
         // below, which only matters to a shell that goes on to read another line.
-        if source.is_some()
-            && let ControlFlow::Break(exit) =
-                Self::run_pre_exec_actions(&mut shell, read_result.as_str(), &self.options).await?
-        {
-            return Ok(InteractiveExecutionResult::Executed(exit));
+        if source.is_some() {
+            let pre_exec =
+                Self::run_pre_exec_actions(&mut shell, read_result.as_str(), &self.options).await;
+            if !matches!(pre_exec, Ok(ControlFlow::Continue(())))
+                && let Some((extensions, command)) = self.extensions.as_ref().zip(command)
+            {
+                extensions.emit(SessionEvent::CommandSkipped(extensions.id(), command));
+            }
+            if let ControlFlow::Break(exit) = pre_exec? {
+                return Ok(InteractiveExecutionResult::Executed(exit));
+            }
         }
 
         // Count the command's lines.
@@ -636,38 +708,55 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
 
         // Execute the command.
         let params = shell.default_exec_params();
-        let (params, process_observer) = if self.extensions.is_some() && source.is_some() {
+        let (mut params, process_observer) = if command.is_some() {
             let (params, observer) = params.observe_foreground();
             (params, Some(observer))
         } else {
             (params, None)
         };
         let source_info = brush_core::SourceInfo::from("main");
-        let observation = self
-            .extensions
-            .as_ref()
-            .zip(source)
-            .map(|(extensions, source)| {
-                self.command_number += 1;
-                let command = CommandId(self.command_number);
-                extensions.emit(SessionEvent::CommandStarted(CommandStart {
+        let observation = self.extensions.as_ref().zip(source.zip(command)).map(
+            |(extensions, (source, command))| {
+                let start = CommandStart {
                     before: extensions.snapshot(&shell),
                     command,
                     source,
                     text: read_result.clone(),
                     started_at: SystemTime::now(),
-                }));
-                (extensions, command, Instant::now())
+                };
+                extensions.emit(SessionEvent::CommandStarted(start.clone()));
+                (extensions, start, Instant::now())
+            },
+        );
+        let mut prepared = Ok(None);
+        if let Some((extensions, start, _)) = &observation {
+            params = params.with_execution_id(brush_core::processes::ExecutionId {
+                session: extensions.id().get(),
+                command: start.command.get(),
             });
-        let execution = shell.run_string(read_result, &source_info, &params).await;
-        if let Some(((extensions, command, began), process_observer)) =
+            if let Some(provider) = &self.command_io {
+                drop(shell);
+                prepared = provider(start.clone()).await;
+                shell = self.shell.lock().await;
+            }
+        }
+        let execution = match prepared {
+            Err(error) => Err(error.into()),
+            Ok(io) => {
+                if let Some(io) = io {
+                    params = params.with_inherited_stdio(io.stdin, io.stdout, io.stderr);
+                }
+                shell.run_string(read_result, &source_info, &params).await
+            }
+        };
+        if let Some(((extensions, start, began), process_observer)) =
             observation.zip(process_observer)
         {
             let elapsed = began.elapsed();
             let foreground = process_observer.snapshot();
             extensions.emit(SessionEvent::CommandReturned(CommandReturn {
                 after: extensions.snapshot(&shell),
-                command,
+                command: start.command,
                 elapsed,
                 result: match &execution {
                     Ok(result) => CommandResult::Returned {
@@ -861,6 +950,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hosted_io_runs_outside_shell_lock_and_matches_command() -> Result<(), ShellError> {
+        let shell = brush_core::Shell::builder()
+            .interactive(true)
+            .profile(brush_core::ProfileLoadBehavior::Skip)
+            .rc(brush_core::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+        let shell = std::sync::Arc::new(tokio::sync::Mutex::new(shell));
+        let provider_shell = shell.clone();
+        let mut input = SubmittedInput(Some("hosted_value=executed".to_owned()));
+        let extensions = SessionExtensions::new();
+        let mut events = extensions.subscribe(8_usize.try_into().map_err(std::io::Error::other)?);
+        InteractiveShell::new_hosted(&shell, &mut input, &InteractiveOptions::default())?
+            .with_extensions(extensions.clone())
+            .with_command_io(move |start| {
+                assert!(provider_shell.try_lock().is_ok());
+                assert_eq!(start.command.get(), 1);
+                std::future::ready(Ok(None))
+            })
+            .run_interactively()
+            .await?;
+        assert_eq!(
+            shell.lock().await.env_str("hosted_value").as_deref(),
+            Some("executed")
+        );
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+            matches!(&*event, SessionEvent::CommandReturned(returned) if returned.command.get() == 1)
+        }));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn session_reports_failure_and_survives_closed_observer() -> Result<(), ShellError> {
         let shell = brush_core::Shell::builder()
             .interactive(true)
@@ -889,6 +1010,7 @@ mod tests {
                 [
                     SessionEvent::Started(_),
                     SessionEvent::Reading(_),
+                    SessionEvent::SubmissionResolved(_),
                     SessionEvent::CommandStarted(start),
                     SessionEvent::CommandReturned(end),
                     SessionEvent::Reading(_),

@@ -160,6 +160,19 @@ pub struct LaunchRequest {
     /// Whether to kill the process if the shell drops the [`ChildProcess`] for it
     /// before it exits.
     pub kill_on_drop: bool,
+    /// Host record covering this execution, if one was set on its parameters.
+    pub execution_id: Option<ExecutionId>,
+    /// The host is responsible for physical terminal foreground transitions.
+    pub host_owns_terminal: bool,
+}
+
+/// Identifies one execution across the shell and the process launcher.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExecutionId {
+    /// Session namespace assigned by the caller.
+    pub session: u64,
+    /// Command number within that session.
+    pub command: u64,
 }
 
 /// The process group a process should run in. Platforms and

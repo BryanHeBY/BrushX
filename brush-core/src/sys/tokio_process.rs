@@ -100,7 +100,7 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
         }
         ProcessGroup::New { take_foreground } => {
             cmd.process_group(0);
-            if take_foreground {
+            if take_foreground && !command.host_owns_terminal {
                 cmd.take_foreground();
             }
         }

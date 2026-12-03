@@ -27,7 +27,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             ProcessGroupPolicy::SameProcessGroup
         };
 
-        params
+        if self.host_owns_terminal {
+            params.with_host_terminal()
+        } else {
+            params
+        }
     }
 
     /// Source the given file as a shell script, returning the execution result.

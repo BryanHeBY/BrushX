@@ -104,6 +104,13 @@ impl<SE: ShellExtensions> ExecutionContext<'_, SE> {
     pub fn iter_fds(&self) -> impl Iterator<Item = (ShellFd, openfiles::OpenFile)> {
         self.params.iter_fds(self.shell)
     }
+
+    /// Persists this invocation's redirections in its shell, as `exec` without
+    /// a program does. Temporary inherited host streams stay execution-scoped.
+    pub fn persist_redirections(&mut self) {
+        let fds = self.params.persistent_fds(self.shell);
+        self.shell.replace_open_files(fds.into_iter());
+    }
 }
 
 /// An argument to a command.
@@ -261,6 +268,8 @@ pub fn compose_launch_request<S: AsRef<str>, SE: extensions::ShellExtensions>(
         open_files: context.iter_fds().into(),
         process_group: processes::ProcessGroup::Inherit,
         kill_on_drop: context.shell.options().kill_external_commands_on_drop,
+        execution_id: context.params.execution_id(),
+        host_owns_terminal: context.params.host_owns_terminal(),
     }
 }
 
@@ -766,7 +775,7 @@ pub(crate) fn execute_external_command(
         Ok(child) => Ok(ExecutionSpawnResult::StartedProcess(child)),
         Err(spawn_err) => {
             if context.shell.options().interactive {
-                sys::terminal::move_self_to_foreground()?;
+                context.params.restore_terminal_foreground()?;
             }
 
             Err(spawn_error(context, spawn_err))

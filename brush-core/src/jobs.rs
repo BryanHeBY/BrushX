@@ -516,10 +516,19 @@ impl Job {
 
     /// Moves the job to execute in the foreground.
     pub fn move_to_foreground(&mut self) -> Result<(), error::Error> {
+        self.move_to_foreground_with_host(false)
+    }
+
+    /// Continues a foreground job with the requested physical terminal policy.
+    pub fn move_to_foreground_with_host(
+        &mut self,
+        host_owns_terminal: bool,
+    ) -> Result<(), error::Error> {
         // The job gets the terminal before it's continued, so that it doesn't find itself in the
         // background and stop again on reading from the terminal. (Without a terminal, as in a
         // script that enables job control, there's none to give it, and it's continued anyway.)
-        if let Some(pgid) = self.own_process_group()
+        if !host_owns_terminal
+            && let Some(pgid) = self.own_process_group()
             && let Err(err) = sys::terminal::move_to_foreground(pgid)
         {
             tracing::debug!(target: trace_categories::JOBS, "not giving job {} the terminal: {err}", self.id);

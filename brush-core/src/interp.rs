@@ -39,6 +39,9 @@ struct PipelineExecutionContext<'a, SE: extensions::ShellExtensions> {
 pub struct ExecutionParameters {
     /// The open files tracked by the current context.
     open_files: openfiles::OpenFiles,
+    inherited_stdio: Option<Arc<openfiles::OpenFiles>>,
+    execution_id: Option<crate::processes::ExecutionId>,
+    host_owns_terminal: bool,
     /// Policy for how to manage spawned external processes.
     pub process_group_policy: ProcessGroupPolicy,
     /// Whether `errexit` (exit on error) behavior should be
@@ -56,6 +59,67 @@ struct ExecutionReporting {
 }
 
 impl ExecutionParameters {
+    /// Substitutes the three inherited process streams for this execution only.
+    /// Shell redirections, including closed descriptors, retain precedence.
+    #[must_use]
+    pub fn with_inherited_stdio(
+        mut self,
+        stdin: OpenFile,
+        stdout: OpenFile,
+        stderr: OpenFile,
+    ) -> Self {
+        self.inherited_stdio = Some(Arc::new(openfiles::OpenFiles::from(
+            [(0, stdin), (1, stdout), (2, stderr)].into_iter(),
+        )));
+        self
+    }
+
+    /// Associates all external processes spawned in this execution with a host record.
+    #[must_use]
+    pub const fn with_execution_id(mut self, id: crate::processes::ExecutionId) -> Self {
+        self.execution_id = Some(id);
+        self
+    }
+
+    /// The host, rather than Brush, controls foreground access to the physical terminal.
+    #[must_use]
+    pub const fn with_host_terminal(mut self) -> Self {
+        self.host_owns_terminal = true;
+        self
+    }
+
+    pub(crate) const fn execution_id(&self) -> Option<crate::processes::ExecutionId> {
+        self.execution_id
+    }
+
+    /// Whether foreground transitions on the physical terminal belong to the host.
+    pub const fn host_owns_terminal(&self) -> bool {
+        self.host_owns_terminal
+    }
+
+    /// Returns the physical terminal to Brush for native execution.
+    pub fn restore_terminal_foreground(&self) -> std::io::Result<()> {
+        if self.host_owns_terminal {
+            Ok(())
+        } else {
+            sys::terminal::move_self_to_foreground()
+        }
+    }
+
+    fn resolve_inherited_file(&self, file: &OpenFile) -> OpenFile {
+        let fd = match file {
+            OpenFile::Stdin(_) => openfiles::OpenFiles::STDIN_FD,
+            OpenFile::Stdout(_) => openfiles::OpenFiles::STDOUT_FD,
+            OpenFile::Stderr(_) => openfiles::OpenFiles::STDERR_FD,
+            _ => return file.clone(),
+        };
+        self.inherited_stdio
+            .as_ref()
+            .and_then(|stdio| stdio.try_fd(fd))
+            .unwrap_or(file)
+            .clone()
+    }
+
     fn reporting_mut(&mut self) -> &mut ExecutionReporting {
         Arc::make_mut(self.reporting.get_or_insert_with(Arc::default))
     }
@@ -201,7 +265,10 @@ impl ExecutionParameters {
             openfiles::OpenFileEntry::NotSpecified => {
                 // We didn't have this fd specified one way or the other; we fallback
                 // to what's represented in the shell's open files.
-                shell.persistent_open_files().try_fd(fd).cloned()
+                shell
+                    .persistent_open_files()
+                    .try_fd(fd)
+                    .map(|file| self.resolve_inherited_file(file))
             }
         }
     }
@@ -225,19 +292,42 @@ impl ExecutionParameters {
         &self,
         shell: &Shell<impl extensions::ShellExtensions>,
     ) -> impl Iterator<Item = (ShellFd, openfiles::OpenFile)> {
+        self.collect_fds(shell, true).into_iter()
+    }
+
+    /// Descriptor table to persist for an argument-less `exec`. The temporary
+    /// host streams stay inherited unless a redirection explicitly duplicated one.
+    pub(crate) fn persistent_fds(
+        &self,
+        shell: &Shell<impl extensions::ShellExtensions>,
+    ) -> Vec<(ShellFd, OpenFile)> {
+        self.collect_fds(shell, false)
+    }
+
+    fn collect_fds(
+        &self,
+        shell: &Shell<impl extensions::ShellExtensions>,
+        resolve_stdio: bool,
+    ) -> Vec<(ShellFd, OpenFile)> {
         let our_fds = self.open_files.iter_fds();
         let shell_fds = shell
             .persistent_open_files()
             .iter_fds()
-            .filter(|(fd, _)| !self.open_files.contains_fd(*fd));
-
-        #[allow(clippy::needless_collect)]
-        let all_fds: Vec<_> = our_fds
-            .chain(shell_fds)
+            .filter(|(fd, _)| !self.open_files.contains_fd(*fd))
+            .map(|(fd, file)| {
+                (
+                    fd,
+                    if resolve_stdio {
+                        self.resolve_inherited_file(file)
+                    } else {
+                        file.clone()
+                    },
+                )
+            });
+        our_fds
             .map(|(fd, file)| (fd, file.clone()))
-            .collect();
-
-        all_fds.into_iter()
+            .chain(shell_fds)
+            .collect()
     }
 }
 
@@ -682,7 +772,7 @@ async fn wait_for_pipeline_processes_and_update_status(
         Ok(None)
     };
     let restored = if shell.options().interactive {
-        sys::terminal::move_self_to_foreground()
+        params.restore_terminal_foreground()
     } else {
         Ok(())
     };

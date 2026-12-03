@@ -265,6 +265,7 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             builtin_states: builtins::BuiltinStates::default(),
             traps: traps::TrapHandlerConfig::default(),
             open_files: openfiles::OpenFiles::default(),
+            host_owns_terminal: false,
             working_dir: PathBuf::default(),
             env: env::ShellEnvironment::default(),
             funcs: functions::FunctionEnv::default(),

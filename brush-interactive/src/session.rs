@@ -24,7 +24,7 @@ pub use recording::{RecordedSessionEvent, SessionEventSubscription};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SessionId(u64);
 
-/// Monotonically increasing command number within a session.
+/// Monotonically increasing accepted submission number within a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CommandId(pub(crate) u64);
 
@@ -86,6 +86,28 @@ pub struct CommandStart {
     pub started_at: SystemTime,
 }
 
+/// Inherited streams installed for one hosted command.
+pub struct CommandIo {
+    /// Inherited standard input.
+    pub stdin: brush_core::openfiles::OpenFile,
+    /// Inherited standard output.
+    pub stdout: brush_core::openfiles::OpenFile,
+    /// Inherited standard error.
+    pub stderr: brush_core::openfiles::OpenFile,
+}
+
+/// Result of applying the host submission policy to an editor submission.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ResolvedSubmission {
+    /// Editor text and shell context before pre-execution hooks.
+    pub submission: Submission,
+    /// Route selected for this submission.
+    pub decision: SubmissionDecision,
+    /// Accepted submission ID. Further editing does not allocate an ID.
+    pub command: Option<CommandId>,
+}
+
 /// How the interpreter returned.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -127,6 +149,10 @@ pub enum SessionEvent {
     Reading(SessionSnapshot),
     /// A host reopened the editor with the prepared prompt and the latest configuration.
     InputRestarted(SessionSnapshot),
+    /// A submission was accepted for execution, consumed, or returned to editing.
+    SubmissionResolved(ResolvedSubmission),
+    /// A pre-execution hook ended the shell or prevented the command from running.
+    CommandSkipped(SessionId, CommandId),
     /// An interactive submission is about to run.
     CommandStarted(CommandStart),
     /// The interpreter returned foreground control.

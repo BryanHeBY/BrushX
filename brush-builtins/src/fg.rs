@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use brush_core::{ExecutionResult, builtins, jobs, sys};
+use brush_core::{ExecutionResult, builtins, jobs};
 
 /// Move a specified job to the foreground.
 #[derive(winnow_args::Args)]
@@ -42,13 +42,13 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for FgCommand {
         };
 
         let waited = async {
-            job.move_to_foreground()?;
+            job.move_to_foreground_with_host(context.params.host_owns_terminal())?;
             writeln!(stdout, "{}", job.command_line)?;
             job.wait_foreground(&context.params).await
         }
         .await;
         let restored = if is_interactive {
-            sys::terminal::move_self_to_foreground()
+            context.params.restore_terminal_foreground()
         } else {
             Ok(())
         };

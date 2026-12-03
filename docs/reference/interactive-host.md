@@ -49,6 +49,15 @@ to preserve PATH lookup and the script's original dollar-zero operand.
 On Unix, script paths remain native filesystem paths through opening. The shell's
 command text and positional parameters currently require UTF-8.
 
+## Running with a host-owned terminal
+
+Use `InteractiveShell::new_hosted` when the host owns the physical terminal.
+Use `with_command_io` to supply inherited streams after the pre-execution hooks.
+The provider can await a host service without holding the shell lock. Returning
+an error aborts the command. Pipelines, explicit and persistent redirections,
+and closed descriptors still take precedence over the inherited streams.
+The `LaunchRequest::execution_id` identifies the same command to a launch backend.
+
 ## Observing execution
 
 Use `subscribe_recording` before starting the session to receive events with
@@ -59,7 +68,9 @@ closes after session cleanup. Read the count after draining it to detect a
 gap at the end, including a dropped `Ended` event. The simpler `subscribe`
 method provides the events on their own.
 
-Use the session ID and command ID to correlate start and return events. A
+`SubmissionResolved` reports the dispatcher outcome before execution. A shell
+submission rejected by pre-execution hooks has a `CommandSkipped` event.
+Use the session ID and command ID to correlate submission, start and return events. A
 record covers the foreground execution from one direct interactive submission.
 It includes the submitted text, working directory on each side of execution,
 the returned result, and elapsed monotonic time. The boundary begins after
