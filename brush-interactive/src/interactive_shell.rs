@@ -3,12 +3,11 @@
 use std::io::IsTerminal as _;
 use std::io::Write as _;
 use std::ops::ControlFlow;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use crate::session::{
-    CommandId, CommandIo, CommandResult, CommandReturn, CommandStart, InputConfigScope,
-    InputSource, ResolvedSubmission, SessionEvent, SessionExtensions, SessionSnapshot, Submission,
-    SubmissionDecision,
+    CommandId, CommandIo, CommandStart, InputConfigScope, InputSource, ResolvedSubmission,
+    SessionEvent, SessionExtensions, SessionSnapshot, Submission, SubmissionDecision,
 };
 
 use crate::InteractivePrompt;
@@ -745,14 +744,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let source_info = brush_core::SourceInfo::from("main");
         let observation = self.extensions.as_ref().zip(source.zip(command)).map(
             |(extensions, (source, command))| {
-                let start = CommandStart {
-                    before: extensions.snapshot(&shell),
-                    command,
-                    source,
-                    text: read_result.clone(),
-                    started_at: SystemTime::now(),
-                };
-                extensions.emit(SessionEvent::CommandStarted(start.clone()));
+                let start = extensions.record_command_start(&shell, command, source, &read_result);
                 (extensions, start, Instant::now())
             },
         );
@@ -789,21 +781,13 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         if let Some(((extensions, start, began), process_observer)) =
             observation.zip(process_observer)
         {
-            let elapsed = began.elapsed();
-            let foreground = process_observer.snapshot();
-            extensions.emit(SessionEvent::CommandReturned(CommandReturn {
-                after: extensions.snapshot(&shell),
-                command: start.command,
-                elapsed,
-                result: match &execution {
-                    Ok(result) => CommandResult::Returned {
-                        exit_code: result.exit_code.into(),
-                        control_flow: result.next_control_flow,
-                    },
-                    Err(_) => CommandResult::Failed,
-                },
-                foreground,
-            }));
+            extensions.record_command_return(
+                &shell,
+                start.command,
+                began.elapsed(),
+                &execution,
+                process_observer.snapshot(),
+            );
         }
         let result = match execution {
             Ok(result) => InteractiveExecutionResult::Executed(result),
@@ -946,6 +930,7 @@ impl crate::term_detection::TerminalEnvironment for HostEnvironment {
 #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
 mod tests {
     use super::*;
+    use crate::session::CommandResult;
 
     /// An input backend whose every read fails.
     struct FailingInput;

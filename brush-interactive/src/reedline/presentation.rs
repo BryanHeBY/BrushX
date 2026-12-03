@@ -25,7 +25,7 @@ pub(super) struct FramePresentation {
 }
 
 impl FramePresentation {
-    pub(super) fn request_refresh(&mut self) {
+    pub(super) const fn request_refresh(&mut self) {
         self.host_requested = true;
     }
 

@@ -833,6 +833,47 @@ impl SessionExtensions {
         }
     }
 
+    pub(crate) fn record_command_start(
+        &self,
+        shell: &brush_core::Shell<impl brush_core::ShellExtensions>,
+        command: CommandId,
+        source: InputSource,
+        text: &str,
+    ) -> CommandStart {
+        let start = CommandStart {
+            before: self.snapshot(shell),
+            command,
+            source,
+            text: text.to_owned(),
+            started_at: SystemTime::now(),
+        };
+        self.emit(SessionEvent::CommandStarted(start.clone()));
+        start
+    }
+
+    pub(crate) fn record_command_return(
+        &self,
+        shell: &brush_core::Shell<impl brush_core::ShellExtensions>,
+        command: CommandId,
+        elapsed: Duration,
+        execution: &Result<brush_core::ExecutionResult, brush_core::Error>,
+        foreground: brush_core::results::ForegroundStatus,
+    ) {
+        self.emit(SessionEvent::CommandReturned(CommandReturn {
+            after: self.snapshot(shell),
+            command,
+            elapsed,
+            result: match execution {
+                Ok(result) => CommandResult::Returned {
+                    exit_code: result.exit_code.into(),
+                    control_flow: result.next_control_flow,
+                },
+                Err(_) => CommandResult::Failed,
+            },
+            foreground,
+        }));
+    }
+
     pub(crate) fn emit(&self, event: SessionEvent) {
         lock(&self.0.observers).emit(event);
     }

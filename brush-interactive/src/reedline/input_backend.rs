@@ -411,30 +411,15 @@ impl ReedlineInputBackend {
 
         let (options, raw_input) =
             prepare_read_options(shell, &self.keymaps, &self.readline_session).await;
-        if let Some(enabled) = options.enable_bracketed_paste {
-            self.reedline = self.reedline.take().map(|reedline| {
-                reedline.use_bracketed_paste(enabled && self.allow_bracketed_paste)
-            });
-        }
+        let _terminal_modes = self.prepare_terminal_read(&options, raw_input)?;
         let Some(reedline) = &mut self.reedline else {
             return Ok(EditorReadResult::Finished(ReadResult::Eof));
         };
-        configure_editor(
-            reedline,
-            &self.terminal_input,
-            &options,
-            raw_input,
-            self.hosted,
-        );
         let theme = self
             .extensions
             .as_ref()
             .map_or_else(std::sync::Arc::default, SessionExtensions::active_theme);
         configure_theme(reedline, &self.frame_styles, &theme);
-        let _terminal_modes = (!self.hosted)
-            .then(|| TerminalModes::enter(&options))
-            .transpose()
-            .map_err(ShellError::InputError)?;
         let lazy_continuation = editor_read.lazy_continuation;
         let expand_continuation = || {
             tokio::task::block_in_place(|| {
@@ -514,6 +499,32 @@ impl ReedlineInputBackend {
             return Ok(EditorReadResult::Restart);
         }
         map_editor_signal(signal, prompt).map(EditorReadResult::Finished)
+    }
+
+    fn prepare_terminal_read(
+        &mut self,
+        options: &brush_core::ReadlineOptions,
+        raw_input: bool,
+    ) -> Result<Option<TerminalModes>, ShellError> {
+        if let Some(enabled) = options.enable_bracketed_paste {
+            self.reedline = self.reedline.take().map(|reedline| {
+                reedline.use_bracketed_paste(enabled && self.allow_bracketed_paste)
+            });
+        }
+        let Some(reedline) = &mut self.reedline else {
+            return Ok(None);
+        };
+        configure_editor(
+            reedline,
+            &self.terminal_input,
+            options,
+            raw_input,
+            self.hosted,
+        );
+        (!self.hosted)
+            .then(|| TerminalModes::enter(options))
+            .transpose()
+            .map_err(ShellError::InputError)
     }
 }
 
