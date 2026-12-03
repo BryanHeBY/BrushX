@@ -133,6 +133,33 @@ fn resume_suspended_pipeline_in_foreground() -> anyhow::Result<()> {
 
 #[test_with::executable(sh, sleep)]
 #[test]
+fn ctrl_c_interrupts_wait_for_a_stopped_job() -> anyhow::Result<()> {
+    let mut session = start_shell_session()?;
+    session.expect_prompt()?;
+    session.send_line("sh -c 'echo ready-$((1 + 1)); exec sleep 10'")?;
+    session.expect("ready-2")?;
+    session.suspend()?;
+    session.expect("Stopped")?;
+    session.expect_prompt()?;
+
+    session.send_line("printf 'wait-%s\\n' started; wait -f -p completed %1; echo unexpected")?;
+    session.expect("wait-started")?;
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    session.interrupt()?;
+    session.expect_prompt()?;
+    let status = session.exec_output("printf '%s:%s\\n' \"$?\" \"${completed-unset}\"")?;
+    assert_eq!(status.trim(), "130:unset");
+    let jobs = session.exec_output("jobs -s")?;
+    assert!(jobs.contains("Stopped"));
+
+    session.send_line("kill -KILL %1; wait -f %1")?;
+    session.expect_prompt()?;
+    session.exit()?;
+    Ok(())
+}
+
+#[test_with::executable(sh, sleep)]
+#[test]
 fn resume_suspended_pipeline_after_its_leader_exits() -> anyhow::Result<()> {
     let mut session = start_shell_session()?;
     session.expect_prompt()?;

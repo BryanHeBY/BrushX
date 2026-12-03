@@ -98,7 +98,6 @@ cases:
       echo "status: $?"
 
   - name: "$! names the last background job's process"
-    known_failure: true # TODO(jobs): a background job isn't tied to its processes, so `$!` is empty
     stdin: |
       sleep 0.1 &
       if [ -n "$!" ] && kill -0 "$!"; then echo "running"; fi
@@ -143,7 +142,6 @@ cases:
       echo "x=$x"
 
   - name: "A program can signal a job by its $!"
-    known_failure: true # Deliberate (docs/reference/signals.md, "Known differences"): a job's $! is an ID of the shell's own, which no process has
     ignore_stderr: true
     stdin: |
       sleep 0.3 &

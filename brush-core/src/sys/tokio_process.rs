@@ -93,6 +93,9 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
     cmd.inject_fds(open_files.iter_fds().map(|(fd, file)| (fd, file.clone())))
         .map_err(std::io::Error::other)?;
 
+    if command.in_background && matches!(command.process_group, ProcessGroup::Inherit) {
+        commands::ignore_background_interrupts(&mut cmd);
+    }
     match command.process_group {
         ProcessGroup::Inherit => {}
         ProcessGroup::Join(pgid) => {

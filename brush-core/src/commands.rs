@@ -752,13 +752,12 @@ pub(crate) async fn execute_external_command(
     );
 
     // Set up process group state.
+    let take_foreground = child_stdin_is_terminal && !context.params.in_background();
     request.process_group = if new_pg {
-        if child_stdin_is_terminal && context.shell.options().external_cmd_leads_session {
+        if take_foreground && context.shell.options().external_cmd_leads_session {
             processes::ProcessGroup::NewSession
         } else {
-            processes::ProcessGroup::New {
-                take_foreground: child_stdin_is_terminal,
-            }
+            processes::ProcessGroup::New { take_foreground }
         }
     } else if let Some(pgid) = process_group_id {
         // We need to join an established process group.

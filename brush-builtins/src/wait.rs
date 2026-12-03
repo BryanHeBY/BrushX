@@ -1,26 +1,30 @@
 use std::io::Write;
 
-use brush_core::{ExecutionExitCode, ExecutionResult, builtins, error};
+use brush_core::env::{EnvironmentLookup, EnvironmentScope};
+use brush_core::jobs::{WaitFor, WaitOutcome};
+use brush_core::{
+    ExecutionContext, ExecutionExitCode, ExecutionResult, Shell, builtins, variables,
+};
+use brush_parser::word::Parameter;
 
 /// Wait for jobs to terminate.
 #[derive(winnow_args::Args)]
 #[arg(disable_help_short, disable_version_flag, disable_help_subcommand)]
 pub(crate) struct WaitCommand {
-    /// Wait for specified job to terminate (instead of change status).
+    /// Wait for a job to terminate, even if it stops.
     #[arg(short = 'f')]
     wait_for_terminate: bool,
 
-    /// Wait for a single job to change status; if jobs are specified, waits for
-    /// the first to change status, and otherwise waits for the next change.
+    /// Wait for any one job to complete.
     #[arg(short = 'n')]
-    wait_for_first_or_next: bool,
+    wait_for_next: bool,
 
-    /// Name of variable to receive the job ID of the job whose status is indicated.
+    /// Name of the variable to receive the completed job's identifier.
     #[arg(short = 'p', value_name = "VAR_NAME")]
-    variable_to_receive_id: Option<String>,
+    result_variable: Option<String>,
 
     /// Process IDs or job specs to wait for.
-    #[arg(positional)]
+    #[arg(positional, stop_flags)]
     ids: Vec<String>,
 }
 
@@ -31,61 +35,192 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
 
     async fn execute(
         self,
-        context: brush_core::ExecutionContext<'_, SE>,
+        mut context: ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
-        if self.wait_for_first_or_next {
-            return error::unimp("wait -n");
-        }
-        if self.variable_to_receive_id.is_some() {
-            return error::unimp("wait -p");
-        }
-
-        let mut result = ExecutionResult::success();
-
-        if !self.ids.is_empty() {
-            for id in &self.ids {
-                if id.starts_with('%') {
-                    // It's a job spec.
-                    if let Some(job) = context.shell.jobs_mut().resolve_job_spec(id) {
-                        // Take the job's status, but not its control flow: an `exit` in a
-                        // background job ends only that job.
-                        result = if self.wait_for_terminate {
-                            job.wait_terminated().await?
-                        } else {
-                            job.wait().await?
+        let variable = match self.result_variable.as_deref() {
+            Some(name) => match WaitVariable::prepare(context.shell, name) {
+                Ok(variable) => Some(variable),
+                Err(error) => {
+                    match error.kind() {
+                        brush_core::ErrorKind::ReadonlyVariable => {
+                            writeln!(
+                                context.stderr(),
+                                "wait: {name}: cannot unset: readonly variable"
+                            )?;
                         }
-                        .exit_code
-                        .into();
-                    } else {
-                        writeln!(
-                            context.stderr(),
-                            "{}: no such job: {}",
-                            context.command_name,
-                            id
-                        )?;
-
-                        result = ExecutionExitCode::GeneralError.into();
+                        brush_core::ErrorKind::InvalidVariableName(_) => {
+                            writeln!(context.stderr(), "wait: {error}")?;
+                        }
+                        _ => writeln!(context.stderr(), "wait: {name}: {error}")?,
                     }
-                } else {
-                    // It's a process ID.
-                    return error::unimp("wait with process IDs");
+                    return Ok(ExecutionResult::general_error());
+                }
+            },
+            None => None,
+        };
+
+        if self.wait_for_next {
+            let mut candidates = Vec::with_capacity(self.ids.len());
+            for operand in &self.ids {
+                if let Ok(id) = resolve_operand(&mut context, operand)? {
+                    candidates.push(id);
                 }
             }
+            if candidates.is_empty() && !self.ids.is_empty() {
+                return Ok(ExecutionExitCode::NotFound.into());
+            }
+            self.wait(&mut context, variable.as_ref(), WaitFor::Next(&candidates))
+                .await
+        } else if self.ids.is_empty() {
+            self.wait(&mut context, variable.as_ref(), WaitFor::All)
+                .await
         } else {
-            // Wait for all jobs.
-            let jobs = if self.wait_for_terminate {
-                context.shell.jobs_mut().wait_all_terminated().await?
-            } else {
-                context.shell.jobs_mut().wait_all().await?
-            };
-
-            if context.shell.options().enable_job_control {
-                for job in jobs {
-                    writeln!(context.stdout(), "{job}")?;
+            let mut result = ExecutionResult::success();
+            for operand in &self.ids {
+                match resolve_operand(&mut context, operand)? {
+                    Ok(id) => {
+                        let outcome = context
+                            .shell
+                            .wait_for_jobs(
+                                WaitFor::One(id),
+                                self.wait_for_terminate,
+                                &context.params,
+                            )
+                            .await?;
+                        if let WaitOutcome::Interrupted(result) = outcome {
+                            return Ok(result);
+                        }
+                        result = apply_outcome(&mut context, variable.as_ref(), outcome).await?;
+                    }
+                    Err(status) => result = status.into(),
                 }
             }
+            Ok(result)
         }
+    }
+}
 
-        Ok(result)
+impl WaitCommand {
+    async fn wait(
+        &self,
+        context: &mut ExecutionContext<'_, impl brush_core::ShellExtensions>,
+        variable: Option<&WaitVariable>,
+        target: WaitFor<'_>,
+    ) -> Result<ExecutionResult, brush_core::Error> {
+        let outcome = context
+            .shell
+            .wait_for_jobs(target, self.wait_for_terminate, &context.params)
+            .await?;
+        apply_outcome(context, variable, outcome).await
+    }
+}
+
+fn resolve_operand(
+    context: &mut ExecutionContext<'_, impl brush_core::ShellExtensions>,
+    operand: &str,
+) -> Result<Result<u64, ExecutionExitCode>, brush_core::Error> {
+    if operand.starts_with('%') {
+        if let Some(id) = context.shell.wait_job_id(operand) {
+            return Ok(Ok(id));
+        }
+        writeln!(context.stderr(), "wait: {operand}: no such job")?;
+    } else if let Ok(id) = operand.parse::<u64>() {
+        if context.shell.knows_wait_id(id) {
+            return Ok(Ok(id));
+        }
+        writeln!(
+            context.stderr(),
+            "wait: pid {operand} is not a child of this shell"
+        )?;
+    } else {
+        writeln!(
+            context.stderr(),
+            "wait: `{operand}': not a pid or valid job spec"
+        )?;
+        return Ok(Err(ExecutionExitCode::GeneralError));
+    }
+    Ok(Err(ExecutionExitCode::NotFound))
+}
+
+async fn apply_outcome(
+    context: &mut ExecutionContext<'_, impl brush_core::ShellExtensions>,
+    variable: Option<&WaitVariable>,
+    outcome: WaitOutcome,
+) -> Result<ExecutionResult, brush_core::Error> {
+    match outcome {
+        WaitOutcome::Returned(id, status) => {
+            if let Some((variable, id)) = variable.zip(id)
+                && let Err(error) = variable.assign(context, id).await
+            {
+                writeln!(context.stderr(), "wait: {}: {error}", variable.name)?;
+            }
+            Ok(status.into())
+        }
+        WaitOutcome::Interrupted(result) => Ok(result),
+        _ => Ok(ExecutionExitCode::NotFound.into()),
+    }
+}
+
+struct WaitVariable {
+    name: String,
+    index: Option<String>,
+}
+
+impl WaitVariable {
+    fn prepare(
+        shell: &mut Shell<impl brush_core::ShellExtensions>,
+        operand: &str,
+    ) -> Result<Self, brush_core::Error> {
+        let (name, index) =
+            match brush_parser::word::parse_parameter(operand, &shell.parser_options()) {
+                Ok(Parameter::Named(name)) => (name, None),
+                Ok(Parameter::NamedWithIndex { name, index }) => (name, Some(index)),
+                _ => {
+                    return Err(
+                        brush_core::ErrorKind::InvalidVariableName(operand.to_owned()).into(),
+                    );
+                }
+            };
+        // An array subscript is evaluated only when there is an identifier to assign.
+        if index.is_none() {
+            shell.env_mut().unset(&name)?;
+        }
+        Ok(Self { name, index })
+    }
+
+    async fn assign(
+        &self,
+        context: &mut ExecutionContext<'_, impl brush_core::ShellExtensions>,
+        id: u64,
+    ) -> Result<(), brush_core::Error> {
+        let shell = &mut *context.shell;
+        if let Some(index) = &self.index {
+            let index = if shell
+                .env()
+                .get(&self.name)
+                .is_some_and(|(_, var)| var.value().is_associative_array())
+            {
+                shell.basic_expand_string(&context.params, index).await?
+            } else {
+                let expression = brush_parser::arithmetic::parse(index)?;
+                shell.eval_arithmetic(&expression)?.to_string()
+            };
+            shell.env_mut().update_or_add_array_element(
+                self.name.as_str(),
+                index,
+                id.to_string(),
+                |_| Ok(()),
+                EnvironmentLookup::Anywhere,
+                EnvironmentScope::Global,
+            )
+        } else {
+            shell.env_mut().update_or_add(
+                self.name.as_str(),
+                variables::ShellValueLiteral::Scalar(id.to_string()),
+                |_| Ok(()),
+                EnvironmentLookup::Anywhere,
+                EnvironmentScope::Global,
+            )
+        }
     }
 }

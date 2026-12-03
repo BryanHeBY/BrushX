@@ -55,6 +55,9 @@ pub(crate) fn exec(_command: std::process::Command) -> std::io::Error {
     std::io::ErrorKind::Unsupported.into()
 }
 
+#[cfg(windows)]
+pub(crate) fn ignore_background_interrupts(_command: &mut std::process::Command) {}
+
 /// Returns the standard stream for a process to have `file` as.
 pub(crate) fn stdio_for(file: openfiles::OpenFile) -> std::io::Result<std::process::Stdio> {
     use std::process::Stdio;

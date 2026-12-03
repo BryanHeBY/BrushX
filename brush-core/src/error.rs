@@ -173,6 +173,10 @@ pub enum ErrorKind {
     #[error("cannot mutate readonly variable")]
     ReadonlyVariable,
 
+    /// The supplied name is not a valid shell variable identifier.
+    #[error("`{0}': not a valid identifier")]
+    InvalidVariableName(String),
+
     /// The indicated pattern is invalid.
     #[error("invalid pattern: '{0}'")]
     InvalidPattern(String),
@@ -379,6 +383,7 @@ impl From<&ErrorKind> for results::ExecutionExitCode {
             ErrorKind::ExpansionControlFlow { status, .. } => *status,
             ErrorKind::CommandNotFound(..) => Self::NotFound,
             ErrorKind::Unimplemented(..) => Self::Unimplemented,
+            ErrorKind::Interrupted => Self::Interrupted,
             ErrorKind::ParseError(..) => Self::InvalidUsage,
             ErrorKind::FunctionParseError(..) => Self::InvalidUsage,
             ErrorKind::TestCommandParseError(..) => Self::InvalidUsage,
@@ -448,6 +453,17 @@ impl Error {
     /// Returns a reference to the error kind.
     pub fn kind(&self) -> &ErrorKind {
         &self.kind
+    }
+
+    /// Whether a terminal interrupt aborted the current input.
+    pub fn is_interrupted(&self) -> bool {
+        match self.kind() {
+            ErrorKind::Interrupted => true,
+            ErrorKind::BuiltinError(inner, _) => (inner.as_ref() as &dyn std::error::Error)
+                .downcast_ref::<Self>()
+                .is_some_and(Self::is_interrupted),
+            _ => false,
+        }
     }
 
     /// Try to extract a reference to the underlying `std::io::Error`, if any.

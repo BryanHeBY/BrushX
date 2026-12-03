@@ -82,7 +82,6 @@ cases:
       echo "disown: $?"
 
   - name: "wait returns once a job stops, and the job stays stopped"
-    known_failure: true # TODO(jobs): wait doesn't return for a job that stops, and fg can't continue it
     ignore_stderr: true
     stdin: |
       set -m
@@ -93,7 +92,6 @@ cases:
       rm stopped.txt
 
   - name: "fg notices a job it continued stopping again"
-    known_failure: true # TODO(jobs): wait doesn't return for a job that stops, and fg can't continue it
     ignore_stderr: true
     stdin: |
       set -m
@@ -110,7 +108,6 @@ cases:
       set -m; sh -c 'read -r _ _ _ _ pgid _ < /proc/$$/stat; [ "$pgid" -eq $$ ] && echo own-group'
 
   - name: "wait for every job reports none of them"
-    known_failure: true # TODO(wait): under job control, wait prints the jobs it waited for
     stdin: |
       set -m
       true &
@@ -118,7 +115,6 @@ cases:
       echo done
 
   - name: "wait for a job that's stopped returns at once"
-    known_failure: true # TODO(jobs): wait doesn't return for a job that stops, and fg can't continue it
     ignore_stderr: true
     stdin: |
       set -m
@@ -128,7 +124,6 @@ cases:
       kill -9 %1
 
   - name: "wait for every job leaves out the stopped ones"
-    known_failure: true # TODO(jobs): wait doesn't return for a job that stops, and fg can't continue it
     ignore_stderr: true
     stdin: |
       set -m

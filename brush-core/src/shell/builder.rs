@@ -272,6 +272,7 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             funcs: functions::FunctionEnv::default(),
             options: options::RuntimeOptions::default(),
             jobs: jobs::JobManager::default(),
+            wait_state: super::job_control::WaitState::default(),
             aliases: HashMap::default(),
             startup_errexit_deferred: false,
             logout_started: false,

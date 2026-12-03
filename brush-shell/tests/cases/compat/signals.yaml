@@ -41,7 +41,6 @@ cases:
       n=0; trap 'n=$((n + 1)); [ $n -lt 20 ] && kill -USR1 $$' USR1; kill -USR1 $$; echo "n=$n"
 
   - name: "trapped signal interrupts wait"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       trap 'echo got' USR1
       sleep 3 &
@@ -409,7 +408,6 @@ cases:
       echo done
 
   - name: "CHLD trap runs for each background job that ends"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       trap 'echo chld' CHLD
       sleep 0.1 &
@@ -418,7 +416,6 @@ cases:
       echo done
 
   - name: "CHLD trap runs for each background job that ends, with job control"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       set -m
       trap 'echo chld' CHLD

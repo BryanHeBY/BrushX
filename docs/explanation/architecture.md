@@ -78,6 +78,10 @@ without its front end. Keep that in mind when deciding what to export.
   lives in the shell, kept by its type (`ExecutionContext::state_mut`), and is cloned
   with the shell, so it follows subshell rules as a variable does. A program embedding
   the shell can set it beforehand (`Shell::set_builtin_state`).
+- The job table owns live background pipelines. The shell retains recent wait
+  statuses after jobs leave the table and tracks process substitutions separately.
+  Directly launched pipelines use native PIDs. In-process shell tasks use a
+  shell-local numeric identifier for `$!`, `wait`, and `wait -p`.
 
 ## Embedded interactive sessions
 

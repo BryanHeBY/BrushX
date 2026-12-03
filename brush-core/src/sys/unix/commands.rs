@@ -15,6 +15,24 @@ pub(crate) fn exec(mut command: std::process::Command) -> std::io::Error {
     CommandExt::exec(&mut command)
 }
 
+pub(crate) fn ignore_background_interrupts(command: &mut std::process::Command) {
+    // SAFETY: the hook only installs two signal dispositions in the child.
+    // sigaction is async-signal-safe.
+    unsafe {
+        command.pre_exec(pre_exec_ignore_background_interrupts);
+    }
+}
+
+fn pre_exec_ignore_background_interrupts() -> std::io::Result<()> {
+    use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
+    let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+    for signal in [Signal::SIGINT, Signal::SIGQUIT] {
+        // SAFETY: SIG_IGN installs no callback and leaves the disposition valid across exec.
+        unsafe { sigaction(signal, &ignore) }?;
+    }
+    Ok(())
+}
+
 /// Returns the standard stream for a process to have `file` as: the shell's own
 /// output streams as they are, and any other file as a duplicate of its descriptor,
 /// so that the shell's stdin can be an output stream of the process's (e.g., for

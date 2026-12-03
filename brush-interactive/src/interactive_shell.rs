@@ -784,6 +784,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                 }
             }
         };
+        let execution = execution.or_else(finish_interactive_interrupt);
         if let Some(((extensions, start, began), process_observer)) =
             observation.zip(process_observer)
         {
@@ -919,6 +920,16 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
 /// Represents the host environment; used for terminal detection in conjunction
 /// with the `TerminalEnvironment` trait.
 struct HostEnvironment;
+
+fn finish_interactive_interrupt(
+    error: brush_core::Error,
+) -> Result<brush_core::ExecutionResult, brush_core::Error> {
+    if error.is_interrupted() {
+        Ok(brush_core::ExecutionExitCode::Interrupted.into())
+    } else {
+        Err(error)
+    }
+}
 
 impl crate::term_detection::TerminalEnvironment for HostEnvironment {
     /// Gets the value of the given environment variable from the host process's

@@ -387,7 +387,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             )
             .await;
         self.end_command_string_mode()?;
-        let mut result = result?;
+        let mut result = result.or_else(finish_interrupt)?;
 
         // Give the shell a chance to run on-exit tasks. An `exit` there sets the shell's
         // status; a failure there doesn't change the command's outcome.
@@ -421,7 +421,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 &params,
                 callstack::ScriptCallType::Run,
             )
-            .await?;
+            .await
+            .or_else(finish_interrupt)?;
 
         // Give the shell a chance to run on-exit tasks. An `exit` there sets the shell's
         // status; a failure there doesn't change the script's outcome.
@@ -473,7 +474,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                     finish_script_result(
                         shell
                             .run_input_units(reader, &source_info, &params, InputMode::Script)
-                            .await?,
+                            .await
+                            .or_else(finish_interrupt)?,
                     )
                 }
             }
@@ -522,6 +524,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         // Report any errors.
         match result {
             Ok(result) => Ok(result),
+            Err(err) if err.is_interrupted() => Err(err),
             Err(err) => {
                 let _ = self.display_error(&mut params.stderr(self), &err);
 
@@ -553,6 +556,14 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         expr: &brush_parser::ast::ArithmeticExpr,
     ) -> Result<i64, error::Error> {
         Ok(expr.eval(self)?)
+    }
+}
+
+fn finish_interrupt(error: error::Error) -> Result<ExecutionResult, error::Error> {
+    if error.is_interrupted() {
+        Ok(crate::ExecutionExitCode::Interrupted.into())
+    } else {
+        Err(error)
     }
 }
 

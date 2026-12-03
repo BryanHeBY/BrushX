@@ -94,6 +94,29 @@ pub(crate) fn child_state_listener() -> std::io::Result<ChildStateListener> {
     Ok(ChildStateListener)
 }
 
+pub(crate) struct WaitSignals(bool);
+
+impl WaitSignals {
+    #[allow(clippy::unnecessary_wraps, reason = "same interface as Unix")]
+    pub(crate) fn new(enabled: bool, _trapped: &[i32]) -> std::io::Result<Self> {
+        Ok(Self(enabled))
+    }
+
+    pub(crate) async fn recv(&mut self) -> i32 {
+        #[cfg(windows)]
+        if self.0 {
+            let _ = tokio::signal::ctrl_c().await;
+            return 2;
+        }
+        let _ = self.0;
+        std::future::pending().await
+    }
+
+    pub(crate) fn pending_trap(&mut self) -> Option<i32> {
+        None
+    }
+}
+
 /// Waits for Ctrl-C; on this platform, it never arrives.
 pub async fn await_ctrl_c() -> std::io::Result<()> {
     futures::future::pending().await

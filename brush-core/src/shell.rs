@@ -105,6 +105,9 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     #[cfg_attr(feature = "serde", serde(skip))]
     jobs: jobs::JobManager,
 
+    #[cfg_attr(feature = "serde", serde(skip))]
+    wait_state: job_control::WaitState,
+
     /// Shell aliases.
     aliases: HashMap<String, String>,
 
@@ -208,6 +211,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             funcs: self.funcs.clone(),
             options: self.options.clone(),
             jobs: jobs::JobManager::new(),
+            wait_state: self.wait_state.for_subshell(),
             aliases: self.aliases.clone(),
             startup_errexit_deferred: self.startup_errexit_deferred,
             logout_started: self.logout_started,

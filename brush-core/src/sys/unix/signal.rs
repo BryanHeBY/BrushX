@@ -156,6 +156,9 @@ pub(crate) fn child_state_listener() -> std::io::Result<ChildStateListener> {
 
 pub use tokio::signal::ctrl_c as await_ctrl_c;
 
+mod wait;
+pub(crate) use wait::WaitSignals;
+
 /// Installs the default Bash-compatible SIGTERM behavior for a standalone interactive shell.
 #[doc(hidden)]
 pub fn initialize_interactive_sigterm() -> Result<(), error::Error> {
