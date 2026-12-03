@@ -73,7 +73,7 @@ fn noediting_reads_without_cursor_position_queries() -> anyhow::Result<()> {
 
 #[cfg(minimal_backend)]
 #[test]
-fn stock_prompt_uses_terminal_colors_and_leaves_ps1_plain() -> anyhow::Result<()> {
+fn stock_prompt_colors_are_part_of_ps1() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let mut session = spawn_shell(stock_prompt_command(home.path(), true)?)?;
     let prompt_end = session.expect(expectrl::Regex("\x1b\\[1;95m[\\$#]\x1b\\[0m "))?;
@@ -87,11 +87,11 @@ fn stock_prompt_uses_terminal_colors_and_leaves_ps1_plain() -> anyhow::Result<()
         "{opening:?}"
     );
 
-    // An assignment is explicit even if it writes the same plain template.
-    session.send_line(r#"printf 'PS1_%s\n' "$PS1"; PS1="$PS1""#)?;
-    session.expect(r"PS1_[\u@\h \W]\$ ")?;
-    let plain_prompt = session.expect(expectrl::Regex(r" sample repo\][\$#] "))?;
-    assert!(!plain_prompt.before().contains(&0x1b));
+    session.send_line(r#"saved_ps1=$PS1; printf 'SPEC_%s\n' "$saved_ps1"; PS1='custom> '"#)?;
+    session.expect(r"SPEC_\[\e[90m\][")?;
+    session.expect("custom> ")?;
+    session.send_line(r#"PS1="$saved_ps1""#)?;
+    session.expect(expectrl::Regex("\x1b\\[1;95m[\\$#]\x1b\\[0m "))?;
     session.send_line("exit")?;
     session.expect(expectrl::Eof)?;
     Ok(())
@@ -114,7 +114,8 @@ fn stock_prompt_respects_terminal_color_settings() -> anyhow::Result<()> {
         let mut session = spawn_shell(cmd)?;
         let prompt = session.expect(expectrl::Regex(r" sample repo\][\$#] "))?;
         assert!(!prompt.before().contains(&0x1b));
-        session.send_line("exit")?;
+        session.send_line(r#"printf 'SPEC_%s\n' "$PS1"; exit"#)?;
+        session.expect(r"SPEC_[\u@\h \W]\$ ")?;
         session.expect(expectrl::Eof)?;
     }
     Ok(())

@@ -73,10 +73,11 @@ suggestions. This setting does not alter your prompt or Tab completion menu.
 
 When Brush opens an interactive terminal with the built-in `PS1`, the prompt
 looks like `[user@host project]$ `. It uses gray brackets, a green user and host,
-a blue directory name, and a purple `$` or `#`. The prompt uses the terminal
-palette. `--disable-color`, a nonempty `NO_COLOR`, and `TERM=dumb` give the
-same layout in plain text. An explicit `PS1`, including an empty one, takes
-precedence. POSIX and `sh` invocations keep their compatibility defaults.
+a blue directory name, and a purple `$` or `#`. The default `PS1` contains ANSI
+color sequences wrapped in Bash-style `\[` and `\]` nonprinting markers.
+`--disable-color`, a nonempty `NO_COLOR`, and `TERM=dumb` select the plain
+template. An explicit `PS1`, including an empty one, takes precedence. POSIX
+and `sh` invocations keep their compatibility defaults.
 
 `history-suggestion-navigation` lets Up and Down preview older or newer
 history matches at the end of an input line. The entire draft is the prefix,

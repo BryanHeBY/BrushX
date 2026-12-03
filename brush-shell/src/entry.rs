@@ -416,10 +416,12 @@ async fn run_in_shell(
                 && std::env::var_os("NO_COLOR")
                     .as_deref()
                     .is_none_or(std::ffi::OsStr::is_empty);
-            shell.set_default_primary_prompt(
-                DEFAULT_PRIMARY_PROMPT,
-                colored.then_some(COLORED_PRIMARY_PROMPT),
-            )?;
+            let default_prompt = if colored {
+                COLORED_PRIMARY_PROMPT
+            } else {
+                DEFAULT_PRIMARY_PROMPT
+            };
+            shell.set_default_primary_prompt(default_prompt, None)?;
         }
     }
 
