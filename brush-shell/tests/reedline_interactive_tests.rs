@@ -456,8 +456,9 @@ fn command_can_read_input_after_editor_returns() -> anyhow::Result<()> {
     let mut session = start_reedline_session()?;
     expect_next_prompt(&mut session, 0)?;
 
-    session.send_line("echo READY; read -t 5 -n 1 ch; printf 'GOT=<%s>\\n' \"$ch\"")?;
-    session.expect("READY").context("command did not start")?;
+    // Split the marker so the editor's echo cannot satisfy this expectation.
+    session.send_line("read -t 5 -n 1 -p RE'ADY' ch; printf 'GOT=<%s>\\n' \"$ch\"")?;
+    session.expect("READY").context("read did not prompt")?;
     session.send("z")?;
     session
         .expect("GOT=<z>")
