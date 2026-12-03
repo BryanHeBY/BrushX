@@ -69,7 +69,7 @@ fn bare_option_flags_list_settings_without_running_stdin() -> anyhow::Result<()>
 }
 
 #[test]
-fn native_script_path_and_invalid_text_arguments_do_not_panic() -> anyhow::Result<()> {
+fn native_script_path_opens_on_the_current_filesystem() -> anyhow::Result<()> {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt as _;
 
@@ -77,13 +77,30 @@ fn native_script_path_and_invalid_text_arguments_do_not_panic() -> anyhow::Resul
     let path = home
         .path()
         .join(OsString::from_vec(b"script-\xff".to_vec()));
-    std::fs::write(&path, "echo native-path\n")?;
+    let script = "echo native-path\n";
+    let path = match std::fs::write(&path, script) {
+        Ok(()) => path,
+        // APFS and other filesystems that require UTF-8 names reject this path.
+        Err(err) if err.raw_os_error() == Some(libc::EILSEQ) => {
+            let path = home.path().join("script-λ");
+            std::fs::write(&path, script)?;
+            path
+        }
+        Err(err) => return Err(err.into()),
+    };
     let mut cmd = Command::new(assert_cmd::cargo::cargo_bin!("brush"));
     cmd.env_clear()
         .args(["--norc", "--noprofile", "--no-config"]);
     let output = cmd.arg(&path).output()?;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"native-path\n");
+    Ok(())
+}
+
+#[test]
+fn invalid_text_arguments_do_not_panic() -> anyhow::Result<()> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
 
     let output = Command::new(assert_cmd::cargo::cargo_bin!("brush"))
         .args(["--no-config", "-c", "echo unexpected", "zero"])

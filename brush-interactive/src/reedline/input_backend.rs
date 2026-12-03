@@ -993,6 +993,13 @@ fn compose_key_bindings(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    use super::*;
+    use crate::session::{CompletionCandidate, EditRequest, SessionContributions};
+
     #[tokio::test(flavor = "multi_thread")]
     #[allow(
         clippy::panic_in_result_fn,
@@ -1000,13 +1007,6 @@ mod tests {
     )]
     async fn hosted_editor_publishes_draft_and_accepts_versioned_completion()
     -> Result<(), Box<dyn std::error::Error>> {
-        use super::ReedlineInputBackend;
-        use crate::session::{
-            CompletionCandidate, EditAction, EditRequest, SessionContributions, SessionExtensions,
-        };
-        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-        use std::sync::Arc;
-
         let shell = brush_core::Shell::builder()
             .interactive(true)
             .profile(brush_core::ProfileLoadBehavior::Skip)
@@ -1104,12 +1104,11 @@ mod tests {
         );
         Ok(())
     }
-    use super::*;
 
     #[test]
     #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
     fn restart_validates_the_round_and_the_target_draft() -> Result<(), crate::session::HostError> {
-        use crate::session::{EditRequest, HostError};
+        use crate::session::HostError;
 
         let extensions = SessionExtensions::with_input_config_snapshots();
         let mut reedline = reedline::Reedline::create();
