@@ -49,6 +49,24 @@ brush [OPTIONS]... -c COMMAND_STRING [NAME [ARGS]...]",
     disable_help_subcommand
 )]
 pub struct CommandLineArgs {
+    #[arg(sequence)]
+    pub(crate) startup_options: Vec<StartupOption>,
+
+    #[arg(skip)]
+    pub(crate) command_string_mode: bool,
+
+    #[arg(skip)]
+    pub(crate) interactive: bool,
+
+    #[arg(skip)]
+    pub(crate) login: bool,
+
+    #[arg(skip)]
+    pub(crate) read_commands_from_stdin: bool,
+
+    #[arg(skip)]
+    pub(crate) posix: bool,
+
     /// Display shell version.
     #[arg(long = "version")]
     pub version: bool,
@@ -65,34 +83,12 @@ pub struct CommandLineArgs {
     #[arg(long = "no-config", help_heading = "Configuration options")]
     pub no_config: bool,
 
-    /// Enable `noclobber` shell option.
-    #[arg(short = 'C', help_heading = "Standard shell options")]
-    pub disallow_overwriting_regular_files_via_output_redirection: bool,
-
-    /// Execute the command given as the first operand and then exit.
-    // Only an input to parsing: `parse_shell_args` moves the command string into
-    // `command`, which is what everything else consults.
-    #[arg(short = 'c', help_heading = "Standard shell options")]
-    pub(crate) command_string_mode: bool,
-
     /// The command string to run, taken from the first operand when `-c` is
     /// given. Not an argument itself (hence `skip`): bash parses options first
     /// and only then takes the command from the first operand, so options may
     /// sit between the two, as in `bash -c -l 'echo hi'`.
     #[arg(skip)]
     pub command: Option<String>,
-
-    /// Enable error-on-exit behavior.
-    #[arg(short = 'e', help_heading = "Standard shell options")]
-    pub exit_on_nonzero_command_exit: bool,
-
-    /// Disable pathname expansion (also known as filename globbing).
-    #[arg(short = 'f', help_heading = "Standard shell options")]
-    pub disable_pathname_expansion: bool,
-
-    /// Run in interactive mode.
-    #[arg(short = 'i', help_heading = "Standard shell options")]
-    pub interactive: bool,
 
     /// Inherit the specified file descriptors injected by the parent process.
     #[arg(
@@ -102,15 +98,7 @@ pub struct CommandLineArgs {
     )]
     pub inherited_fds: Vec<i32>,
 
-    /// Make shell act as if it had been invoked as a login shell.
-    #[arg(short = 'l', long = "login", help_heading = "Standard shell options")]
-    pub login: bool,
-
-    /// Do not execute commands.
-    #[arg(short = 'n', help_heading = "Standard shell options")]
-    pub do_not_execute_commands: bool,
-
-    /// Don't use readline for input.
+    /// Use the plain line reader unless an input backend is explicitly requested.
     #[arg(long = "noediting", help_heading = "Standard shell options")]
     pub no_editing: bool,
 
@@ -127,44 +115,6 @@ pub struct CommandLineArgs {
     #[arg(long = "noenv", help_heading = "Standard shell options")]
     pub do_not_inherit_env: bool,
 
-    /// Enable option (`set -o` option).
-    #[arg(
-        short = 'o',
-        value_name = "OPTION",
-        help_heading = "Standard shell options"
-    )]
-    pub enabled_options: Vec<String>,
-
-    /// Disable option (`set -o` option).
-    #[arg(
-        plus = 'o',
-        value_name = "OPTION",
-        hide,
-        help_heading = "Standard shell options"
-    )]
-    pub disabled_options: Vec<String>,
-
-    /// Enable `shopt` option.
-    #[arg(
-        short = 'O',
-        value_name = "SHOPT_OPTION",
-        help_heading = "Standard shell options"
-    )]
-    pub enabled_shopt_options: Vec<String>,
-
-    /// Disable `shopt` option.
-    #[arg(
-        plus = 'O',
-        value_name = "SHOPT_OPTION",
-        hide,
-        help_heading = "Standard shell options"
-    )]
-    pub disabled_shopt_options: Vec<String>,
-
-    /// Disable non-POSIX extensions.
-    #[arg(long = "posix", help_heading = "Standard shell options")]
-    pub posix: bool,
-
     /// Path to the rc file to load in interactive shells (instead of `bash.bashrc` and
     /// `~/.bashrc`).
     #[arg(
@@ -175,29 +125,9 @@ pub struct CommandLineArgs {
     )]
     pub rc_file: Option<PathBuf>,
 
-    /// Read commands from standard input.
-    #[arg(short = 's', help_heading = "Standard shell options")]
-    pub read_commands_from_stdin: bool,
-
     /// Run in `sh` compatibility mode, as if run as `/bin/sh`.
     #[arg(long = "sh")]
     pub sh_mode: bool,
-
-    /// Run only one command and then exit.
-    #[arg(short = 't', help_heading = "Standard shell options")]
-    pub exit_after_one_command: bool,
-
-    /// Treat expansion of an unset variable as an error.
-    #[arg(short = 'u', help_heading = "Standard shell options")]
-    pub treat_unset_variables_as_error: bool,
-
-    /// Print input when it's processed.
-    #[arg(short = 'v', long = "verbose", help_heading = "Standard shell options")]
-    pub verbose: bool,
-
-    /// Print commands as they execute.
-    #[arg(short = 'x', help_heading = "Standard shell options")]
-    pub print_commands_and_arguments: bool,
 
     /// Enable xtrace and configure for the given output file.
     #[arg(
@@ -284,6 +214,129 @@ pub struct CommandLineArgs {
     /// Path and arguments for script to execute (optional).
     #[arg(positional, stop_flags, value_name = "SCRIPT_PATH [SCRIPT_ARGS]...")]
     pub script_args: Vec<String>,
+}
+
+/// One option occurrence, retaining the order of short and named options.
+#[derive(Clone, winnow_args::Occurrence)]
+pub(crate) enum StartupOption {
+    /// Run the first operand as a command string.
+    #[arg(short = 'c', plus = 'c')]
+    Command(bool),
+    /// Force interactive mode.
+    #[arg(short = 'i', plus = 'i')]
+    Interactive(bool),
+    /// Enter login-shell mode.
+    #[arg(short = 'l', plus = 'l', long = "login")]
+    Login(bool),
+    /// Read commands from standard input.
+    #[arg(short = 's', plus = 's')]
+    Stdin(bool),
+    /// Enable POSIX mode.
+    #[arg(long = "posix")]
+    Posix,
+    /// Export variables on modification.
+    #[arg(short = 'a', plus = 'a')]
+    Allexport(bool),
+    /// Notify when a job terminates.
+    #[arg(short = 'b', plus = 'b')]
+    Notify(bool),
+    /// Exit on nonzero command status.
+    #[arg(short = 'e', plus = 'e')]
+    Errexit(bool),
+    /// Disable pathname expansion.
+    #[arg(short = 'f', plus = 'f')]
+    Noglob(bool),
+    /// Remember command locations.
+    #[arg(short = 'h', plus = 'h')]
+    Hashall(bool),
+    /// Export all assignment arguments for a command.
+    #[arg(short = 'k', plus = 'k')]
+    Keyword(bool),
+    /// Enable job control.
+    #[arg(short = 'm', plus = 'm')]
+    Monitor(bool),
+    /// Parse commands without executing them.
+    #[arg(short = 'n', plus = 'n')]
+    Noexec(bool),
+    /// Skip environment-controlled startup files.
+    #[arg(short = 'p', plus = 'p')]
+    Privileged(bool),
+    /// Exit after one command.
+    #[arg(short = 't', plus = 't')]
+    Onecmd(bool),
+    /// Treat unset variables as an error.
+    #[arg(short = 'u', plus = 'u')]
+    Nounset(bool),
+    /// Print input as it is read.
+    #[arg(short = 'v', plus = 'v', long = "verbose")]
+    Verbose(bool),
+    /// Print commands as they execute.
+    #[arg(short = 'x', plus = 'x')]
+    Xtrace(bool),
+    /// Enable brace expansion.
+    #[arg(short = 'B', plus = 'B')]
+    Braceexpand(bool),
+    /// Disallow overwriting regular files with redirection.
+    #[arg(short = 'C', plus = 'C')]
+    Noclobber(bool),
+    /// Inherit ERR traps.
+    #[arg(short = 'E', plus = 'E')]
+    Errtrace(bool),
+    /// Enable history expansion.
+    #[arg(short = 'H', plus = 'H')]
+    Histexpand(bool),
+    /// Use physical directories.
+    #[arg(short = 'P', plus = 'P')]
+    Physical(bool),
+    /// Inherit DEBUG and RETURN traps.
+    #[arg(short = 'T', plus = 'T')]
+    Functrace(bool),
+    /// Set a named shell option, or list them if no name is provided.
+    #[arg(short = 'o', plus = 'o', value_name = "OPTION", allow_hyphen_values)]
+    Named(bool, String),
+    /// Set a named shopt option, or list them if no name is provided.
+    #[arg(
+        short = 'O',
+        plus = 'O',
+        value_name = "SHOPT_OPTION",
+        allow_hyphen_values
+    )]
+    Shopt(bool, String),
+}
+
+impl StartupOption {
+    pub(crate) fn setting(
+        &self,
+    ) -> Option<(brush_core::namedoptions::ShellOptionKind, &str, bool)> {
+        use brush_core::namedoptions::ShellOptionKind::{Set, SetO, Shopt};
+        Some(match self {
+            Self::Allexport(on) => (Set, "a", *on),
+            Self::Notify(on) => (Set, "b", *on),
+            Self::Errexit(on) => (Set, "e", *on),
+            Self::Noglob(on) => (Set, "f", *on),
+            Self::Hashall(on) => (Set, "h", *on),
+            Self::Keyword(on) => (Set, "k", *on),
+            Self::Monitor(on) => (Set, "m", *on),
+            Self::Noexec(on) => (Set, "n", *on),
+            Self::Privileged(on) => (Set, "p", *on),
+            Self::Onecmd(on) => (Set, "t", *on),
+            Self::Nounset(on) => (Set, "u", *on),
+            Self::Verbose(on) => (Set, "v", *on),
+            Self::Xtrace(on) => (Set, "x", *on),
+            Self::Braceexpand(on) => (Set, "B", *on),
+            Self::Noclobber(on) => (Set, "C", *on),
+            Self::Errtrace(on) => (Set, "E", *on),
+            Self::Histexpand(on) => (Set, "H", *on),
+            Self::Physical(on) => (Set, "P", *on),
+            Self::Functrace(on) => (Set, "T", *on),
+            Self::Posix => (SetO, "posix", true),
+            Self::Named(on, name) => (SetO, name, *on),
+            Self::Shopt(on, name) => (Shopt, name, *on),
+            Self::Command(_) | Self::Interactive(_) | Self::Login(_) | Self::Stdin(_) => {
+                return None;
+            }
+        })
+    }
 }
 
 impl CommandLineArgs {
@@ -453,6 +506,7 @@ mod tests {
         for flag in flags {
             let names: Vec<_> = [
                 flag.short.map(|short| format!("-{short}")),
+                flag.plus.map(|short| format!("+{short}")),
                 flag.long.map(|long| format!("--{long}")),
             ]
             .into_iter()

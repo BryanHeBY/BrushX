@@ -156,7 +156,12 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for SetCommand {
                     options.shell_functions_inherit_debug_and_return_traps = *on;
                 }
                 SetOption::Named(on, name) if name.is_empty() => {
-                    list_named_options(&context, *on, &mut stdout)?;
+                    write_shell_option_settings(
+                        context.shell.options(),
+                        brush_core::namedoptions::ShellOptionKind::SetO,
+                        !on,
+                        &mut stdout,
+                    )?;
                 }
                 SetOption::Named(on, name) => {
                     let named = brush_core::namedoptions::options(
@@ -224,31 +229,31 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for SetCommand {
     }
 }
 
-/// `set -o` (`on`) or `set +o`: every option, as a table or as the commands restoring it.
-fn list_named_options(
-    context: &brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
-    on: bool,
+/// Writes the shell's named option settings as a table or as replayable commands.
+pub fn write_shell_option_settings(
+    runtime: &brush_core::options::RuntimeOptions,
+    kind: brush_core::namedoptions::ShellOptionKind,
+    replay: bool,
     output: &mut impl Write,
-) -> Result<(), brush_core::Error> {
-    for option in brush_core::namedoptions::options(brush_core::namedoptions::ShellOptionKind::SetO)
+) -> std::io::Result<()> {
+    let shopt = matches!(kind, brush_core::namedoptions::ShellOptionKind::Shopt);
+    let width = if shopt { 20 } else { 15 };
+    for option in brush_core::namedoptions::options(kind)
         .iter()
         .sorted_by_key(|option| option.name)
     {
-        let value = option.definition.get(context.shell.options());
-        if on {
-            writeln!(
-                output,
-                "{:15}\t{}",
-                option.name,
-                if value { "on" } else { "off" }
-            )?;
+        let value = option.definition.get(runtime);
+        if replay {
+            let prefix = match (shopt, value) {
+                (true, true) => "shopt -s",
+                (true, false) => "shopt -u",
+                (false, true) => "set -o",
+                (false, false) => "set +o",
+            };
+            writeln!(output, "{prefix} {}", option.name)?;
         } else {
-            writeln!(
-                output,
-                "set {} {}",
-                if value { "-o" } else { "+o" },
-                option.name
-            )?;
+            let label = if value { "on" } else { "off" };
+            writeln!(output, "{:width$}\t{label}", option.name)?;
         }
     }
     Ok(())

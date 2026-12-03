@@ -92,6 +92,7 @@ mod not_ready;
 mod return_;
 #[cfg(feature = "builtin.set")]
 mod set;
+pub use set::write_shell_option_settings;
 #[cfg(feature = "builtin.shift")]
 mod shift;
 #[cfg(feature = "builtin.shopt")]

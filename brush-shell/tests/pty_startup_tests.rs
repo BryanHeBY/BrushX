@@ -59,6 +59,18 @@ fn default_backend_interactive_flag_starts_promptly() -> anyhow::Result<()> {
     expect_responsive_shell(session, /* expect_prompt */ true)
 }
 
+/// --noediting uses the terminal's plain line input rather than sending editor queries.
+#[test]
+fn noediting_reads_without_cursor_position_queries() -> anyhow::Result<()> {
+    let mut session = spawn_shell(brush_command(&["--noediting", "-i"]))?;
+    let captures = session.expect(expectrl::Any::boxed(vec![
+        Box::new(DEFAULT_PROMPT),
+        Box::new("\x1b[6n"),
+    ]))?;
+    assert_eq!(captures.get(0), Some(DEFAULT_PROMPT.as_bytes()));
+    expect_responsive_shell(session, false)
+}
+
 /// The shell invoked with an explicit `-l`, as terminal emulators configured to start
 /// login shells do. This is a distinct code path from argv0-based login detection, which
 /// `login_shell_via_argv0_shows_prompt` in `interactive_tests.rs` covers.

@@ -46,3 +46,21 @@ fn remote_command_uses_rc_instead_of_environment_startup_file() -> anyhow::Resul
     }
     Ok(())
 }
+
+#[test]
+fn bare_option_flags_list_settings_without_running_stdin() -> anyhow::Result<()> {
+    for (flag, example) in [
+        ("-o", "errexit"),
+        ("+o", "set +o errexit"),
+        ("-O", "nullglob"),
+        ("+O", "shopt -u nullglob"),
+    ] {
+        let output = Command::new(assert_cmd::cargo::cargo_bin!("brush"))
+            .args(["--no-config", flag])
+            .stdin(Stdio::null())
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8(output.stdout)?.contains(example));
+    }
+    Ok(())
+}

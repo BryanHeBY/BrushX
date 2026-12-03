@@ -56,6 +56,16 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ShoptCommand {
                 return Ok(ExecutionResult::success());
             }
 
+            if !self.set && !self.unset && !self.set_o_names_only {
+                crate::write_shell_option_settings(
+                    context.shell.options(),
+                    brush_core::namedoptions::ShellOptionKind::Shopt,
+                    self.print,
+                    &mut context.stdout(),
+                )?;
+                return Ok(ExecutionResult::success());
+            }
+
             // Enumerate all options of the selected type.
             let options = if self.set_o_names_only {
                 brush_core::namedoptions::options(brush_core::namedoptions::ShellOptionKind::SetO)
