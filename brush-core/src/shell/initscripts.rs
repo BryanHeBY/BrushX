@@ -74,6 +74,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         }
 
         if let Some(result) = self
+            .enter_startup_files()
             .load_config_files(profile_behavior, rc_behavior)
             .await?
         {
@@ -104,7 +105,6 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     ) -> Result<Option<ExecutionResult>, error::Error> {
         let mut params = self.default_exec_params();
         params.process_group_policy = interp::ProcessGroupPolicy::SameProcessGroup;
-        params.suppress_errexit = true;
         let login = self.options.login_shell;
         let interactive = self.options.interactive;
         let sh_mode = self.options.sh_mode;

@@ -125,6 +125,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         Ok(ShellGuard::new(self, leave))
     }
 
+    /// Defers inherited errexit until startup completes or explicitly changes it.
+    pub(super) const fn enter_startup_files(&mut self) -> ShellGuard<'_, SE> {
+        let previous = std::mem::replace(&mut self.startup_errexit_deferred, true);
+        ShellGuard::new(self, Leave::StartupErrexit { previous })
+    }
+
     /// Enters a new variable scope on the shell, until the returned guard is dropped.
     pub(crate) fn enter_scope(&mut self, scope: env::EnvironmentScope) -> ShellGuard<'_, SE> {
         self.env.push_scope(scope);
@@ -215,6 +221,9 @@ enum Leave {
         scope: env::EnvironmentScope,
     },
     TrapBlock,
+    StartupErrexit {
+        previous: bool,
+    },
 }
 
 impl<'a, SE: crate::extensions::ShellExtensions> ShellGuard<'a, SE> {
@@ -304,6 +313,10 @@ impl<SE: crate::extensions::ShellExtensions> Drop for ShellGuard<'_, SE> {
                 self.pop_frame(frames, callstack::FrameType::is_trap_handler)
             }
             Leave::Scope { scopes, scope } => self.pop_scope(scopes, scope),
+            Leave::StartupErrexit { previous } => {
+                self.shell.startup_errexit_deferred = previous;
+                true
+            }
             Leave::TrapBlock => {
                 let blocked = self.shell.call_stack.is_trap_delivery_suppressed();
                 self.shell.call_stack.release_trap_delivery_block();

@@ -235,3 +235,64 @@ cases:
       ENV: '$(exit 19)'
     args: ["--posix", "-i", "-c", 'echo "command=$?"']
     ignore_stderr: true # Bash may issue job control diagnostics.
+  - name: "explicit set -e stops startup and still runs the EXIT trap"
+    env:
+      BASH_ENV: "startup"
+    args: ["-c", "echo unexpected-main"]
+    test_files:
+      - path: "startup"
+        contents: |
+          trap 'echo "exit=$?"' EXIT
+          set -e
+          false
+          echo unexpected-startup
+  - name: "setting errexit again in startup ends inherited deferral within the same line"
+    env:
+      BASH_ENV: "startup"
+    args: ["-e", "-c", "echo unexpected-main"]
+    test_files:
+      - path: "startup"
+        contents: |
+          false
+          echo inherited-deferral
+          set -o errexit; false; echo unexpected-startup
+  - name: "shopt can explicitly enable errexit during startup"
+    env:
+      BASH_ENV: "startup"
+    args: ["-c", "echo unexpected-main"]
+    test_files:
+      - path: "startup"
+        contents: |
+          shopt -os errexit
+          false
+          echo unexpected-startup
+  - name: "startup enables errexit after a conditional function returns"
+    env:
+      BASH_ENV: "startup"
+    args: ["-c", "echo unexpected-main"]
+    test_files:
+      - path: "startup"
+        contents: |
+          f() { set -e; false; echo conditional-function; }
+          if f; then echo after-condition; fi
+          false
+          echo unexpected-startup
+  - name: "startup ERR trap runs with inherited errexit deferred"
+    env:
+      BASH_ENV: "startup"
+    args: ["-e", "-c", "echo command"]
+    test_files:
+      - path: "startup"
+        contents: |
+          trap 'echo "error=$?"' ERR
+          false
+          echo after-error
+  - name: "startup subshell errexit setting does not affect the parent"
+    env:
+      BASH_ENV: "startup"
+    args: ["-e", "-c", "echo command"]
+    test_files:
+      - path: "startup"
+        contents: |
+          (set -e; false; echo unexpected-subshell)
+          echo after-subshell

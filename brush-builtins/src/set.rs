@@ -131,7 +131,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for SetCommand {
             match option {
                 SetOption::Allexport(on) => options.export_variables_on_modification = *on,
                 SetOption::Notify(on) => options.notify_job_termination_immediately = *on,
-                SetOption::Errexit(on) => options.exit_on_nonzero_command_exit = *on,
+                SetOption::Errexit(on) => context.shell.set_errexit(*on),
                 SetOption::Noglob(on) => options.disable_filename_globbing = *on,
                 SetOption::Hashall(on) => options.remember_command_locations = *on,
                 SetOption::Keyword(on) => options.place_all_assignment_args_in_command_env = *on,
@@ -163,6 +163,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for SetCommand {
                         &mut stdout,
                     )?;
                 }
+                SetOption::Named(on, name) if name == "errexit" => context.shell.set_errexit(*on),
                 SetOption::Named(on, name) => {
                     let named = brush_core::namedoptions::options(
                         brush_core::namedoptions::ShellOptionKind::SetO,

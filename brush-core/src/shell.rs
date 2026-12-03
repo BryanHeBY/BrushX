@@ -100,6 +100,10 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// Shell aliases.
     aliases: HashMap<String, String>,
 
+    /// Whether startup is deferring the initial errexit setting.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    startup_errexit_deferred: bool,
+
     /// Whether login-shell logout processing has started.
     #[cfg_attr(feature = "serde", serde(skip))]
     logout_started: bool,
@@ -195,6 +199,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             options: self.options.clone(),
             jobs: jobs::JobManager::new(),
             aliases: self.aliases.clone(),
+            startup_errexit_deferred: self.startup_errexit_deferred,
             logout_started: self.logout_started,
             last_exit_status: self.last_exit_status,
             last_exit_status_change_count: self.last_exit_status_change_count,
@@ -393,6 +398,13 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         }
     }
 
+    /// Explicitly sets errexit in a running shell, taking effect even when the
+    /// initial setting was deferred while startup files are running.
+    pub const fn set_errexit(&mut self, enabled: bool) {
+        self.options.exit_on_nonzero_command_exit = enabled;
+        self.startup_errexit_deferred = false;
+    }
+
     /// Applies errexit semantics to a result if enabled and appropriate.
     /// This should be called at "statement boundaries" where errexit should be checked.
     ///
@@ -401,6 +413,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// * `result` - The execution result to potentially modify.
     pub const fn apply_errexit_if_enabled(&self, result: &mut ExecutionResult) {
         if self.options.exit_on_nonzero_command_exit
+            && !self.startup_errexit_deferred
             && !result.is_success()
             && result.is_normal_flow()
         {
