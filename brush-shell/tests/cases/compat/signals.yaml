@@ -642,7 +642,7 @@ cases:
       false | true
       #send:Enter
       #expect-prompt
-      sleep 30 | sh -c 'trap "" TSTP; printf "stage-%s\n" ready; sleep 0.5; : > finished'
+      sh -c 'trap "printf \"stage-%s\n\" resumed >&2" CONT; echo ready; while :; do sleep 0.05; done' | sh -c 'trap "" TSTP; read -r ready; printf "stage-%s\n" ready; sleep 0.5; : > finished'
       #send:Enter
       #expect:stage-ready
       #send:Ctrl+Z
@@ -656,7 +656,7 @@ cases:
       #expect-prompt
       fg
       #send:Enter
-      #expect:sleep 30
+      #expect:stage-resumed
       #send:Ctrl+C
       #expect-prompt
       printf 'status=%s\n' "$?" > resumed.txt; exit 0
