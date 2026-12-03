@@ -49,9 +49,15 @@ cases:
       echo OK
 
   - name: "A shell ignores SIGQUIT, even when not interactive"
-    known_failure: true # TODO(signals): bash ignores SIGQUIT in all cases, but a brush that isn't interactive takes its default action
+    incompatible_platforms: ["windows", "wasi"]
     stdin: |
       "$BASH" -c 'kill -QUIT $$; echo survived'
+      echo "status: $?"
+
+  - name: "An external command receives the inherited SIGQUIT disposition"
+    incompatible_platforms: ["windows", "wasi"]
+    stdin: |
+      sh -c 'trap "exit 42" QUIT; kill -QUIT $$; echo survived'
       echo "status: $?"
 
   - name: "A program that a signal ends is reported"

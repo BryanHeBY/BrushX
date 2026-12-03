@@ -159,6 +159,12 @@ pub fn run() {
     };
 
     #[cfg(unix)]
+    if let Err(error) = brush_core::sys::signal::initialize_sigquit() {
+        tracing::error!("failed to initialize SIGQUIT behavior: {error}");
+        std::process::exit(1);
+    }
+
+    #[cfg(unix)]
     if parsed_args.is_interactive()
         && let Err(error) = brush_core::sys::signal::initialize_interactive_sigterm()
     {
