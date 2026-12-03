@@ -59,6 +59,10 @@ pub struct SessionSnapshot {
     pub working_dir: PathBuf,
     /// The shell's last command status at the boundary.
     pub last_exit_status: u8,
+    /// The already expanded PS1 for this input round, before terminal integration
+    /// or provider overrides. Present for prompt providers, reading events, and
+    /// submission callbacks in an interactive session.
+    pub original_prompt: Option<String>,
 }
 
 /// Start of one interactive submission's foreground execution.
@@ -608,6 +612,7 @@ impl SessionExtensions {
             session: self.id(),
             working_dir: shell.working_dir().to_owned(),
             last_exit_status: shell.last_exit_status(),
+            original_prompt: None,
         }
     }
 

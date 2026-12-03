@@ -51,6 +51,11 @@ the record when it observes the process or transport end.
 
 ## Contributing interactive behavior
 
+Prompt providers and `Reading` events receive `SessionSnapshot::original_prompt`.
+It holds that input round's expanded PS1 before terminal integration and provider
+overrides. The submission callback receives the same value. Reading this field
+does not rerun the prompt command, expand PS1 again, or force PS2 expansion.
+
 Register a `SessionContributions` bundle and keep its `ContributionId`.
 `replace` validates a new bundle before changing the configuration. `unregister`
 removes that identity's contributions. Every successful change advances the

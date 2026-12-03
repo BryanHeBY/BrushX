@@ -351,7 +351,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         // PS1 there.
         let lazy_continuation =
             shell.options().interactive && self.input.expands_continuation_prompt_lazily();
-        let prompt = if shell.options().interactive {
+        let (prompt, original_prompt) = if shell.options().interactive {
             // Run any pre-prompt actions.
             if let ControlFlow::Break(exit) =
                 Self::run_pre_prompt_actions(&mut shell, &self.options).await?
@@ -370,21 +370,24 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                     return Err(err.into());
                 }
             };
-            Self::compose_prompt(
+            let original = self.extensions.as_ref().map(|_| primary.clone());
+            let displayed = Self::compose_prompt(
                 &mut shell,
                 &self.terminal_integration,
                 primary,
                 lazy_continuation,
             )
-            .await?
+            .await?;
+            (displayed, original)
         } else {
-            InteractivePrompt::default()
+            (InteractivePrompt::default(), None)
         };
 
-        let snapshot = self
-            .extensions
-            .as_ref()
-            .map(|extensions| extensions.snapshot(&shell));
+        let snapshot = self.extensions.as_ref().map(|extensions| {
+            let mut snapshot = extensions.snapshot(&shell);
+            snapshot.original_prompt = original_prompt;
+            snapshot
+        });
         drop(shell);
 
         // Keep the captured contributions alive after the editor returns so
@@ -393,8 +396,10 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             Some(extensions) => extensions.begin_input_config()?,
             None => None,
         };
-        let read = if let Some((extensions, snapshot)) = self.extensions.as_ref().zip(snapshot) {
-            let mut provided = extensions.prompt(&snapshot);
+        let read = if let Some((extensions, snapshot)) =
+            self.extensions.as_ref().zip(snapshot.as_ref())
+        {
+            let mut provided = extensions.prompt(snapshot);
             let prefix = self.terminal_integration.pre_prompt();
             if !prefix.is_empty() {
                 provided.decoration = Some((
@@ -407,7 +412,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             }
             extensions.emit(SessionEvent::Reading(snapshot.clone()));
             self.input
-                .read_line_in_session(&self.shell, prompt, lazy_continuation, &snapshot, provided)
+                .read_line_in_session(&self.shell, prompt, lazy_continuation, snapshot, provided)
                 .await
         } else {
             self.input
@@ -434,7 +439,9 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                     let shell = self.shell.lock().await;
                     shell.echo_shell_input(&read_result, &shell.default_exec_params())?;
                 }
-                self.submit_line(read_result, input_config).await
+                let original_prompt = snapshot.and_then(|snapshot| snapshot.original_prompt);
+                self.submit_line(read_result, input_config, original_prompt)
+                    .await
             }
             ReadResult::BoundCommand(read_result) => {
                 drop(input_config);
@@ -485,6 +492,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         &mut self,
         text: String,
         input_config: Option<InputConfigScope>,
+        original_prompt: Option<String>,
     ) -> Result<Option<InteractiveExecutionResult>, ShellError> {
         let submission = self.input.take_submission_metadata();
         let source = submission.map_or(InputSource::Enter, |metadata| metadata.source);
@@ -493,7 +501,9 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         {
             let snapshot = {
                 let shell = self.shell.lock().await;
-                extensions.snapshot(&shell)
+                let mut snapshot = extensions.snapshot(&shell);
+                snapshot.original_prompt = original_prompt;
+                snapshot
             };
             let input = Submission {
                 session: snapshot,
@@ -866,7 +876,11 @@ mod tests {
                             self.extensions.config_version(),
                             id,
                             SessionContributions {
-                                prompts: vec![Arc::new(|_| {
+                                prompts: vec![Arc::new(|snapshot| {
+                                    assert!(matches!(
+                                        snapshot.original_prompt.as_deref(),
+                                        Some("native 2> " | "native 3> ")
+                                    ));
                                     Ok(PromptOverride {
                                         left: Some("new prompt".to_owned()),
                                         ..PromptOverride::default()
@@ -874,6 +888,10 @@ mod tests {
                                 })],
                                 submission: Some(Arc::new(|submission| {
                                     assert_eq!(submission.text, "NEW_ROUND=1");
+                                    assert_eq!(
+                                        submission.session.original_prompt.as_deref(),
+                                        Some("native 2> ")
+                                    );
                                     Ok(SubmissionDecision::Bash)
                                 })),
                                 ..SessionContributions::default()
@@ -900,6 +918,14 @@ mod tests {
 
         let shell = brush_core::Shell::builder()
             .interactive(true)
+            .var(
+                "PS1",
+                brush_core::ShellVariable::new("native $PROMPT_ROUND> "),
+            )
+            .var(
+                "PROMPT_COMMAND",
+                brush_core::ShellVariable::new("PROMPT_ROUND=$((PROMPT_ROUND + 1))"),
+            )
             .profile(brush_core::ProfileLoadBehavior::Skip)
             .rc(brush_core::RcLoadBehavior::Skip)
             .build()
@@ -911,7 +937,8 @@ mod tests {
         let registration = extensions.register(
             extensions.config_version(),
             SessionContributions {
-                prompts: vec![Arc::new(|_| {
+                prompts: vec![Arc::new(|snapshot| {
+                    assert_eq!(snapshot.original_prompt.as_deref(), Some("native 1> "));
                     Ok(PromptOverride {
                         left: Some("old prompt".to_owned()),
                         ..PromptOverride::default()
@@ -919,6 +946,10 @@ mod tests {
                 })],
                 submission: Some(Arc::new(move |submission| {
                     assert_eq!(submission.text, "OLD_ROUND=1");
+                    assert_eq!(
+                        submission.session.original_prompt.as_deref(),
+                        Some("native 1> ")
+                    );
                     assert_eq!(Arc::strong_count(&runtime), 1);
                     Ok(SubmissionDecision::Consumed)
                 })),

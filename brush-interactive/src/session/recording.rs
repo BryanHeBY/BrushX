@@ -140,6 +140,7 @@ mod tests {
             session: extensions.id(),
             working_dir: std::path::PathBuf::new(),
             last_exit_status: 0,
+            original_prompt: None,
         };
         let mut slow = extensions.subscribe_recording(NonZeroUsize::MIN);
         extensions.emit(SessionEvent::Started(snapshot.clone()));
