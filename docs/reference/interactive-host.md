@@ -68,6 +68,11 @@ closes after session cleanup. Read the count after draining it to detect a
 gap at the end, including a dropped `Ended` event. The simpler `subscribe`
 method provides the events on their own.
 
+Hosts that reconnect can opt into a bounded replay window with
+`set_recording_replay_capacity` before the session starts. `resume_recording`
+replays events after the last processed sequence and atomically follows live
+events. A `RecordingGap` reports the retained window when the cursor is too old.
+
 `SubmissionResolved` reports the dispatcher outcome before execution. A shell
 submission rejected by pre-execution hooks has a `CommandSkipped` event.
 Use the session ID and command ID to correlate submission, start and return events. A

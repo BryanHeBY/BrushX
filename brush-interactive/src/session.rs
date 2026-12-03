@@ -18,7 +18,7 @@ pub use editing::{
     SubmissionMetadata,
 };
 use recording::EventObservers;
-pub use recording::{RecordedSessionEvent, SessionEventSubscription};
+pub use recording::{RecordedSessionEvent, RecordingGap, SessionEventSubscription};
 
 /// Identifies a session within the process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -365,6 +365,23 @@ impl SessionExtensions {
         capacity: std::num::NonZeroUsize,
     ) -> SessionEventSubscription {
         lock(&self.0.observers).subscribe_recording(capacity)
+    }
+
+    /// Retains up to `capacity` published events for reconnecting consumers.
+    /// Set this before starting a session to retain its first events.
+    pub fn set_recording_replay_capacity(&self, capacity: std::num::NonZeroUsize) {
+        lock(&self.0.observers).set_replay_capacity(capacity);
+    }
+
+    /// Replays events after `after`, then subscribes to live events atomically.
+    /// Pass zero to start at the first event. If the cursor is too old, returns
+    /// the available window so that the consumer can recover its state.
+    pub fn resume_recording(
+        &self,
+        after: u64,
+        capacity: std::num::NonZeroUsize,
+    ) -> Result<SessionEventSubscription, RecordingGap> {
+        lock(&self.0.observers).resume_recording(after, capacity)
     }
 
     /// Returns the latest published edit state, while a supported editor is reading.
