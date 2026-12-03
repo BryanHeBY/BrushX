@@ -112,20 +112,22 @@ fn virtual_drive_root_does_not_run_external_commands_with_a_hidden_cwd() -> anyh
 }
 
 #[test]
-fn forward_slashes_can_be_changed_without_enabling_the_virtual_root() -> anyhow::Result<()> {
+fn path_display_separator_can_be_changed_without_enabling_the_virtual_root() -> anyhow::Result<()> {
     let (dir, drive) = temp_target()?;
     let config = dir.path().join("brush-test.toml");
     let script = format!("cd {drive}:/ && pwd");
-    for (enabled, suffix) in [(true, "/"), (false, "\\")] {
+    for separator in ["/", "\\"] {
         std::fs::write(
             &config,
-            format!("[windows]\nvirtual-drive-root = false\nforward-slashes = {enabled}\n"),
+            format!(
+                "[windows]\nvirtual-drive-root = false\npath-display-separator = '{separator}'\n"
+            ),
         )?;
         let stdout = invoke(dir.path(), Some(&config), &script)?;
         assert!(
             stdout
                 .trim()
-                .eq_ignore_ascii_case(&format!("{drive}:{suffix}"))
+                .eq_ignore_ascii_case(&format!("{drive}:{separator}"))
         );
     }
     Ok(())

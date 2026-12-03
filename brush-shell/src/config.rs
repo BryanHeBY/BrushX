@@ -41,12 +41,36 @@ pub struct Config {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, rename_all = "kebab-case")]
 pub struct WindowsConfig {
-    /// Format native paths in the prompt and pwd with forward slashes.
-    pub forward_slashes: Option<bool>,
+    /// Separator in native Windows paths displayed by the prompt and pwd.
+    #[serde(deserialize_with = "WindowsPathDisplaySeparator::deserialize_string")]
+    pub path_display_separator: WindowsPathDisplaySeparator,
     /// Use a virtual root containing drive-letter directories.
     pub virtual_drive_root: Option<bool>,
     /// Optional Bash-style primary prompt to display only at the Windows virtual root.
     pub virtual_root_prompt: Option<String>,
+}
+
+/// Separator for displaying native Windows paths in the shell.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum WindowsPathDisplaySeparator {
+    /// Display paths with forward slashes.
+    #[default]
+    #[serde(rename = "/")]
+    ForwardSlash,
+    /// Display paths with backslashes.
+    #[serde(rename = "\\")]
+    Backslash,
+}
+
+impl WindowsPathDisplaySeparator {
+    // TOML also accepts enums written as tagged tables, but this setting uses plain strings.
+    fn deserialize_string<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        serde::Deserialize::deserialize(serde::de::value::StringDeserializer::new(value))
+    }
 }
 
 impl WindowsConfig {
@@ -454,6 +478,25 @@ mod tests {
         let result = load();
         assert_eq!(result.path.as_deref(), Some(preferred.as_path()));
         assert!(matches!(result.error, Some(ConfigLoadError::Parse(_))));
+    }
+
+    #[test]
+    fn windows_path_display_separator_accepts_single_slashes() {
+        use WindowsPathDisplaySeparator::{Backslash, ForwardSlash};
+
+        let defaults = toml::from_str::<Config>("").unwrap();
+        assert_eq!(defaults.windows.path_display_separator, ForwardSlash);
+
+        for (value, expected) in [("'/'", ForwardSlash), (r"'\'", Backslash)] {
+            let source = format!("[windows]\npath-display-separator = {value}\n");
+            let config = toml::from_str::<Config>(&source).unwrap();
+            assert_eq!(config.windows.path_display_separator, expected);
+        }
+
+        for value in ["true", "'other'", r"'\\'", r#"{ "/" = {} }"#] {
+            let source = format!("[windows]\npath-display-separator = {value}\n");
+            assert!(toml::from_str::<Config>(&source).is_err(), "{source}");
+        }
     }
 
     #[test]

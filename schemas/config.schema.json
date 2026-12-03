@@ -157,13 +157,10 @@
       "description": "Controls the native Windows CLI's path conventions.",
       "type": "object",
       "properties": {
-        "forward-slashes": {
-          "description": "Format native paths in the prompt and pwd with forward slashes.",
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "default": null
+        "path-display-separator": {
+          "description": "Separator in native Windows paths displayed by the prompt and pwd.",
+          "$ref": "#/$defs/WindowsPathDisplaySeparator",
+          "default": "/"
         },
         "virtual-drive-root": {
           "description": "Use a virtual root containing drive-letter directories.",
@@ -182,6 +179,21 @@
           "default": null
         }
       }
+    },
+    "WindowsPathDisplaySeparator": {
+      "description": "Separator for displaying native Windows paths in the shell.",
+      "oneOf": [
+        {
+          "description": "Display paths with forward slashes.",
+          "type": "string",
+          "const": "/"
+        },
+        {
+          "description": "Display paths with backslashes.",
+          "type": "string",
+          "const": "\\"
+        }
+      ]
     }
   }
 }

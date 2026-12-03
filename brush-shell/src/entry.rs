@@ -257,10 +257,11 @@ async fn run_async(
     // we've set up everything else (in `run_in_shell`).
     let mut shell: BrushShell = instantiate_shell(&args, cli_args).await?;
     // Set the presentation and virtual namespace before executing profile or rc commands.
-    shell.options_mut().windows_forward_slashes =
-        cfg!(windows) && file_config.windows.forward_slashes.unwrap_or(true);
-    let virtual_drive_root = cfg!(windows) && file_config.windows.virtual_drive_root(&args);
     let opts = shell.options_mut();
+    opts.windows_forward_slashes = cfg!(windows)
+        && file_config.windows.path_display_separator
+            == config::WindowsPathDisplaySeparator::ForwardSlash;
+    let virtual_drive_root = cfg!(windows) && file_config.windows.virtual_drive_root(&args);
     opts.windows_virtual_root = virtual_drive_root;
     if virtual_drive_root {
         opts.windows_virtual_root_prompt

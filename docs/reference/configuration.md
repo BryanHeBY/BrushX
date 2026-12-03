@@ -104,14 +104,15 @@ Windows-specific shell path settings (ignored on other platforms):
 
 ```toml
 [windows]
-forward-slashes = true
+path-display-separator = '/'
 virtual-drive-root = true
 # Optional: override the primary prompt only at the virtual root.
 virtual-root-prompt = 'brush:\w\$ '
 ```
 
-- `forward-slashes` defaults to true and affects native-looking paths displayed by the prompt
-  and `pwd`. It does not change the value the Windows filesystem receives.
+- `path-display-separator` accepts `"/"` (the default) or `"\\"` (a single backslash). It
+  affects the native paths displayed by the prompt and `pwd`. The filesystem still receives
+  native paths.
 - `virtual-drive-root` defaults to true for ordinary Brush and false when invoked with `--sh`
   or `--posix` (an explicit value can override this). It exposes the available drives as
   lowercase directories under `/`. For example, `cd /`, `ls`, then `cd c` enters `C:\`.

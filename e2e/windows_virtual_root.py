@@ -93,7 +93,7 @@ printf 'startup:%s\\n' loaded
     cfg.write_text(
         "[windows]\n"
         f"virtual-drive-root = {flag}\n"
-        "forward-slashes = true\n"
+        "path-display-separator = '/'\n"
         r"virtual-root-prompt = 'root-fixture \w> '" "\n",
         encoding="utf-8",
     )
