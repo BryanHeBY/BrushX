@@ -21,6 +21,8 @@ pub enum RefreshReason {
     PreviewChanged,
     /// The selected range changed.
     SelectionChanged,
+    /// The host requested a refresh for the active input round.
+    HostRequested,
 }
 
 /// An inline completion replacing a range of the draft.

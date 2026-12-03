@@ -177,6 +177,18 @@ the existing Bash prompt, including any continuation prompt already expanded. It
 
 ## Frame presentation
 
+For a host-rendered Reedline session, pair `InteractiveShell::new_hosted` with
+`ReedlineInputBackend::with_host_input`. The host feeds key, paste, and resize
+events and owns raw mode and terminal output. Use `watch_editor_frames` for the
+current draft, effective prompt and styled display fragments, history search
+state, and completion candidates. Display revisions advance independently of
+edit revisions and intermediate frames can coalesce. Apply a selected candidate
+through the usual versioned `EditAction::SelectCompletion` request.
+
+Use `request_presentation_refresh` for external changes such as a completed
+query. The request targets the active round and triggers the `HostRequested`
+reason for providers that opt in. It reuses the prepared native Bash prompt.
+
 Register `PromptPresentation` and `HighlightPresentation` in
 `SessionContributions` to derive display overrides from editor input. Reedline
 captures the raw draft and the visible inline suggestion before layout. It

@@ -29,6 +29,7 @@ pub struct ReedlineInputBackend {
     active_extensions: ActiveExtensions,
     frame_styles: highlighter::FrameStyles,
     terminal_input: std::sync::Arc<std::sync::Mutex<super::terminal_input::TerminalInput>>,
+    hosted: bool,
 }
 
 pub(super) type ActiveExtensions = std::sync::Arc<std::sync::Mutex<Option<SessionExtensions>>>;
@@ -229,7 +230,31 @@ impl ReedlineInputBackend {
             terminal_input: std::sync::Arc::new(std::sync::Mutex::new(
                 super::terminal_input::TerminalInput::new(std::time::Duration::from_millis(500)),
             )),
+            hosted: false,
         })
+    }
+
+    /// Uses a host event source instead of reading physical terminal input. Use
+    /// `SessionExtensions::watch_editor_frames` to receive display updates.
+    #[must_use]
+    pub fn with_host_input(
+        mut self,
+        size: (u16, u16),
+        input: impl FnMut(std::time::Duration) -> std::io::Result<Option<crossterm::event::Event>>
+        + Send
+        + 'static,
+    ) -> Self {
+        self.hosted = true;
+        if let Some(reedline) = &mut self.reedline {
+            let active = self.active_extensions.clone();
+            reedline.set_host_display(size, input, move |display| {
+                let extensions = crate::session::lock(&active).clone();
+                if let Some(extensions) = extensions {
+                    extensions.publish_editor_frame(display);
+                }
+            });
+        }
+        self
     }
 }
 
@@ -394,13 +419,22 @@ impl ReedlineInputBackend {
         let Some(reedline) = &mut self.reedline else {
             return Ok(EditorReadResult::Finished(ReadResult::Eof));
         };
-        configure_editor(reedline, &self.terminal_input, &options, raw_input);
+        configure_editor(
+            reedline,
+            &self.terminal_input,
+            &options,
+            raw_input,
+            self.hosted,
+        );
         let theme = self
             .extensions
             .as_ref()
             .map_or_else(std::sync::Arc::default, SessionExtensions::active_theme);
         configure_theme(reedline, &self.frame_styles, &theme);
-        let _terminal_modes = TerminalModes::enter(&options).map_err(ShellError::InputError)?;
+        let _terminal_modes = (!self.hosted)
+            .then(|| TerminalModes::enter(&options))
+            .transpose()
+            .map_err(ShellError::InputError)?;
         let lazy_continuation = editor_read.lazy_continuation;
         let expand_continuation = || {
             tokio::task::block_in_place(|| {
@@ -455,7 +489,13 @@ impl ReedlineInputBackend {
             style_prompt: reedline.effective_ansi_coloring(),
         };
         let signal = reedline.read_line(&prompt);
-        super::terminal_input::pause_crossterm_reader();
+        if self.hosted {
+            if let Some(extensions) = &self.extensions {
+                extensions.clear_editor_frame();
+            }
+        } else {
+            super::terminal_input::pause_crossterm_reader();
+        }
         let raw = host
             .as_ref()
             .is_some_and(|(_, _, flag)| flag.load(std::sync::atomic::Ordering::Relaxed));
@@ -609,16 +649,23 @@ fn configure_editor(
     terminal_input: &std::sync::Arc<std::sync::Mutex<super::terminal_input::TerminalInput>>,
     options: &brush_core::ReadlineOptions,
     raw_input: bool,
+    hosted: bool,
 ) {
-    let interrupt_byte = brush_core::sys::input::readline_terminal_keys()
-        .into_iter()
-        .find_map(|(byte, function)| function.is_none().then_some(byte));
-    super::terminal_input::attach(
-        reedline,
-        terminal_input,
-        raw_input,
-        std::time::Duration::from_millis(options.keyseq_timeout),
-    );
+    let interrupt_byte = if hosted {
+        None
+    } else {
+        brush_core::sys::input::readline_terminal_keys()
+            .into_iter()
+            .find_map(|(byte, function)| function.is_none().then_some(byte))
+    };
+    if !hosted {
+        super::terminal_input::attach(
+            reedline,
+            terminal_input,
+            raw_input,
+            std::time::Duration::from_millis(options.keyseq_timeout),
+        );
+    }
     reedline.set_editable_history(true);
     reedline.set_byte_oriented(options.byte_oriented);
     reedline.set_line_display(reedline::LineDisplay {
@@ -852,7 +899,7 @@ fn publish_edit(
     byte_oriented: bool,
 ) {
     let (text, cursor) = reedline.host_buffer();
-    let mut snapshot = EditSnapshot {
+    state.publish_snapshot(EditSnapshot {
         text,
         cursor,
         mode: reedline.prompt_edit_mode().to_string(),
@@ -862,13 +909,7 @@ fn publish_edit(
             .then(|| reedline.current_selection().map(|(start, end)| start..end))
             .flatten(),
         version: state.version,
-    };
-    if state.snapshot.as_ref() != Some(&snapshot) {
-        state.version.0 += 1;
-        snapshot.version = state.version;
-        state.snapshot = Some(snapshot);
-        state.completions = None;
-    }
+    });
 }
 
 fn compose_key_bindings(
@@ -941,6 +982,117 @@ fn compose_key_bindings(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(
+        clippy::panic_in_result_fn,
+        reason = "assertions in a hosted editor test"
+    )]
+    async fn hosted_editor_publishes_draft_and_accepts_versioned_completion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::ReedlineInputBackend;
+        use crate::session::{
+            CompletionCandidate, EditAction, EditRequest, SessionContributions, SessionExtensions,
+        };
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        use std::sync::Arc;
+
+        let shell = brush_core::Shell::builder()
+            .interactive(true)
+            .profile(brush_core::ProfileLoadBehavior::Skip)
+            .rc(brush_core::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+        let shell = Arc::new(tokio::sync::Mutex::new(shell));
+        let extensions = SessionExtensions::with_input_config_snapshots();
+        extensions
+            .register(
+                extensions.config_version(),
+                SessionContributions {
+                    completions: vec![Arc::new(|draft, _| {
+                        Ok(vec![
+                            CompletionCandidate::new(
+                                0..draft.text.len(),
+                                "hosted=selected".to_owned(),
+                            ),
+                            CompletionCandidate::new(
+                                0..draft.text.len(),
+                                "hosted=alternate".to_owned(),
+                            ),
+                        ])
+                    })],
+                    ..SessionContributions::default()
+                },
+            )
+            .map_err(std::io::Error::other)?;
+        let frames = extensions.watch_editor_frames();
+        let actions = extensions.clone();
+        let mut phase = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut input = ReedlineInputBackend::new(&crate::UIOptions::default(), &shell)?
+            .with_host_input((80, 24), move |_| {
+                if std::time::Instant::now() > deadline {
+                    return Err(std::io::Error::other("hosted editor test timed out"));
+                }
+                let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+                let frame = frames.borrow().clone();
+                match phase {
+                    0 => {
+                        phase = 1;
+                        Ok(Some(key(KeyCode::Char('h'))))
+                    }
+                    1 => {
+                        assert_eq!(
+                            frame.as_ref().map(|frame| frame.edit.text.as_str()),
+                            Some("h")
+                        );
+                        phase = 2;
+                        Ok(Some(key(KeyCode::Tab)))
+                    }
+                    2 => {
+                        let Some(list) =
+                            frame.as_ref().and_then(|frame| frame.completions.as_ref())
+                        else {
+                            std::thread::yield_now();
+                            return Ok(None);
+                        };
+                        let Some((candidate, _)) = list.candidates.first() else {
+                            return Err(std::io::Error::other("missing completion"));
+                        };
+                        assert!(matches!(
+                            actions.request_edit(
+                                list.configuration,
+                                list.input,
+                                EditAction::SelectCompletion(*candidate)
+                            ),
+                            EditRequest::Queued(_)
+                        ));
+                        phase = 3;
+                        Ok(None)
+                    }
+                    3 => {
+                        assert_eq!(
+                            frame.as_ref().map(|frame| frame.edit.text.as_str()),
+                            Some("hosted=selected")
+                        );
+                        phase = 4;
+                        Ok(Some(key(KeyCode::Enter)))
+                    }
+                    _ => Ok(Some(Event::Key(KeyEvent::new(
+                        KeyCode::Char('d'),
+                        KeyModifiers::CONTROL,
+                    )))),
+                }
+            });
+        let options = crate::InteractiveOptions::default();
+        let mut interactive = crate::InteractiveShell::new_hosted(&shell, &mut input, &options)?
+            .with_extensions(extensions);
+        interactive.run_interactively().await?;
+        assert_eq!(
+            shell.lock().await.env_str("hosted").as_deref(),
+            Some("selected")
+        );
+        Ok(())
+    }
     use super::*;
 
     #[test]

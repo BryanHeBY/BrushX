@@ -810,6 +810,11 @@ impl Menu for ColumnarMenu {
         self.col_pos = col_pos;
     }
 
+    fn selected_index(&self) -> Option<usize> {
+        let index = self.index();
+        (index < self.get_values().len()).then_some(index)
+    }
+
     fn menu_required_lines(&self, _terminal_columns: u16) -> u16 {
         self.get_rows().min(self.status_cap.unwrap_or(u16::MAX))
     }

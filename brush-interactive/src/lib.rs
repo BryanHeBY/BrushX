@@ -52,6 +52,9 @@ mod completion;
 // Reedline-based shell
 #[cfg(reedline_backend)]
 mod reedline;
+/// Terminal events accepted by a hosted Reedline editor.
+#[cfg(reedline_backend)]
+pub use crossterm::event::Event as HostedInputEvent;
 #[cfg(reedline_backend)]
 pub use reedline::ReedlineInputBackend;
 

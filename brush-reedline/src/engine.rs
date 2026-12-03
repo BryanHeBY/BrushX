@@ -87,6 +87,46 @@ const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 type InputSource = Box<dyn FnMut(Duration) -> io::Result<Option<Event>> + Send>;
 
+/// An editor frame for a host renderer. Text fields retain the editor's SGR
+/// styles when coloring is enabled. Cursor coordinates in the draft are not
+/// screen coordinates; each host wraps the frame for its own layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HostDisplayFrame {
+    /// Unstyled draft and its UTF-8 byte cursor offset.
+    pub draft: String,
+    /// UTF-8 byte offset of the cursor in `draft`.
+    pub cursor: usize,
+    /// Selected range in `draft`, if the editor can report one.
+    pub selection: Option<std::ops::Range<usize>>,
+    /// Current editing mode.
+    pub mode: PromptEditMode,
+    /// Effective left prompt.
+    pub prompt: String,
+    /// Effective right prompt.
+    pub right_prompt: String,
+    /// Mode, menu, or search indicator to display before the buffer.
+    pub indicator: String,
+    /// Display fragments before the cursor, including continuation prompts.
+    pub before_cursor: String,
+    /// Display fragments after the cursor, including continuation prompts.
+    pub after_cursor: String,
+    /// Visible inline hint, if any.
+    pub hint: String,
+    /// Editor status line.
+    pub status: String,
+    /// Prompt footer.
+    pub footer: String,
+    /// Whether the editor is drawing the history search view.
+    pub history_search: bool,
+    /// Whether the completion menu has visible candidates.
+    pub completion_visible: bool,
+    /// Selected position in the visible completion menu, if any.
+    pub selected_completion: Option<usize>,
+}
+
+type HostDisplay = Box<dyn FnMut(HostDisplayFrame) + Send>;
+
 /// Optional Readline-compatible presentation and history editing behavior.
 #[derive(Default)]
 pub struct LineDisplay {
@@ -352,6 +392,8 @@ pub struct Reedline {
     ordered_events: Option<VecDeque<Event>>,
     ordered_repaint: bool,
     input_source: Option<InputSource>,
+    host_display: Option<HostDisplay>,
+    host_display_size: (u16, u16),
 
     // Whether lines should be accepted immediately
     immediately_accept: bool,
@@ -554,6 +596,9 @@ impl RepaintSignal {
 
 impl Drop for Reedline {
     fn drop(&mut self) {
+        if self.host_display.is_some() {
+            return;
+        }
         if self.cursor_shapes.is_some() {
             let _ignore = raw_mode::enable();
             let mut stdout = std::io::stdout();
@@ -723,6 +768,8 @@ impl Reedline {
             ordered_events: None,
             ordered_repaint: false,
             input_source: None,
+            host_display: None,
+            host_display_size: (80, 24),
             immediately_accept: false,
             break_signal: None,
             repaint_signal: None,
@@ -1466,6 +1513,21 @@ impl Reedline {
         self.input_source = source;
     }
 
+    /// Uses a host terminal event source and delivers display frames instead of
+    /// writing to the physical terminal. The host owns terminal modes and input.
+    pub fn set_host_display(
+        &mut self,
+        size: (u16, u16),
+        input: impl FnMut(Duration) -> io::Result<Option<Event>> + Send + 'static,
+        display: impl FnMut(HostDisplayFrame) + Send + 'static,
+    ) {
+        self.ordered_events.get_or_insert_default();
+        self.set_input_source(Some(Box::new(input)));
+        self.host_display = Some(Box::new(display));
+        self.host_display_size = (size.0.max(1), size.1.max(1));
+        self.painter.use_host_display();
+    }
+
     /// Uses the host's cursor-position reader for terminal queries. A custom
     /// input source and the cursor reader should share the same event stream.
     pub fn set_cursor_position_query(&mut self, query: Option<CursorPositionQuery>) {
@@ -1640,6 +1702,9 @@ impl Reedline {
     /// Returns a [`std::io::Result`] in which the `Err` type is [`std::io::Result`]
     /// and the `Ok` variant wraps a [`Signal`] which handles user inputs.
     pub fn read_line(&mut self, prompt: &dyn Prompt) -> Result<Signal> {
+        if self.host_display.is_some() {
+            return self.read_line_helper(prompt);
+        }
         raw_mode::enable()?;
         self.bracketed_paste.enter();
         self.kitty_protocol.enter();
@@ -1746,8 +1811,15 @@ impl Reedline {
         self.submit_cursor = None;
         let suspended_state = self.begin_read();
         self.ordered_repaint = false;
-        self.painter
-            .initialize_prompt_position(suspended_state.as_ref())?;
+        if self.host_display.is_some() {
+            self.painter.initialize_prompt_position_with_size(
+                self.host_display_size,
+                suspended_state.as_ref(),
+            )?;
+        } else {
+            self.painter
+                .initialize_prompt_position(suspended_state.as_ref())?;
+        }
         self.repaint(prompt)?;
 
         loop {
@@ -1849,6 +1921,11 @@ impl Reedline {
             if !self.immediately_accept && self.ordered_events.is_some() {
                 if let Some(source) = &mut self.input_source {
                     if let Some(event) = source(self.poll_interval)? {
+                        if self.host_display.is_some()
+                            && let Event::Resize(width, height) = &event
+                        {
+                            self.host_display_size = ((*width).max(1), (*height).max(1));
+                        }
                         if let ControlFlow::Break(signal) =
                             self.process_input_batch(prompt, vec![event])?
                         {
@@ -3975,6 +4052,9 @@ impl Reedline {
                 "",
             );
 
+            if self.publish_host_display(&lines, true, false) {
+                return Ok(());
+            }
             self.painter.repaint_buffer(
                 prompt,
                 &lines,
@@ -4307,6 +4387,10 @@ impl Reedline {
             }
         }
 
+        let completion_visible = self.menus.iter().any(|menu| menu.is_visible());
+        if self.publish_host_display(&lines, false, completion_visible) {
+            return Ok(());
+        }
         let menu = self.menus.iter().find(|menu| menu.is_visible());
 
         self.painter.repaint_buffer(
@@ -4332,6 +4416,51 @@ impl Reedline {
         }
 
         Ok(())
+    }
+
+    fn publish_host_display(
+        &mut self,
+        lines: &PromptLines<'_>,
+        history_search: bool,
+        completion_visible: bool,
+    ) -> bool {
+        if self.host_display.is_none() {
+            return false;
+        }
+        let (draft, cursor) = self.host_buffer();
+        let frame = HostDisplayFrame {
+            draft,
+            cursor,
+            mode: self.prompt_edit_mode(),
+            selection: if self.byte_oriented {
+                None
+            } else {
+                self.current_selection().map(|(start, end)| start..end)
+            },
+            prompt: lines.prompt_str_left.to_string(),
+            right_prompt: lines.prompt_str_right.to_string(),
+            indicator: lines.prompt_indicator.to_string(),
+            before_cursor: lines.before_cursor.to_string(),
+            after_cursor: lines.after_cursor.to_string(),
+            hint: if completion_visible {
+                String::new()
+            } else {
+                lines.hint.to_owned()
+            },
+            status: lines.status.to_string(),
+            footer: lines.footer.to_string(),
+            history_search,
+            completion_visible,
+            selected_completion: self
+                .menus
+                .iter()
+                .find(|menu| menu.is_visible())
+                .and_then(Menu::selected_index),
+        };
+        if let Some(display) = &mut self.host_display {
+            display(frame);
+        }
+        true
     }
 
     /// Adds an external printer

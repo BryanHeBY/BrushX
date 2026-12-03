@@ -84,6 +84,25 @@ pub struct CompletionSnapshot {
     pub candidates: Vec<(CandidateId, CompletionCandidate)>,
 }
 
+/// Coherent edit and display state for a host-rendered Reedline input round.
+#[cfg(reedline_backend)]
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct HostedEditorFrame {
+    /// Monotonic display revision independent of the edit revision.
+    pub revision: u64,
+    /// Active input round, if tracked by the backend.
+    pub round: Option<InputRoundId>,
+    /// Active contribution generation.
+    pub configuration: ConfigVersion,
+    /// Draft and revision used by versioned editor actions.
+    pub edit: EditSnapshot,
+    /// Current terminal-independent display fragments.
+    pub display: reedline::HostDisplayFrame,
+    /// Candidates matching this draft and configuration.
+    pub completions: Option<CompletionSnapshot>,
+}
+
 /// A versioned operation submitted to the editing thread.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -135,6 +154,10 @@ pub(crate) struct EditorState {
     pub(crate) snapshot: Option<EditSnapshot>,
     #[cfg(reedline_backend)]
     pub(crate) version: InputVersion,
+    #[cfg(reedline_backend)]
+    pub(crate) display_revision: u64,
+    #[cfg(reedline_backend)]
+    pub(crate) refresh_presentation: bool,
     pub(crate) wake: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(reedline_backend)]
     pub(crate) pending: VecDeque<PendingAction>,
@@ -145,6 +168,17 @@ pub(crate) struct EditorState {
 
 #[cfg(reedline_backend)]
 impl EditorState {
+    pub(crate) fn publish_snapshot(&mut self, snapshot: EditSnapshot) {
+        if self.snapshot.as_ref() != Some(&snapshot) {
+            self.version.0 += 1;
+            self.snapshot = Some(EditSnapshot {
+                version: self.version,
+                ..snapshot
+            });
+            self.completions = None;
+        }
+    }
+
     pub(crate) fn offer_completions(
         &mut self,
         configuration: ConfigVersion,
@@ -166,6 +200,7 @@ impl EditorState {
 
     pub(crate) fn end_read(&mut self) {
         self.round = None;
+        self.refresh_presentation = false;
         self.wake = None;
         self.snapshot = None;
         self.completions = None;

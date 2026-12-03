@@ -167,6 +167,9 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
             .syntax_highlighting
             .unwrap_or(self.syntax_enabled);
         let mut presentation = self.presentation.borrow_mut();
+        if std::mem::take(&mut extensions.editor().refresh_presentation) {
+            presentation.request_refresh();
+        }
         presentation.update(
             frame,
             snapshot,

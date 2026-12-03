@@ -143,7 +143,6 @@ enum Output {
     Terminal(std::io::BufWriter<std::io::Stderr>),
     /// Discards all output, used in tests. The second field is the answer to
     /// give a cursor query, or `None` to refuse one.
-    #[cfg(test)]
     Sink(std::io::Sink, Option<(u16, u16)>),
     /// Captures all output into a buffer so tests can assert on the exact
     /// escape-byte stream the painter emits (not tmux-specific — any
@@ -191,7 +190,6 @@ impl W {
     /// Like [`W::sink`], but answers a cursor query with `position` rather than
     /// refusing, so a test can drive the paths that measure the cursor instead
     /// of only their "no answer" branch.
-    #[cfg(test)]
     pub(crate) fn sink_with_cursor_at(position: (u16, u16)) -> Self {
         Output::Sink(std::io::sink(), Some(position)).into()
     }
@@ -291,7 +289,6 @@ impl Write for Output {
     fn write(&mut self, buf: &[u8]) -> Result<usize> {
         match self {
             Output::Terminal(w) => w.write(buf),
-            #[cfg(test)]
             Output::Sink(w, _) => w.write(buf),
             #[cfg(test)]
             Output::Capture(w) => w.write(buf),
@@ -320,7 +317,6 @@ impl Write for Output {
     fn flush(&mut self) -> Result<()> {
         match self {
             Output::Terminal(w) => w.flush(),
-            #[cfg(test)]
             Output::Sink(w, _) => w.flush(),
             #[cfg(test)]
             Output::Capture(w) => w.flush(),
@@ -346,7 +342,6 @@ impl W {
     pub(crate) fn cursor_position(&self) -> Result<(u16, u16)> {
         match &self.output {
             Output::Terminal(_) => cursor::position(),
-            #[cfg(test)]
             Output::Sink(_, position) => {
                 position.ok_or_else(|| std::io::Error::other("no terminal attached"))
             }
@@ -642,6 +637,9 @@ pub struct Painter {
 }
 
 impl Painter {
+    pub(crate) fn use_host_display(&mut self) {
+        self.stdout = W::sink_with_cursor_at((0, 0));
+    }
     pub(crate) fn new(stdout: W) -> Self {
         let term = var_os("TERM");
         let term_is_dumb = term_is_dumb(term.as_deref());

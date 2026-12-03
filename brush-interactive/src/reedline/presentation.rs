@@ -21,9 +21,14 @@ pub(super) struct FramePresentation {
     highlights: Vec<HighlightOverride>,
     highlighting: bool,
     highlight_with_preview: bool,
+    host_requested: bool,
 }
 
 impl FramePresentation {
+    pub(super) fn request_refresh(&mut self) {
+        self.host_requested = true;
+    }
+
     pub(super) fn update(
         &mut self,
         frame: reedline::PromptInput<'_>,
@@ -43,6 +48,7 @@ impl FramePresentation {
                 text: preview.text.to_owned(),
             }),
         };
+        let host_requested = std::mem::take(&mut self.host_requested);
         if self.configuration != Some(configuration) {
             *self = Self {
                 configuration: Some(configuration),
@@ -50,6 +56,9 @@ impl FramePresentation {
             };
         }
         let mut reasons = input.changes_since(self.previous.as_ref());
+        if host_requested {
+            reasons.push(crate::presentation::RefreshReason::HostRequested);
+        }
         if self.previous.is_some()
             && self.highlight_with_preview != frame.highlight_with_preview
             && !reasons.contains(&crate::presentation::RefreshReason::PreviewChanged)

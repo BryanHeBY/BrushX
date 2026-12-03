@@ -13,6 +13,8 @@ mod editing;
 mod recording;
 pub use contributions::*;
 pub(crate) use editing::EditorState;
+#[cfg(reedline_backend)]
+pub use editing::HostedEditorFrame;
 pub use editing::{
     CandidateId, CompletionSnapshot, EditAction, EditRequest, InputRoundId, RestartDraft,
     SubmissionMetadata,
@@ -298,6 +300,8 @@ struct SessionState {
     snapshot_input_config: bool,
     configuration: Mutex<Configurations>,
     editor: Mutex<EditorState>,
+    #[cfg(reedline_backend)]
+    frames: tokio::sync::watch::Sender<Option<Arc<HostedEditorFrame>>>,
 }
 
 /// Optional session integration. Create a separate instance for each
@@ -346,12 +350,80 @@ impl SessionExtensions {
             snapshot_input_config,
             configuration: Mutex::default(),
             editor: Mutex::default(),
+            #[cfg(reedline_backend)]
+            frames: tokio::sync::watch::channel(None).0,
         }))
     }
 
     /// Identifies this session. Use the same ID to associate a separate PTY stream.
     pub fn id(&self) -> SessionId {
         self.0.id
+    }
+
+    /// Watches the latest host-rendered input frame. Intermediate paints may
+    /// coalesce. A value of `None` indicates no active hosted input frame.
+    #[cfg(reedline_backend)]
+    pub fn watch_editor_frames(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<Arc<HostedEditorFrame>>> {
+        self.0.frames.subscribe()
+    }
+
+    #[cfg(reedline_backend)]
+    pub(crate) fn publish_editor_frame(&self, display: reedline::HostDisplayFrame) {
+        let configuration = self.configuration();
+        let version = configuration.active().version;
+        let mut editor = self.editor();
+        let input = editor.version;
+        editor.publish_snapshot(EditSnapshot {
+            text: display.draft.clone(),
+            cursor: display.cursor,
+            mode: display.mode.to_string(),
+            selection: display.selection.clone(),
+            version: input,
+        });
+        let frame = editor.snapshot.clone().map(|edit| {
+            editor.display_revision += 1;
+            Arc::new(HostedEditorFrame {
+                revision: editor.display_revision,
+                round: editor.round,
+                configuration: version,
+                completions: editor
+                    .completions
+                    .as_ref()
+                    .filter(|list| list.configuration == version && list.input == edit.version)
+                    .cloned(),
+                edit,
+                display,
+            })
+        });
+        drop(editor);
+        drop(configuration);
+        if frame.is_some() {
+            self.0.frames.send_replace(frame);
+        }
+    }
+
+    #[cfg(reedline_backend)]
+    pub(crate) fn clear_editor_frame(&self) {
+        self.0.frames.send_replace(None);
+    }
+
+    /// Requests a provider refresh for the named input round. Multiple requests
+    /// before the next frame coalesce into one `HostRequested` reason.
+    #[cfg(reedline_backend)]
+    pub fn request_presentation_refresh(&self, round: InputRoundId) -> UpdateStatus {
+        let mut editor = self.editor();
+        if editor.round != Some(round) {
+            return UpdateStatus::Stale;
+        }
+        let Some(wake) = editor.wake.clone() else {
+            return UpdateStatus::Unsupported;
+        };
+        editor.refresh_presentation = true;
+        drop(editor);
+        wake();
+        UpdateStatus::Applied
     }
 
     /// Subscribes to future events. A full queue drops new events for that

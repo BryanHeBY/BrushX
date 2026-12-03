@@ -244,6 +244,11 @@ pub trait Menu: Send {
 
     /// Select the entry with the given index.
     fn set_selection(&mut self, _index: usize) {}
+
+    /// Index of the visible selection for a host renderer.
+    fn selected_index(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Struct to store configuration for a menu.
@@ -734,6 +739,10 @@ impl Menu for ReedlineMenu {
 
     fn set_selection(&mut self, index: usize) {
         self.as_mut().set_selection(index);
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        self.as_ref().selected_index()
     }
 }
 

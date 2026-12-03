@@ -275,8 +275,8 @@ pub use painting::{Painter, StyledText, TerminalTakenSignal};
 mod byte_buffer;
 mod engine;
 pub use engine::{
-    EditorCommand, HostEditAction, HostEditActionHook, HostEditHook, LineDisplay, MouseClickMode,
-    Reedline, RepaintSignal,
+    EditorCommand, HostDisplayFrame, HostEditAction, HostEditActionHook, HostEditHook, LineDisplay,
+    MouseClickMode, Reedline, RepaintSignal,
 };
 
 #[cfg(feature = "system_clipboard")]
