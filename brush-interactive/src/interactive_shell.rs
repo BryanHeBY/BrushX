@@ -1,11 +1,13 @@
+//! Runs the interactive read, submission, and command-execution loop.
+
 use std::io::IsTerminal as _;
 use std::io::Write as _;
 use std::ops::ControlFlow;
 use std::time::{Instant, SystemTime};
 
 use crate::session::{
-    CommandId, CommandResult, CommandReturn, CommandStart, InputSource, SessionEvent,
-    SessionExtensions, Submission, SubmissionDecision,
+    CommandId, CommandResult, CommandReturn, CommandStart, InputConfigScope, InputSource,
+    SessionEvent, SessionExtensions, Submission, SubmissionDecision,
 };
 
 use crate::InputBackend;
@@ -374,6 +376,12 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             .map(|extensions| extensions.snapshot(&shell));
         drop(shell);
 
+        // Keep the captured contributions alive after the editor returns so
+        // submission uses the same configuration as the prompt and key bindings.
+        let input_config = match &self.extensions {
+            Some(extensions) => extensions.begin_input_config()?,
+            None => None,
+        };
         let read = if let Some((extensions, snapshot)) = self.extensions.as_ref().zip(snapshot) {
             let mut provided = extensions.prompt(&snapshot);
             let prefix = self.terminal_integration.pre_prompt();
@@ -410,8 +418,9 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
             other => other?,
         };
         match read_result {
-            ReadResult::Input(read_result) => self.submit_line(read_result).await,
+            ReadResult::Input(read_result) => self.submit_line(read_result, input_config).await,
             ReadResult::BoundCommand(read_result) => {
+                drop(input_config);
                 // We got a line that was bound to keybindings; execute it.
                 self.execute_line(read_result, None).await.map(Some)
             }
@@ -458,41 +467,45 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
     async fn submit_line(
         &mut self,
         text: String,
+        input_config: Option<InputConfigScope>,
     ) -> Result<Option<InteractiveExecutionResult>, ShellError> {
         let submission = self.input.take_submission_metadata();
         let source = submission.map_or(InputSource::Enter, |metadata| metadata.source);
-        if let Some(extensions) = &self.extensions {
-            let (_, bundles) = extensions.contributions();
-            if let Some(handler) = bundles.iter().find_map(|bundle| bundle.submission.as_ref()) {
-                let snapshot = {
-                    let shell = self.shell.lock().await;
-                    extensions.snapshot(&shell)
-                };
-                let input = Submission {
-                    session: snapshot,
-                    source,
-                    text,
-                    input_version: submission.map(|metadata| metadata.version),
-                };
-                let decision = handler(&input).unwrap_or_else(|error| {
-                    tracing::debug!("interactive submission handler failed: {error}");
-                    SubmissionDecision::Bash
-                });
-                match decision {
-                    SubmissionDecision::Bash => {
-                        return self.execute_line(input.text, Some(source)).await.map(Some);
-                    }
-                    SubmissionDecision::Consumed => self.input.set_read_buffer(String::new(), 0),
-                    SubmissionDecision::KeepEditing => {
-                        let cursor =
-                            submission.map_or(input.text.len(), |metadata| metadata.cursor);
-                        self.input.set_read_buffer(input.text, cursor);
-                    }
-                }
-                return Ok(None);
+        let (text, decision) = if let Some(extensions) = &self.extensions
+            && let Some(handler) = extensions.submission_handler()
+        {
+            let snapshot = {
+                let shell = self.shell.lock().await;
+                extensions.snapshot(&shell)
+            };
+            let input = Submission {
+                session: snapshot,
+                source,
+                text,
+                input_version: submission.map(|metadata| metadata.version),
+            };
+            let decision = handler(&input).unwrap_or_else(|error| {
+                tracing::debug!("interactive submission handler failed: {error}");
+                SubmissionDecision::Bash
+            });
+            (input.text, decision)
+        } else {
+            (text, SubmissionDecision::Bash)
+        };
+        // Execution can outlive the editor by an arbitrary amount of time.
+        drop(input_config);
+        match decision {
+            SubmissionDecision::Bash => self.execute_line(text, Some(source)).await.map(Some),
+            SubmissionDecision::Consumed => {
+                self.input.set_read_buffer(String::new(), 0);
+                Ok(None)
+            }
+            SubmissionDecision::KeepEditing => {
+                let cursor = submission.map_or(text.len(), |metadata| metadata.cursor);
+                self.input.set_read_buffer(text, cursor);
+                Ok(None)
             }
         }
-        self.execute_line(text, Some(source)).await.map(Some)
     }
 
     /// Executes the given line of input.
@@ -804,6 +817,112 @@ mod tests {
             ),
             "{observed:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn submission_uses_the_configuration_that_opened_the_read()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::session::{ContributionId, PromptOverride, SessionContributions};
+        use std::sync::{Arc, Weak};
+
+        struct ReplacingInput {
+            extensions: SessionExtensions,
+            registration: Option<ContributionId>,
+            old_runtime: Weak<()>,
+            submissions: std::collections::VecDeque<&'static str>,
+        }
+
+        impl InputBackend for ReplacingInput {
+            #[allow(clippy::unused_async_trait_impl, reason = "a test double")]
+            async fn read_line(
+                &mut self,
+                _shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+                prompt: InteractivePrompt,
+            ) -> Result<ReadResult, ShellError> {
+                if let Some(id) = self.registration.take() {
+                    assert_eq!(prompt.prompt, "old prompt");
+                    let current = self.extensions.active_config_version();
+                    let next = self
+                        .extensions
+                        .replace(
+                            self.extensions.config_version(),
+                            id,
+                            SessionContributions {
+                                prompts: vec![Arc::new(|_| {
+                                    Ok(PromptOverride {
+                                        left: Some("new prompt".to_owned()),
+                                        ..PromptOverride::default()
+                                    })
+                                })],
+                                submission: Some(Arc::new(|submission| {
+                                    assert_eq!(submission.text, "NEW_ROUND=1");
+                                    Ok(SubmissionDecision::Bash)
+                                })),
+                                ..SessionContributions::default()
+                            },
+                        )
+                        .map_err(std::io::Error::other)?;
+                    assert_ne!(current, next);
+                    assert_eq!(current, self.extensions.active_config_version());
+                    assert!(self.old_runtime.upgrade().is_some());
+                } else {
+                    assert_eq!(prompt.prompt, "new prompt");
+                    assert_eq!(
+                        self.extensions.config_version(),
+                        self.extensions.active_config_version()
+                    );
+                    assert!(self.old_runtime.upgrade().is_none());
+                }
+                Ok(self
+                    .submissions
+                    .pop_front()
+                    .map_or(ReadResult::Eof, |text| ReadResult::Input(text.to_owned())))
+            }
+        }
+
+        let shell = brush_core::Shell::builder()
+            .interactive(true)
+            .profile(brush_core::ProfileLoadBehavior::Skip)
+            .rc(brush_core::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+        let shell = Arc::new(tokio::sync::Mutex::new(shell));
+        let extensions = SessionExtensions::with_input_config_snapshots();
+        let runtime = Arc::new(());
+        let old_runtime = Arc::downgrade(&runtime);
+        let registration = extensions.register(
+            extensions.config_version(),
+            SessionContributions {
+                prompts: vec![Arc::new(|_| {
+                    Ok(PromptOverride {
+                        left: Some("old prompt".to_owned()),
+                        ..PromptOverride::default()
+                    })
+                })],
+                submission: Some(Arc::new(move |submission| {
+                    assert_eq!(submission.text, "OLD_ROUND=1");
+                    assert_eq!(Arc::strong_count(&runtime), 1);
+                    Ok(SubmissionDecision::Consumed)
+                })),
+                ..SessionContributions::default()
+            },
+        )?;
+        let mut input = ReplacingInput {
+            registration: Some(registration),
+            extensions: extensions.clone(),
+            old_runtime,
+            submissions: ["OLD_ROUND=1", "NEW_ROUND=1"].into(),
+        };
+        InteractiveShell::new(&shell, &mut input, &InteractiveOptions::default())?
+            .with_extensions(extensions.clone())
+            .run_interactively()
+            .await?;
+
+        let shell = shell.lock().await;
+        assert!(shell.env_str("OLD_ROUND").is_none());
+        assert_eq!(shell.env_str("NEW_ROUND").as_deref(), Some("1"));
+        assert!(extensions.begin_input_config().is_ok());
         Ok(())
     }
 

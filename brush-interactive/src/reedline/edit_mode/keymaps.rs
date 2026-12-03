@@ -1,3 +1,5 @@
+//! Resolves Readline keymaps, chords, and fallback host bindings for Reedline.
+
 use brush_core::interfaces::{
     InputFunction, Key, KeyAction, KeyBindings, KeySequence, KeyStroke, ReadlineKeymap,
 };
@@ -577,6 +579,46 @@ fn from_backend_key(map: ReadlineKeymap, key: KeySequence) -> Option<KeySequence
 mod tests {
     use super::*;
     use crate::session::{HostKeyBinding, KeyDecision, SessionContributions, SessionExtensions};
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn host_key_removal_waits_for_the_next_input() -> Result<(), Box<dyn std::error::Error>> {
+        let extensions = SessionExtensions::with_input_config_snapshots();
+        let registration = extensions.register(
+            extensions.config_version(),
+            SessionContributions {
+                keys: vec![HostKeyBinding {
+                    key: KeyStroke {
+                        alt: true,
+                        ..KeyStroke::from(Key::Character('s'))
+                    },
+                    handler: std::sync::Arc::new(|_| Ok(KeyDecision::SubmitRaw)),
+                }],
+                ..SessionContributions::default()
+            },
+        )?;
+        let mut maps = BindingMaps::new(reedline::default_emacs_keybindings());
+        maps.set_session_extensions(Some(extensions.clone()));
+        let key = crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+            reedline::KeyCode::Char('s'),
+            reedline::KeyModifiers::ALT,
+        ));
+
+        let first = extensions.begin_input_config()?;
+        let next_version = extensions.unregister(extensions.config_version(), registration)?;
+        assert_eq!(maps.chord_event(&key), Some(ReedlineEvent::None));
+        let (version, _) = maps
+            .take_host_handler()
+            .ok_or_else(|| std::io::Error::other("missing host key handler"))?;
+        assert_eq!(version, extensions.active_config_version());
+        assert_ne!(version, next_version);
+        drop(first);
+
+        let _second = extensions.begin_input_config()?;
+        let _ = maps.chord_event(&key);
+        assert!(maps.take_host_handler().is_none());
+        Ok(())
+    }
 
     #[test]
     #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]

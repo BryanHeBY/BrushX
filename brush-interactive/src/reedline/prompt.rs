@@ -1,3 +1,5 @@
+//! Renders the prepared shell prompt and host display for each Reedline frame.
+
 use crate::input_backend::InteractivePrompt;
 
 impl reedline::Prompt for InteractivePrompt {
@@ -114,7 +116,8 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
     fn prepare_render(&self) {
         if let Some((provided, extensions)) = self.host_prompt {
             let mut display = crate::session::lock(provided).clone();
-            let config = extensions.configuration();
+            let configurations = extensions.configuration();
+            let config = configurations.active();
             if display.version != config.version {
                 // The editing thread will compute the new provider output before
                 // its next draw. Meanwhile use the shell's prepared prompt.
@@ -131,8 +134,12 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
                     .flat_map(|(_, bundle)| bundle.highlights.iter().cloned())
                     .collect(),
             };
-            drop(config);
-            *crate::session::lock(self.frame_styles) = std::sync::Arc::new(styles);
+            drop(configurations);
+            let previous = std::mem::replace(
+                &mut *crate::session::lock(self.frame_styles),
+                std::sync::Arc::new(styles),
+            );
+            drop(previous);
             self.display.replace(display);
         }
     }

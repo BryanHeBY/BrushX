@@ -1,10 +1,12 @@
+//! Drives the Reedline editor and bridges its events to the interactive session.
+
 use nu_ansi_term::Style;
 use reedline::MenuBuilder;
 
 use super::{completer, edit_mode, highlighter, history, readline, validator};
 use crate::session::{
-    EditAction, EditSnapshot, InputSource, KeyDecision, PromptOverride, SessionExtensions,
-    SessionSnapshot, SubmissionMetadata, UpdateStatus,
+    ConfigVersion, EditAction, EditSnapshot, InputSource, KeyDecision, KeyHandler, PromptOverride,
+    SessionExtensions, SessionSnapshot, SubmissionMetadata, UpdateStatus,
 };
 use crate::{InputBackend, ReadResult, ShellError, input_backend::InteractivePrompt, refs};
 
@@ -408,6 +410,12 @@ impl ReedlineInputBackend {
             });
             state.end_read();
         }
+        if host.is_some() {
+            // The last frame and any unhandled key belong to the read that just ended.
+            let styles = std::mem::take(&mut *crate::session::lock(&self.frame_styles));
+            let key = take_host_key(&self.keymaps);
+            drop((styles, key));
+        }
         match signal {
             Ok(reedline::Signal::Success(s)) => Ok(ReadResult::Input(s)),
             Ok(reedline::Signal::CtrlC(_)) => Ok(ReadResult::Interrupted),
@@ -519,7 +527,7 @@ fn install_host_hook(
         let submitted_raw = submitted_raw.clone();
         reedline.set_host_edit_hook(Some(Box::new(move |reedline| {
             let version = crate::session::lock(&provided).version;
-            if version != extensions.config_version() {
+            if version != extensions.active_config_version() {
                 let mut new_prompt = extensions.prompt(&snapshot);
                 let mut provided = crate::session::lock(&provided);
                 new_prompt.decoration.clone_from(&provided.decoration);
@@ -538,21 +546,26 @@ fn install_host_hook(
     submitted_raw
 }
 
+fn take_host_key(
+    keymaps: &tokio::sync::Mutex<edit_mode::BindingMaps>,
+) -> Option<(ConfigVersion, KeyHandler)> {
+    tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current()
+            .block_on(keymaps.lock())
+            .take_host_handler()
+    })
+}
+
 fn dispatch_host_key(
     extensions: &SessionExtensions,
     keymaps: &tokio::sync::Mutex<edit_mode::BindingMaps>,
 ) -> bool {
-    let pending = tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current()
-            .block_on(keymaps.lock())
-            .take_host_handler()
-    });
-    if let Some((version, handler)) = pending
-        && version == extensions.config_version()
+    if let Some((version, handler)) = take_host_key(keymaps)
+        && version == extensions.active_config_version()
         && let Some(edit) = extensions.edit_snapshot()
     {
         match handler(&edit) {
-            Ok(KeyDecision::SubmitRaw) => return version == extensions.config_version(),
+            Ok(KeyDecision::SubmitRaw) => return version == extensions.active_config_version(),
             Ok(KeyDecision::Resume) => {}
             Err(error) => tracing::debug!("interactive key handler failed: {error}"),
         }
@@ -565,11 +578,12 @@ fn process_host_actions(
     reedline: &mut reedline::Reedline,
     byte_oriented: bool,
 ) -> bool {
-    let config = extensions.configuration();
+    let configurations = extensions.configuration();
+    let version = configurations.active().version;
     let mut state = extensions.editor();
     publish_edit(&mut state, reedline, byte_oriented);
     while let Some(request) = state.pending.pop_front() {
-        if request.configuration != config.version || request.input != state.version {
+        if request.configuration != version || request.input != state.version {
             let _ = request.response.send(UpdateStatus::Stale);
             continue;
         }
@@ -587,7 +601,7 @@ fn process_host_actions(
                         .all(|candidate| edit.text.get(candidate.replacement.clone()).is_some())
                 });
                 if valid {
-                    state.offer_completions(config.version, candidates);
+                    state.offer_completions(version, candidates);
                 }
                 valid
             }
@@ -595,9 +609,7 @@ fn process_host_actions(
                 let Some(candidate) = state
                     .completions
                     .as_ref()
-                    .filter(|list| {
-                        list.configuration == config.version && list.input == state.version
-                    })
+                    .filter(|list| list.configuration == version && list.input == state.version)
                     .and_then(|list| {
                         list.candidates
                             .iter()
@@ -627,7 +639,7 @@ fn process_host_actions(
         });
     }
     drop(state);
-    drop(config);
+    drop(configurations);
     false
 }
 
@@ -797,6 +809,53 @@ mod tests {
         process_host_actions(&extensions, &mut reedline, false);
         assert_eq!(result.try_recv().ok(), Some(UpdateStatus::Applied));
         assert_eq!(reedline.host_buffer(), ("echo expanded ".to_owned(), 14));
+        Ok(())
+    }
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn pending_configuration_keeps_completions_valid_until_the_read_ends()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::session::{CompletionCandidate, EditRequest, SessionContributions};
+
+        let extensions = SessionExtensions::with_input_config_snapshots();
+        let input = extensions.begin_input_config()?;
+        let active = std::sync::Arc::new(std::sync::Mutex::new(Some(extensions.clone())));
+        let mut reedline = reedline::Reedline::create();
+        reedline.set_host_buffer("echo x".to_owned(), 6);
+        {
+            let mut state = extensions.editor();
+            state.wake = Some(std::sync::Arc::new(|| {}));
+            publish_edit(&mut state, &reedline, false);
+            drop(state);
+        }
+
+        let request = completer::CompletionRequest::capture(&active, "echo x", 6)
+            .ok_or_else(|| std::io::Error::other("missing completion request"))?;
+        let _ =
+            extensions.register(extensions.config_version(), SessionContributions::default())?;
+        let candidate = CompletionCandidate::new(5..6, "expanded ".to_owned());
+        assert!(request.finish(vec![candidate]).is_some());
+
+        let list = extensions
+            .completions()
+            .ok_or_else(|| std::io::Error::other("missing completion list"))?;
+        let select = || EditAction::SelectCompletion(list.candidates[0].0);
+        let EditRequest::Queued(mut result) =
+            extensions.request_edit(list.configuration, list.input, select())
+        else {
+            return Err(std::io::Error::other("selection was not queued").into());
+        };
+        process_host_actions(&extensions, &mut reedline, false);
+        assert_eq!(result.try_recv().ok(), Some(UpdateStatus::Applied));
+        assert_eq!(reedline.host_buffer(), ("echo expanded ".to_owned(), 14));
+
+        extensions.editor().end_read();
+        drop(input);
+        assert!(matches!(
+            extensions.request_edit(list.configuration, list.input, select()),
+            EditRequest::Rejected(UpdateStatus::Stale)
+        ));
         Ok(())
     }
 

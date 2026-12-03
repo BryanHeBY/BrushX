@@ -1,3 +1,5 @@
+//! Adapts shell and host completion candidates for Reedline.
+
 use nu_ansi_term::{Color, Style};
 use std::borrow::BorrowMut;
 
@@ -178,7 +180,7 @@ impl CompletionRequest {
         }
         let configuration = self.extensions.configuration();
         let mut editor = self.extensions.editor();
-        if configuration.version != self.configuration
+        if configuration.active().version != self.configuration
             || editor
                 .snapshot
                 .as_ref()

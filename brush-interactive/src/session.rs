@@ -232,17 +232,30 @@ pub enum UpdateStatus {
     Failed,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Configuration {
     pub(crate) version: ConfigVersion,
     pub(crate) display: DisplaySettings,
     pub(crate) contributions: Vec<(ContributionId, Arc<SessionContributions>)>,
 }
 
+#[derive(Default)]
+pub(crate) struct Configurations {
+    published: Configuration,
+    input: Option<Configuration>,
+}
+
+impl Configurations {
+    pub(crate) fn active(&self) -> &Configuration {
+        self.input.as_ref().unwrap_or(&self.published)
+    }
+}
+
 struct SessionState {
     id: SessionId,
     observers: Mutex<EventObservers>,
-    configuration: Mutex<Configuration>,
+    snapshot_input_config: bool,
+    configuration: Mutex<Configurations>,
     editor: Mutex<EditorState>,
 }
 
@@ -251,6 +264,17 @@ struct SessionState {
 #[derive(Clone)]
 pub struct SessionExtensions(Arc<SessionState>);
 
+/// Keeps the input's contributions alive through submission, including early returns.
+pub(crate) struct InputConfigScope(SessionExtensions);
+
+impl Drop for InputConfigScope {
+    fn drop(&mut self) {
+        let input = self.0.configuration().input.take();
+        // A contribution can own host state that needs the session lock when dropped.
+        drop(input);
+    }
+}
+
 impl Default for SessionExtensions {
     fn default() -> Self {
         Self::new()
@@ -258,13 +282,27 @@ impl Default for SessionExtensions {
 }
 
 impl SessionExtensions {
-    /// Creates a session configuration and handle.
+    /// Creates a session handle whose configuration changes apply immediately.
     pub fn new() -> Self {
+        Self::create(false)
+    }
+
+    /// Creates a session handle that captures host contributions before each read.
+    ///
+    /// The editor and submission handler use that generation through the end of
+    /// the submission decision. Registration changes made during the read become
+    /// effective on the next read. The input buffer and display updates stay live.
+    pub fn with_input_config_snapshots() -> Self {
+        Self::create(true)
+    }
+
+    fn create(snapshot_input_config: bool) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
         Self(Arc::new(SessionState {
             id: SessionId(NEXT_SESSION.fetch_add(1, Ordering::Relaxed)),
             observers: Mutex::default(),
+            snapshot_input_config,
             configuration: Mutex::default(),
             editor: Mutex::default(),
         }))
@@ -295,9 +333,30 @@ impl SessionExtensions {
         self.editor().snapshot.clone()
     }
 
-    /// Returns the current configuration generation.
+    /// Returns the latest published generation for registration changes.
     pub fn config_version(&self) -> ConfigVersion {
-        self.configuration().version
+        self.configuration().published.version
+    }
+
+    /// Returns the generation the editor and submission handler currently use.
+    /// Outside a read this is the latest published generation.
+    pub fn active_config_version(&self) -> ConfigVersion {
+        self.configuration().active().version
+    }
+
+    pub(crate) fn begin_input_config(&self) -> std::io::Result<Option<InputConfigScope>> {
+        if !self.0.snapshot_input_config {
+            return Ok(None);
+        }
+        let mut configurations = self.configuration();
+        if configurations.input.is_some() {
+            return Err(std::io::Error::other(
+                "session already has an active input read",
+            ));
+        }
+        configurations.input = Some(configurations.published.clone());
+        drop(configurations);
+        Ok(Some(InputConfigScope(self.clone())))
     }
 
     /// Registers a bundle, to run after previously registered bundles.
@@ -306,7 +365,8 @@ impl SessionExtensions {
         expected: ConfigVersion,
         contributions: SessionContributions,
     ) -> Result<ContributionId, RegistrationError> {
-        let mut config = self.configuration();
+        let mut configurations = self.configuration();
+        let config = &mut configurations.published;
         if config.version != expected {
             return Err(RegistrationError::Stale);
         }
@@ -318,8 +378,11 @@ impl SessionExtensions {
         config.display = DisplaySettings::default();
         let id = ContributionId(self.id(), config.version);
         config.contributions.push((id, Arc::new(contributions)));
-        drop(config);
-        self.request_repaint();
+        let repaint = configurations.input.is_none();
+        drop(configurations);
+        if repaint {
+            self.request_repaint();
+        }
         Ok(id)
     }
 
@@ -330,7 +393,8 @@ impl SessionExtensions {
         id: ContributionId,
         contributions: SessionContributions,
     ) -> Result<ConfigVersion, RegistrationError> {
-        let mut config = self.configuration();
+        let mut configurations = self.configuration();
+        let config = &mut configurations.published;
         if config.version != expected {
             return Err(RegistrationError::Stale);
         }
@@ -351,9 +415,12 @@ impl SessionExtensions {
         config.version.0 += 1;
         config.display = DisplaySettings::default();
         let version = config.version;
-        drop(config);
+        let repaint = configurations.input.is_none();
+        drop(configurations);
         drop(old);
-        self.request_repaint();
+        if repaint {
+            self.request_repaint();
+        }
         Ok(version)
     }
 
@@ -363,7 +430,8 @@ impl SessionExtensions {
         expected: ConfigVersion,
         id: ContributionId,
     ) -> Result<ConfigVersion, RegistrationError> {
-        let mut config = self.configuration();
+        let mut configurations = self.configuration();
+        let config = &mut configurations.published;
         if config.version != expected {
             return Err(RegistrationError::Stale);
         }
@@ -376,9 +444,12 @@ impl SessionExtensions {
         config.version.0 += 1;
         config.display = DisplaySettings::default();
         let version = config.version;
-        drop(config);
+        let repaint = configurations.input.is_none();
+        drop(configurations);
         drop(old);
-        self.request_repaint();
+        if repaint {
+            self.request_repaint();
+        }
         Ok(version)
     }
 
@@ -390,11 +461,12 @@ impl SessionExtensions {
         state
             .completions
             .as_ref()
-            .filter(|list| list.configuration == configuration.version)
+            .filter(|list| list.configuration == configuration.active().version)
             .cloned()
     }
 
     /// Schedules an edit to apply before the editor processes another key.
+    /// Use the active configuration generation and the targeted edit revision.
     pub fn request_edit(
         &self,
         configuration: ConfigVersion,
@@ -420,7 +492,7 @@ impl SessionExtensions {
         action: EditAction,
     ) -> EditRequest {
         let config = self.configuration();
-        if config.version != configuration {
+        if config.active().version != configuration {
             return EditRequest::Rejected(UpdateStatus::Stale);
         }
         let mut editor = self.editor();
@@ -451,19 +523,24 @@ impl SessionExtensions {
     }
 
     /// Changes display data and requests a repaint. The editor uses one display
-    /// snapshot for each draw. The expected generation prevents a stale host
-    /// response from replacing newer configuration.
+    /// snapshot for each draw. The update must target the active generation.
+    /// It carries into later reads only while that generation remains published.
     pub fn update_display(
         &self,
         expected: ConfigVersion,
         display: DisplaySettings,
     ) -> UpdateStatus {
-        let mut configuration = self.configuration();
-        if configuration.version != expected {
+        let mut configurations = self.configuration();
+        if configurations.active().version != expected {
             return UpdateStatus::Stale;
         }
-        configuration.display = display;
-        drop(configuration);
+        if let Some(input) = &mut configurations.input {
+            input.display = display.clone();
+        }
+        if configurations.published.version == expected {
+            configurations.published.display = display;
+        }
+        drop(configurations);
         self.request_repaint();
         UpdateStatus::Applied
     }
@@ -480,15 +557,26 @@ impl SessionExtensions {
     }
 
     pub(crate) fn contributions(&self) -> (ConfigVersion, Vec<Arc<SessionContributions>>) {
-        let config = self.configuration();
-        (
+        let configurations = self.configuration();
+        let config = configurations.active();
+        let result = (
             config.version,
             config
                 .contributions
                 .iter()
                 .map(|(_, value)| value.clone())
                 .collect(),
-        )
+        );
+        drop(configurations);
+        result
+    }
+
+    pub(crate) fn submission_handler(&self) -> Option<SubmissionHandler> {
+        self.configuration()
+            .active()
+            .contributions
+            .iter()
+            .find_map(|(_, bundle)| bundle.submission.clone())
     }
 
     pub(crate) fn prompt(&self, snapshot: &SessionSnapshot) -> PromptOverride {
@@ -504,7 +592,7 @@ impl SessionExtensions {
         provided
     }
 
-    pub(crate) fn configuration(&self) -> MutexGuard<'_, Configuration> {
+    pub(crate) fn configuration(&self) -> MutexGuard<'_, Configurations> {
         lock(&self.0.configuration)
     }
 
@@ -530,4 +618,58 @@ impl SessionExtensions {
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn live_display_stays_with_its_configuration_generation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let extensions = SessionExtensions::with_input_config_snapshots();
+        let generation = extensions.config_version();
+        let highlighting = |enabled| DisplaySettings {
+            syntax_highlighting: Some(enabled),
+            ..DisplaySettings::default()
+        };
+        let active_highlighting = || {
+            extensions
+                .configuration()
+                .active()
+                .display
+                .syntax_highlighting
+        };
+
+        let first = extensions.begin_input_config()?;
+        assert_eq!(
+            extensions.update_display(generation, highlighting(true)),
+            UpdateStatus::Applied
+        );
+        assert_eq!(active_highlighting(), Some(true));
+        drop(first);
+
+        let second = extensions.begin_input_config()?;
+        assert_eq!(active_highlighting(), Some(true));
+        let _ = extensions.register(generation, SessionContributions::default())?;
+        let next = extensions.config_version();
+        assert_eq!(
+            extensions.update_display(next, highlighting(true)),
+            UpdateStatus::Stale
+        );
+        assert_eq!(
+            extensions.update_display(generation, highlighting(false)),
+            UpdateStatus::Applied
+        );
+        assert_eq!(active_highlighting(), Some(false));
+        drop(second);
+
+        assert_eq!(active_highlighting(), None);
+        assert_eq!(
+            extensions.update_display(generation, highlighting(true)),
+            UpdateStatus::Stale
+        );
+        Ok(())
+    }
 }
