@@ -311,6 +311,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                         let status = shell.run_login_logout(status).await;
                         shell.set_last_exit_status(status);
                     }
+                    drop(shell);
                     break Ok(());
                 }
             }
@@ -420,6 +421,17 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                 .await
         };
 
+        let original_prompt = snapshot.and_then(|snapshot| snapshot.original_prompt);
+        self.handle_read_result(read, input_config, original_prompt)
+            .await
+    }
+
+    async fn handle_read_result(
+        &mut self,
+        read: Result<ReadResult, ShellError>,
+        input_config: Option<InputConfigScope>,
+        original_prompt: Option<String>,
+    ) -> Result<Option<InteractiveExecutionResult>, ShellError> {
         let read_result = match read {
             Err(ShellError::ShellError(err)) => {
                 if let Some(result) = err.expansion_control_flow() {
@@ -439,7 +451,6 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
                     let shell = self.shell.lock().await;
                     shell.echo_shell_input(&read_result, &shell.default_exec_params())?;
                 }
-                let original_prompt = snapshot.and_then(|snapshot| snapshot.original_prompt);
                 self.submit_line(read_result, input_config, original_prompt)
                     .await
             }
@@ -499,12 +510,8 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let (text, decision) = if let Some(extensions) = &self.extensions
             && let Some(handler) = extensions.submission_handler()
         {
-            let snapshot = {
-                let shell = self.shell.lock().await;
-                let mut snapshot = extensions.snapshot(&shell);
-                snapshot.original_prompt = original_prompt;
-                snapshot
-            };
+            let mut snapshot = extensions.snapshot(&*self.shell.lock().await);
+            snapshot.original_prompt = original_prompt;
             let input = Submission {
                 session: snapshot,
                 source,
@@ -848,6 +855,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the fixture replaces contributions during input"
+    )]
     async fn submission_uses_the_configuration_that_opened_the_read()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::session::{ContributionId, PromptOverride, SessionContributions};

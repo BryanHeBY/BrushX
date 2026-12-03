@@ -68,6 +68,11 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         profile_behavior: &ProfileLoadBehavior,
         rc_behavior: &RcLoadBehavior,
     ) -> Result<Option<ExecutionResult>, error::Error> {
+        if self.options.enable_command_history {
+            self.history
+                .get_or_insert_with(crate::history::History::default);
+        }
+
         if let Some(result) = self
             .load_config_files(profile_behavior, rc_behavior)
             .await?
@@ -99,6 +104,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     ) -> Result<Option<ExecutionResult>, error::Error> {
         let mut params = self.default_exec_params();
         params.process_group_policy = interp::ProcessGroupPolicy::SameProcessGroup;
+        params.suppress_errexit = true;
         let login = self.options.login_shell;
         let interactive = self.options.interactive;
         let sh_mode = self.options.sh_mode;
@@ -211,7 +217,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         else {
             return Ok(None);
         };
-        let path = self.basic_expand_string(params, value).await?;
+        let path = crate::expansion::expand_startup_filename(self, params, &value).await?;
         if path.is_empty() {
             return Ok(None);
         }
@@ -226,7 +232,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             && self
                 .env_str("SHLVL")
                 .and_then(|level| level.parse::<u32>().ok())
-                == Some(1)
+                .is_some_and(|level| level <= 1)
             && (self.env.is_set("SSH_CLIENT")
                 || self.env.is_set("SSH2_CLIENT")
                 || self.env.is_set("SSH_CONNECTION")
@@ -241,10 +247,16 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         path: &Path,
         params: &ExecutionParameters,
     ) -> Result<Option<ExecutionResult>, error::Error> {
-        match self
-            .source_script(path, std::iter::empty::<String>(), params)
-            .await
-        {
+        let result = self.run_startup_file(path, params).await;
+        self.optional_startup_result(result, params)
+    }
+
+    fn optional_startup_result(
+        &self,
+        result: Result<ExecutionResult, error::Error>,
+        params: &ExecutionParameters,
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        match result {
             Ok(result) => Ok(Some(result)),
             Err(err) if matches!(err.kind(), error::ErrorKind::FailedSourcingFile(_, _)) => {
                 if let error::ErrorKind::FailedSourcingFile(_, io) = err.kind()
@@ -274,7 +286,10 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         let mut params = self.default_exec_params();
         params.process_group_policy = interp::ProcessGroupPolicy::SameProcessGroup;
         let path = home.join(".bash_logout");
-        match self.source_startup_file(&path, &params).await {
+        let result = self
+            .source_script(&path, std::iter::empty::<String>(), &params)
+            .await;
+        match self.optional_startup_result(result, &params) {
             Ok(Some(result)) if result.is_exit() => result.exit_code.into(),
             _ => status,
         }

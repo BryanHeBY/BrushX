@@ -8,6 +8,14 @@ use crate::{
     arithmetic::Evaluatable as _, callstack, error, interp::Execute as _, openfiles,
 };
 
+#[derive(Clone, Copy)]
+enum InputMode {
+    CommandString,
+    Script,
+    Source,
+    Startup,
+}
+
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// Returns the default execution parameters for this shell.
     pub fn default_exec_params(&self) -> ExecutionParameters {
@@ -117,8 +125,31 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 BufReader::new(opened_file),
                 &source_info,
                 params,
-                matches!(call_type, callstack::ScriptCallType::Run),
+                match call_type {
+                    callstack::ScriptCallType::Run => InputMode::Script,
+                    callstack::ScriptCallType::Source => InputMode::Source,
+                },
             )
+            .await?;
+        Ok(finish_script_result(result))
+    }
+
+    pub(super) async fn run_startup_file(
+        &mut self,
+        path: &Path,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let file = self
+            .open_script_file(path, params)
+            .map_err(|err| error::ErrorKind::FailedSourcingFile(path.to_owned(), err))?;
+        let source = SourceInfo::from(path.to_owned());
+        let mut shell = self.enter_script(
+            callstack::ScriptCallType::Source,
+            &source,
+            std::iter::empty(),
+        );
+        let result = shell
+            .run_input_units(BufReader::new(file), &source, params, InputMode::Startup)
             .await?;
         Ok(finish_script_result(result))
     }
@@ -147,10 +178,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             Ok(file) => return Ok((operand.to_owned(), file)),
             Err(err)
                 if err.kind() == IoErrorKind::NotFound
-                    && operand.file_name() == Some(operand.as_os_str()) =>
-            {
-                ()
-            }
+                    && operand.file_name() == Some(operand.as_os_str()) => {}
             Err(err) => return Err(err),
         }
 
@@ -220,7 +248,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         mut reader: impl BufRead,
         source: &SourceInfo,
         params: &ExecutionParameters,
-        honor_onecmd: bool,
+        mode: InputMode,
     ) -> Result<ExecutionResult, error::Error> {
         let mut input = String::new();
         let mut result = ExecutionResult::new(self.last_exit_status());
@@ -232,7 +260,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 break;
             }
             if !eof {
-                self.echo_shell_input(&input[offset..], params)?;
+                self.echo_shell_input(input.get(offset..).unwrap_or_default(), params)?;
                 lines += 1;
             }
             let Some(parsed) = (if eof {
@@ -256,11 +284,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                         location
                     },
                 );
+                let startup_syntax_error = matches!(mode, InputMode::Startup) && parsed.is_err();
                 result = self.run_parsed_result(parsed, &location, params).await?;
+                if startup_syntax_error {
+                    result.next_control_flow = ExecutionControlFlow::Normal;
+                    break;
+                }
             }
             if !result.is_normal_flow()
                 || eof
-                || (honor_onecmd && self.options().exit_after_one_command)
+                || (matches!(mode, InputMode::Script) && self.options().exit_after_one_command)
             {
                 break;
             }
@@ -310,7 +343,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let source_info = SourceInfo::from("-c");
         let command = command.into();
         let result = self
-            .run_input_units(command.as_bytes(), &source_info, &params, false)
+            .run_input_units(
+                command.as_bytes(),
+                &source_info,
+                &params,
+                InputMode::CommandString,
+            )
             .await;
         self.end_command_string_mode()?;
         let mut result = result?;
@@ -398,7 +436,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                         .set_invoked_script_name(operand.to_string_lossy().into_owned());
                     finish_script_result(
                         shell
-                            .run_input_units(reader, &source_info, &params, true)
+                            .run_input_units(reader, &source_info, &params, InputMode::Script)
                             .await?,
                     )
                 }
@@ -482,7 +520,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     }
 }
 
-fn finish_script_result(mut result: ExecutionResult) -> ExecutionResult {
+const fn finish_script_result(mut result: ExecutionResult) -> ExecutionResult {
     // A return has been used up at the script's boundary.
     if matches!(
         result.next_control_flow,

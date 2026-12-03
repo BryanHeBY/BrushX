@@ -105,7 +105,6 @@ cases:
       echo "Executing in main script body"
 
   - name: "Rc file exit ends the shell (interactive)"
-    known_failure: true # TODO(startup): an rc file's control flow is dropped
     ignore_stderr: true
     removed_default_args: ["--norc"] # Need to cancel this out so we can override
     args: ["--rcfile", "testrc", "-i"]

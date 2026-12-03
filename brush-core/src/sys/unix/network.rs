@@ -8,7 +8,9 @@ pub(crate) fn is_connected_socket(file: &crate::openfiles::OpenFile) -> bool {
         return false;
     };
     let mut address = std::mem::MaybeUninit::<libc::sockaddr_storage>::uninit();
-    let mut size = std::mem::size_of_val(&address) as libc::socklen_t;
+    let Ok(mut size) = libc::socklen_t::try_from(std::mem::size_of_val(&address)) else {
+        return false;
+    };
     // SAFETY: address has space for any socket family and size describes that buffer.
     unsafe { libc::getpeername(fd.as_raw_fd(), address.as_mut_ptr().cast(), &raw mut size) == 0 }
 }

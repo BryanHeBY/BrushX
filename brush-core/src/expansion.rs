@@ -647,6 +647,32 @@ pub(crate) async fn basic_expand_heredoc_word(
     .await
 }
 
+/// Expands an environment startup filename as one scalar path. Quotes and
+/// ordinary backslashes are literal and tilde expansion follows substitution.
+pub(crate) async fn expand_startup_filename(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    value: &str,
+) -> Result<String, error::Error> {
+    let path = basic_expand_heredoc_word(shell, params, value).await?;
+    if !path.starts_with('~') {
+        return Ok(path);
+    }
+
+    let prefix = path.split('/').next().unwrap_or_default();
+    if let Ok(pieces) = brush_parser::word::parse(prefix, &shell.parser_options())
+        && let [piece] = pieces.as_slice()
+        && let brush_parser::word::WordPiece::TildeExpansion(tilde) = &piece.piece
+    {
+        let expander = WordExpander::new(shell, params, WordKind::Scalar);
+        let mut expanded = expander.expand_tilde_expression(tilde)?.into_owned();
+        expanded.push_str(path.get(prefix.len()..).unwrap_or_default());
+        Ok(expanded)
+    } else {
+        Ok(path)
+    }
+}
+
 /// Expands a prompt string whose prompt escapes (`\w` and friends) have already been
 /// decoded.
 ///

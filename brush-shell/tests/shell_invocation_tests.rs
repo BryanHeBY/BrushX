@@ -1,6 +1,8 @@
 //! Checks the shell executable's startup contracts in a Unix process environment.
 
+#![cfg(test)]
 #![cfg(unix)]
+#![allow(clippy::panic_in_result_fn, reason = "assertions in fallible tests")]
 
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -16,6 +18,7 @@ fn remote_command_uses_rc_instead_of_environment_startup_file() -> anyhow::Resul
         (false, false, "0", false, "bashenv"),
         (true, false, "0", false, "bashrc"),
         (false, true, "0", false, "bashrc"),
+        (false, true, "-1", false, "bashrc"),
         (true, false, "1", false, "bashenv"),
         (true, false, "0", true, "bashenv"),
     ] {
@@ -87,6 +90,6 @@ fn native_script_path_and_invalid_text_arguments_do_not_panic() -> anyhow::Resul
         .arg(OsString::from_vec(vec![0xff]))
         .output()?;
     assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, b"");
     Ok(())
 }

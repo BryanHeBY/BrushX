@@ -155,3 +155,59 @@ cases:
       # text from stdin
       printf 'first\n'
       printf 'second\n'
+  - name: "privileged invocation skips BASH_ENV and imported functions"
+    env:
+      BASH_ENV: "startup"
+      BASH_FUNC_startup_function%%: "() { echo unexpected-function; }"
+    args: ["-p", "-c", "declare -F startup_function; echo command"]
+    test_files:
+      - path: "startup"
+        contents: |
+          echo unexpected-startup
+  - name: "large inherited SHLVL cannot overflow shell startup"
+    env:
+      SHLVL: "4294967295"
+    args: ["-c", 'printf "%s\n" "$SHLVL"']
+  - name: "excessive inherited SHLVL resets with a diagnostic"
+    env:
+      SHLVL: "999"
+    args: ["-c", 'printf "%s\n" "$SHLVL"']
+    ignore_stderr: true # The diagnostic identifies the shell executable.
+  - name: "errexit does not stop startup input but applies to the command"
+    env:
+      BASH_ENV: "startup"
+    args: ["-e", "-c", "echo command; false; echo unexpected"]
+    test_files:
+      - path: "startup"
+        contents: |
+          false
+          echo startup
+  - name: "startup source syntax error stops that source before the command runs"
+    env:
+      BASH_ENV: "startup"
+    args: ["-c", 'echo "command=$?"']
+    ignore_stderr: true # Syntax diagnostic wording differs.
+    test_files:
+      - path: "startup"
+        contents: |
+          echo from-startup
+          if
+  - name: "BASH_ENV filename retains literal quotes"
+    incompatible_platforms: ["windows"] # Windows filenames cannot contain a double quote.
+    env:
+      BASH_ENV: '"startup"'
+    args: ["-c", "echo command"]
+    test_files:
+      - path: '"startup"'
+        contents: |
+          echo quoted-path
+  - name: "BASH_ENV expands a tilde produced by parameter expansion"
+    home_dir: "home"
+    env:
+      BASH_ENV: '$STARTUP_NAME'
+      STARTUP_NAME: "~/startup"
+    args: ["-c", "echo command"]
+    test_files:
+      - path: "home/startup"
+        contents: |
+          echo home-path

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use rand::RngExt as _;
@@ -23,14 +24,24 @@ const DEFAULT_LINENO: usize = 1;
 pub(crate) fn inherit_env_vars(
     shell: &mut Shell<impl extensions::ShellExtensions>,
 ) -> Result<(), error::Error> {
+    let privileged = shell.options().real_effective_uid_mismatch || sys::users::has_elevated_ids();
     for (k, v) in sys::env::get_host_env_vars() {
+        if privileged
+            && matches!(
+                k.as_str(),
+                "SHELLOPTS" | "BASHOPTS" | "CDPATH" | "GLOBIGNORE"
+            )
+        {
+            continue;
+        }
         // See if it's a function exported by an ancestor process.
         if let Some(func_name) = k.strip_prefix("BASH_FUNC_")
             && let Some(func_name) = func_name.strip_suffix("%%")
         {
             // Intentionally best-effort; don't fail out of the shell if we can't
             // parse an incoming function.
-            if shell.define_func_from_str(func_name, v.as_str()).is_ok()
+            if !privileged
+                && shell.define_func_from_str(func_name, v.as_str()).is_ok()
                 && let Some(func) = shell.func_mut(func_name)
             {
                 func.export();
@@ -481,7 +492,18 @@ pub(crate) fn init_well_known_vars(
 
     // SHLVL
     let input_shlvl = shell.env_str("SHLVL").unwrap_or_else(|| "0".into());
-    let updated_shlvl = input_shlvl.as_ref().parse::<u32>().unwrap_or(0) + 1;
+    // Bash reads a machine integer and keeps a signed 32-bit shell level.
+    // A hostile or malformed environment must not overflow the increment.
+    #[expect(clippy::cast_possible_truncation)]
+    let level = input_shlvl.trim().parse::<i64>().unwrap_or_default() as i32;
+    let mut updated_shlvl = level.wrapping_add(1).max(0);
+    if updated_shlvl >= 1000 {
+        let _ = writeln!(
+            shell.stderr(),
+            "brush: warning: shell level ({updated_shlvl}) too high, resetting to 1"
+        );
+        updated_shlvl = 1;
+    }
     let mut shlvl_var = ShellVariable::new(updated_shlvl.to_string());
     shlvl_var.export();
     shell.env_mut().set_global("SHLVL", shlvl_var)?;
