@@ -1,5 +1,6 @@
 //! Types for brush command-line parsing.
 
+use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
@@ -213,7 +214,7 @@ pub struct CommandLineArgs {
 
     /// Path and arguments for script to execute (optional).
     #[arg(positional, stop_flags, value_name = "SCRIPT_PATH [SCRIPT_ARGS]...")]
-    pub script_args: Vec<String>,
+    pub script_args: Vec<OsString>,
 }
 
 /// One option occurrence, retaining the order of short and named options.
@@ -409,7 +410,7 @@ mod tests {
         assert!(!args.interactive);
         assert!(!args.login);
         assert!(args.command.is_none());
-        assert_eq!(args.script_args, Vec::<String>::new());
+        assert_eq!(args.script_args, Vec::<OsString>::new());
     }
 
     #[test]

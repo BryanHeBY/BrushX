@@ -69,3 +69,44 @@ cases:
       - path: "home/.bash_logout"
         contents: |
           echo unexpected
+  - name: "a script reached through PATH keeps its operand as dollar zero"
+    env:
+      PATH: "bin"
+      BASH_ENV: "startup"
+    args: ["task", "first"]
+    test_files:
+      - path: "startup"
+        contents: |
+          printf 'startup=<%s> arg=<%s>\n' "$0" "$1"
+      - path: "bin/task"
+        contents: |
+          printf 'script=<%s> source=<%s> arg=<%s>\n' "$0" "${BASH_SOURCE[0]}" "$1"
+  - name: "an existing local script wins over PATH"
+    env:
+      PATH: "bin"
+    args: ["task"]
+    test_files:
+      - path: "task"
+        contents: |
+          echo local
+      - path: "bin/task"
+        contents: |
+          echo unexpected
+  - name: "a script operand with a slash is not searched in PATH"
+    env:
+      PATH: "bin"
+    args: ["./task"]
+    ignore_stderr: true
+    test_files:
+      - path: "bin/task"
+        contents: |
+          echo unexpected
+  - name: "an absent script exits with status 127"
+    args: ["absent-script"]
+    ignore_stderr: true
+  - name: "a directory script operand exits with status 126"
+    args: ["script-dir"]
+    ignore_stderr: true
+    test_files:
+      - path: "script-dir/file"
+        contents: ""

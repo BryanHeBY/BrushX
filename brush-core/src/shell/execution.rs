@@ -1,6 +1,7 @@
 //! Execution support for shell.
 
-use std::path::Path;
+use std::io::{BufRead as _, BufReader, ErrorKind as IoErrorKind};
+use std::path::{Path, PathBuf};
 
 use crate::{
     ExecutionControlFlow, ExecutionParameters, ExecutionResult, ProcessGroupPolicy, SourceInfo,
@@ -97,26 +98,57 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let path = path.as_ref();
         tracing::debug!("sourcing: {}", path.display());
 
-        let mut options = std::fs::File::options();
-        options.read(true);
-
-        let opened_file: openfiles::OpenFile = self
-            .open_file(&options, path, params)
-            .map_err(|e| error::ErrorKind::FailedSourcingFile(path.to_owned(), e))?;
-
-        if opened_file.is_dir() {
-            return Err(error::ErrorKind::FailedSourcingFile(
-                path.to_owned(),
-                std::io::Error::from(std::io::ErrorKind::IsADirectory),
-            )
-            .into());
-        }
+        let opened_file = self
+            .open_script_file(path, params)
+            .map_err(|err| error::ErrorKind::FailedSourcingFile(path.to_owned(), err))?;
 
         let source_info = crate::SourceInfo::from(path.to_owned());
         let parse_result = self.parse(opened_file);
 
         self.run_in_script_frame(call_type, &source_info, args, parse_result, params)
             .await
+    }
+
+    fn open_script_file(
+        &self,
+        path: &Path,
+        params: &ExecutionParameters,
+    ) -> std::io::Result<openfiles::OpenFile> {
+        if path.as_os_str().is_empty() {
+            return Err(IoErrorKind::NotFound.into());
+        }
+        let file = self.open_file(std::fs::OpenOptions::new().read(true), path, params)?;
+        if file.is_dir() {
+            return Err(IoErrorKind::IsADirectory.into());
+        }
+        Ok(file)
+    }
+
+    fn open_invoked_script(
+        &self,
+        operand: &Path,
+        params: &ExecutionParameters,
+    ) -> std::io::Result<(PathBuf, openfiles::OpenFile)> {
+        match self.open_script_file(operand, params) {
+            Ok(file) => return Ok((operand.to_owned(), file)),
+            Err(err)
+                if err.kind() == IoErrorKind::NotFound
+                    && operand.file_name() == Some(operand.as_os_str()) =>
+            {
+                ()
+            }
+            Err(err) => return Err(err),
+        }
+
+        if let Some(path) = self.env_str("PATH") {
+            for dir in crate::sys::fs::split_paths(path.as_ref()) {
+                let candidate = dir.join(operand);
+                if let Ok(file) = self.open_script_file(&candidate, params) {
+                    return Ok((candidate, file));
+                }
+            }
+        }
+        Err(IoErrorKind::NotFound.into())
     }
 
     /// Runs a script's program in a new call frame for the script, as every way of running
@@ -242,6 +274,84 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         Ok(result)
+    }
+
+    /// Runs a shell invocation's script operand. A basename missing from the working
+    /// directory is searched for in PATH. The resolved file is retained as the source
+    /// location, while the original operand supplies `$0`.
+    ///
+    /// Missing scripts return 127, and a direct operand that cannot be opened or is a
+    /// binary file returns 126. With errexit, opening or reading the script fails
+    /// with status 1. This entry point performs shell exit handling.
+    pub async fn run_invoked_script<S: Into<String>>(
+        &mut self,
+        operand: &Path,
+        args: impl IntoIterator<Item = S>,
+    ) -> Result<ExecutionResult, error::Error> {
+        let params = self.default_exec_params();
+        let mut result = match self.open_invoked_script(operand, &params) {
+            Ok((path, file)) => {
+                let mut reader = BufReader::new(file);
+                let binary = reader
+                    .fill_buf()?
+                    .iter()
+                    .take_while(|&&byte| byte != b'\n')
+                    .any(|&byte| byte == 0);
+                if binary {
+                    use std::io::Write as _;
+                    writeln!(
+                        params.stderr(self),
+                        "{}: cannot execute binary file",
+                        path.display()
+                    )?;
+                    self.script_open_failure(crate::ExecutionExitCode::CannotExecute)
+                } else {
+                    let source_info = SourceInfo::from(path);
+                    let parsed = self.parse(reader);
+                    let mut shell = self.enter_script(
+                        callstack::ScriptCallType::Run,
+                        &source_info,
+                        args.into_iter().map(Into::into),
+                    );
+                    shell
+                        .call_stack
+                        .set_invoked_script_name(operand.to_string_lossy().into_owned());
+                    let mut result = shell
+                        .run_parsed_result(parsed, &source_info, &params)
+                        .await?;
+                    if matches!(
+                        result.next_control_flow,
+                        ExecutionControlFlow::ReturnFromFunctionOrScript
+                    ) {
+                        result.next_control_flow = ExecutionControlFlow::Normal;
+                    }
+                    result
+                }
+            }
+            Err(err) => {
+                let exit = if err.kind() == IoErrorKind::NotFound {
+                    crate::ExecutionExitCode::NotFound
+                } else {
+                    crate::ExecutionExitCode::CannotExecute
+                };
+                let reason = error::ErrorKind::FailedSourcingFile(operand.to_owned(), err).into();
+                let _ = self.display_error(&mut params.stderr(self), &reason);
+                self.script_open_failure(exit)
+            }
+        };
+        self.set_last_exit_status(result.exit_code.into());
+        if let Ok(Some(status)) = self.run_exit_trap().await {
+            result.exit_code = status.into();
+        }
+        Ok(result)
+    }
+
+    fn script_open_failure(&self, status: crate::ExecutionExitCode) -> ExecutionResult {
+        if self.options().exit_on_nonzero_command_exit {
+            ExecutionResult::general_error()
+        } else {
+            status.into()
+        }
     }
 
     pub(crate) async fn run_parsed_result<P: std::borrow::Borrow<brush_parser::ast::Program>>(

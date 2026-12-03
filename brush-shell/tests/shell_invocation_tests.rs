@@ -64,3 +64,29 @@ fn bare_option_flags_list_settings_without_running_stdin() -> anyhow::Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn native_script_path_and_invalid_text_arguments_do_not_panic() -> anyhow::Result<()> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let home = tempfile::tempdir()?;
+    let path = home
+        .path()
+        .join(OsString::from_vec(b"script-\xff".to_vec()));
+    std::fs::write(&path, "echo native-path\n")?;
+    let mut cmd = Command::new(assert_cmd::cargo::cargo_bin!("brush"));
+    cmd.env_clear()
+        .args(["--norc", "--noprofile", "--no-config"]);
+    let output = cmd.arg(&path).output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"native-path\n");
+
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("brush"))
+        .args(["--no-config", "-c", "echo unexpected", "zero"])
+        .arg(OsString::from_vec(vec![0xff]))
+        .output()?;
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    Ok(())
+}

@@ -12,6 +12,7 @@ use brush_builtins::ShellBuilderExt as _;
 use brush_core::namedoptions::options as named_options;
 #[cfg(feature = "experimental-builtins")]
 use brush_experimental_builtins::ShellBuilderExt as _;
+use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::sync::LazyLock;
@@ -43,7 +44,7 @@ impl std::fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-fn parse_words(words: &[String]) -> Result<CommandLineArgs, ParseError> {
+fn parse_words(words: &[OsString]) -> Result<CommandLineArgs, ParseError> {
     CommandLineArgs::parse_words(&winnow_args::words(words)).map_err(|err| render_parse_error(&err))
 }
 
@@ -70,10 +71,10 @@ fn render_parse_error(err: &winnow_args::Error) -> ParseError {
 
 impl CommandLineArgs {
     /// Parses the shell command line, including brush's `--` handling.
-    pub(crate) fn parse_shell_args(
-        itr: impl IntoIterator<Item = String>,
+    pub(crate) fn parse_shell_args<T: Into<OsString>>(
+        itr: impl IntoIterator<Item = T>,
     ) -> Result<Self, ParseError> {
-        let words = argv::normalize_shell_argv(itr);
+        let words = argv::normalize_shell_argv(itr.into_iter().map(Into::into));
         let mut this = parse_words(&words)?;
         for option in &this.startup_options {
             match option {
@@ -113,7 +114,28 @@ impl CommandLineArgs {
                     exit_code: 2,
                 });
             }
-            this.command = Some(this.script_args.remove(0));
+            this.command =
+                Some(
+                    this.script_args
+                        .remove(0)
+                        .into_string()
+                        .map_err(|_| ParseError {
+                            message: "brush: the -c command must be valid UTF-8".to_owned(),
+                            exit_code: 2,
+                        })?,
+                );
+        }
+
+        let operands = if this.command.is_some() || this.read_commands_from_stdin {
+            this.script_args.as_slice()
+        } else {
+            this.script_args.get(1..).unwrap_or_default()
+        };
+        if operands.iter().any(|arg| arg.to_str().is_none()) {
+            return Err(ParseError {
+                message: "brush: shell positional parameters must be valid UTF-8".to_owned(),
+                exit_code: 2,
+            });
         }
 
         Ok(this)
@@ -157,7 +179,7 @@ pub fn run() {
     //
     // Parse args.
     //
-    let args: Vec<_> = std::env::args().collect();
+    let args: Vec<_> = std::env::args_os().collect();
 
     let parsed_args = match CommandLineArgs::parse_shell_args(args.iter().cloned()) {
         Ok(parsed_args) => parsed_args,
@@ -253,7 +275,7 @@ fn install_panic_handlers() {
 /// * `args` - The already-parsed command-line arguments.
 #[doc(hidden)]
 async fn run_async(
-    cli_args: &[String],
+    cli_args: &[OsString],
     args: CommandLineArgs,
 ) -> Result<u8, brush_interactive::ShellError> {
     // Initializing tracing.
@@ -428,13 +450,10 @@ async fn run_in_shell(
 
     // Otherwise a script path was given; run it. As with -c, its status is returned below.
     } else {
-        let _ = shell_ref
-            .lock()
-            .await
-            .run_script(
-                Path::new(&args.script_args[0]),
-                args.script_args.iter().skip(1),
-            )
+        let mut shell = shell_ref.lock().await;
+        let positional = shell.current_shell_args().to_vec();
+        let _ = shell
+            .run_invoked_script(Path::new(&args.script_args[0]), positional)
             .await?;
     }
 
@@ -497,7 +516,7 @@ async fn initialize_shell(
 /// * `cli_args` - The raw command-line arguments.
 async fn instantiate_shell(
     args: &CommandLineArgs,
-    cli_args: &[String],
+    cli_args: &[OsString],
 ) -> Result<BrushShell, brush_interactive::ShellError> {
     #[cfg(feature = "experimental-load")]
     let mut shell = if let Some(load_file) = &args.load_file {
@@ -555,35 +574,37 @@ fn instantiate_shell_from_file(
 /// * `cli_args` - The raw command-line arguments.
 async fn instantiate_shell_from_args(
     args: &CommandLineArgs,
-    cli_args: &[String],
+    cli_args: &[OsString],
 ) -> Result<BrushShell, brush_interactive::ShellError> {
     // Compute login flag.
-    let login = args.login || cli_args.first().is_some_and(|argv0| argv0.starts_with('-'));
+    let login = args.login
+        || cli_args
+            .first()
+            .is_some_and(|argv0| argv0.as_encoded_bytes().starts_with(b"-"));
 
-    // Compute shell name.
-    let shell_name = if args.command.is_some() && !args.script_args.is_empty() {
-        Some(args.script_args[0].clone())
-    } else if !cli_args.is_empty() {
-        Some(cli_args[0].clone())
-    } else if args.sh_mode {
-        // Simulate having been run as "sh".
-        Some(String::from("sh"))
-    } else {
-        None
-    };
-
-    // Compute positional shell arguments.
-    let shell_args = if args.command.is_some() {
-        Some(args.script_args.iter().skip(1).cloned().collect())
-    } else if args.read_commands_from_stdin {
-        Some(args.script_args.clone())
-    } else {
-        None
-    };
-
-    // Commands are read from stdin if -s was provided, or if no command was specified (either via
-    // -c or as a positional argument).
     let read_commands_from_stdin = args.will_read_commands_from_stdin();
+    let executable_name = cli_args
+        .first()
+        .map(|name| name.to_string_lossy().into_owned());
+
+    // -c and a script operand each supply $0. Startup files also see the
+    // invocation's positional parameters before the main source is read.
+    let shell_name = if args.command.is_some() || !read_commands_from_stdin {
+        args.script_args
+            .first()
+            .map(|name| name.to_string_lossy().into_owned())
+    } else {
+        None
+    }
+    .or_else(|| executable_name.clone())
+    .or_else(|| args.sh_mode.then(|| "sh".to_owned()));
+    let skip = usize::from(args.command.is_some() || !read_commands_from_stdin);
+    let shell_args = args
+        .script_args
+        .iter()
+        .skip(skip)
+        .filter_map(|arg| arg.to_str().map(str::to_owned))
+        .collect();
 
     let builtin_set = if args.sh_mode {
         brush_builtins::BuiltinSet::ShMode
@@ -621,7 +642,7 @@ async fn instantiate_shell_from_args(
         .rc(brush_core::RcLoadBehavior::Skip)
         .do_not_inherit_env(args.do_not_inherit_env)
         .fds(fds)
-        .maybe_shell_args(shell_args)
+        .shell_args(shell_args)
         .posix(args.posix || args.sh_mode)
         .read_commands_from_stdin(read_commands_from_stdin)
         .maybe_shell_name(shell_name)
@@ -640,6 +661,9 @@ async fn instantiate_shell_from_args(
 
     // Build the shell.
     let mut shell = shell.build().await?;
+    if let Some(executable_name) = executable_name {
+        shell.set_env_global("BASH", brush_core::ShellVariable::new(executable_name))?;
+    }
     for (kind, name, on) in args
         .startup_options
         .iter()
@@ -912,7 +936,7 @@ mod tests {
         ]))?;
         assert_eq!(parsed_args.command, Some("echo hello".to_string()));
         assert!(option_settings(&parsed_args).contains(&("errexit", true)));
-        assert_eq!(parsed_args.script_args, Vec::<String>::new());
+        assert_eq!(parsed_args.script_args, Vec::<OsString>::new());
         Ok(())
     }
 
@@ -934,7 +958,7 @@ mod tests {
         assert_eq!(parsed_args.command, Some("echo hello".to_string()));
         assert!(parsed_args.login);
         assert!(option_settings(&parsed_args).contains(&("x", true)));
-        assert_eq!(parsed_args.script_args, Vec::<String>::new());
+        assert_eq!(parsed_args.script_args, Vec::<OsString>::new());
         Ok(())
     }
 
@@ -992,7 +1016,7 @@ mod tests {
             CommandLineArgs::parse_shell_args(args(&["brush", "-c", "-l", "--", "echo hello"]))?;
         assert_eq!(parsed_args.command, Some("echo hello".to_string()));
         assert!(parsed_args.login);
-        assert_eq!(parsed_args.script_args, Vec::<String>::new());
+        assert_eq!(parsed_args.script_args, Vec::<OsString>::new());
         Ok(())
     }
 

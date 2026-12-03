@@ -642,7 +642,8 @@ fn get_bash_source_value(shell: &dyn ShellState) -> variables::ShellValue {
 
     if stack.iter_function_calls().next().is_none() {
         stack
-            .iter_script_calls()
+            .iter()
+            .filter(|frame| frame.frame_type.is_script())
             .map(|frame| frame.source_info.source.clone())
             .collect::<Vec<_>>()
             .into()

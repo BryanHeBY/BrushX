@@ -473,6 +473,15 @@ impl CallStack {
         }
     }
 
+    /// Updates the run frame's name without replacing its resolved source path.
+    pub(crate) fn set_invoked_script_name(&mut self, name: String) {
+        if let Some(frame) = self.frames.front_mut()
+            && let FrameType::Script(script) = &mut frame.frame_type
+        {
+            script.source_info.source = name;
+        }
+    }
+
     /// Pushes a new trap handler frame onto the stack.
     ///
     /// # Arguments
