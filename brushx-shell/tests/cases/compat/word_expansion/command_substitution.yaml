@@ -427,6 +427,8 @@ cases:
     stdin: |
       ${ false; }
       echo "rc=$?"
+      ${ true; }
+      echo "rc=$?"
       x=${ echo hi; }
       echo "x=$x"
 

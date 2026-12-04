@@ -149,6 +149,14 @@ cases:
           echo first
           set +v
           echo second
+  - name: "verbose can be enabled and disabled inside a command string"
+    args:
+      - "-c"
+      - |
+        set -v
+        echo visible
+        set +v
+        echo quiet
   - name: "verbose echoes noninteractive stdin"
     args: ["-v", "-s"]
     stdin: |
