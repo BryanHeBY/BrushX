@@ -1,7 +1,11 @@
 //! Shell patterns
 
 use crate::{error, regex, sys, trace_categories};
-use std::{borrow::Cow, collections::VecDeque, path::Path};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 
 /// Represents a piece of a shell pattern.
 #[derive(Clone, Debug)]
@@ -36,6 +40,7 @@ type PatternWord = Vec<PatternPiece>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FilenameExpansionOptions {
     pub require_dot_in_pattern_to_match_dot_files: bool,
+    pub globstar: bool,
 }
 
 /// Result of a pattern expansion, distinguishing "no glob metacharacters" from
@@ -194,35 +199,9 @@ impl Pattern {
     where
         PF: Fn(&Path) -> bool,
     {
-        // If the pattern has no pieces at all, short-circuit; there's nothing to expand.
-        // Note: we intentionally do NOT short-circuit when pieces are present but empty
-        // (e.g. from a quoted empty string ""); those fall through to the literal branch
-        // below which correctly returns Expanded([""]) instead of NoGlob, preserving
-        // the argument even when nullglob is enabled.
         if self.pieces.is_empty() {
             return Ok(PatternExpansionResult::NoGlob);
-
-        // Similarly, if we're *confident* the pattern doesn't require expansion, then we
-        // know there's a single expansion (before filtering).
-        } else if !self.pieces.iter().any(|piece| {
-            matches!(piece, PatternPiece::Pattern(_))
-                && requires_expansion(piece.as_str(), self.enable_extended_globbing)
-        }) {
-            let concatenated: String = self.pieces.iter().map(|piece| piece.as_str()).collect();
-
-            if let Some(filter) = path_filter
-                && !filter(Path::new(&concatenated))
-            {
-                // No globs, but the literal was filtered out. Return NoGlob
-                // (not Expanded) so that callers don't mistake this for a
-                // failed glob match (which would trigger failglob).
-                return Ok(PatternExpansionResult::NoGlob);
-            }
-
-            return Ok(PatternExpansionResult::Expanded(vec![concatenated]));
         }
-
-        tracing::debug!(target: trace_categories::PATTERN, "expanding pattern: {self:?}");
 
         let mut components: Vec<PatternWord> = vec![];
         for piece in &self.pieces {
@@ -245,6 +224,26 @@ impl Pattern {
                 components.push(vec![piece]);
             }
         }
+
+        // A character class cannot span a pathname separator. Classify the split
+        // pattern so nullglob and failglob leave a literal such as [a/b] alone.
+        let component_has_glob = |component: &PatternWord| {
+            component.iter().any(|piece| {
+                matches!(piece, PatternPiece::Pattern(_))
+                    && requires_expansion(piece.as_str(), self.enable_extended_globbing)
+            })
+        };
+        if !components.iter().any(component_has_glob) {
+            let literal: String = self.pieces.iter().map(|piece| piece.as_str()).collect();
+            if let Some(filter) = path_filter
+                && !filter(Path::new(&literal))
+            {
+                return Ok(PatternExpansionResult::NoGlob);
+            }
+            return Ok(PatternExpansionResult::Expanded(vec![literal]));
+        }
+
+        tracing::debug!(target: trace_categories::PATTERN, "expanding pattern: {self:?}");
 
         // Check if the path appears to be absolute by inspecting the first component.
         // On Unix, a leading `/` produces an empty first component. On Windows, a
@@ -328,11 +327,36 @@ impl Pattern {
             vec![working_dir.to_path_buf()]
         };
 
-        for component in components {
-            if !component.iter().any(|piece| {
-                matches!(piece, PatternPiece::Pattern(_))
-                    && requires_expansion(piece.as_str(), self.enable_extended_globbing)
-            }) {
+        let component_count = components.len();
+        let last_non_empty = components
+            .iter()
+            .rposition(|component| component.iter().any(|piece| !piece.as_str().is_empty()));
+        let mut used_globstar = false;
+        let mut previous_globstar = false;
+        for (index, component) in components.into_iter().enumerate() {
+            if options.globstar && is_globstar_component(&component) {
+                used_globstar = true;
+                let terminal = index + 1 == component_count;
+                let only_trailing_separators = last_non_empty == Some(index) && !terminal;
+                let include_base = index > 0 || prefix_to_remove.is_none();
+                paths_so_far = expand_globstar(
+                    paths_so_far,
+                    if terminal {
+                        GlobstarMode::Entries
+                    } else if only_trailing_separators {
+                        GlobstarMode::DirectoryEntries
+                    } else {
+                        GlobstarMode::Traversal
+                    },
+                    include_base,
+                    !previous_globstar,
+                    options.require_dot_in_pattern_to_match_dot_files,
+                );
+                previous_globstar = true;
+                continue;
+            }
+            previous_globstar = false;
+            if !component_has_glob(&component) {
                 let flattened = component
                     .iter()
                     .map(PatternPiece::to_unescaped_str)
@@ -396,7 +420,7 @@ impl Pattern {
             }
         }
 
-        let results: Vec<_> = paths_so_far
+        let mut results: Vec<_> = paths_so_far
             .into_iter()
             .filter_map(|path| {
                 if let Some(filter) = path_filter
@@ -439,6 +463,11 @@ impl Pattern {
                 Some(path_ref.to_string())
             })
             .collect();
+
+        if used_globstar {
+            results.sort_unstable();
+            results.dedup();
+        }
 
         tracing::debug!(target: trace_categories::PATTERN, "  => results: {results:?}");
 
@@ -524,6 +553,72 @@ impl Pattern {
         let re = self.to_regex(true, true)?;
         Ok(re.is_match(value)?)
     }
+}
+
+fn is_globstar_component(component: &PatternWord) -> bool {
+    let mut count = 0;
+    for piece in component.iter().filter(|piece| !piece.as_str().is_empty()) {
+        let PatternPiece::Pattern(text) = piece else {
+            return false;
+        };
+        if !text.bytes().all(|byte| byte == b'*') {
+            return false;
+        }
+        count += text.len();
+    }
+    count == 2
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GlobstarMode {
+    Entries,
+    DirectoryEntries,
+    Traversal,
+}
+
+fn expand_globstar(
+    roots: Vec<PathBuf>,
+    mode: GlobstarMode,
+    include_base: bool,
+    mark_base_with_slash: bool,
+    skip_dotfiles: bool,
+) -> Vec<PathBuf> {
+    let mut dirs = roots;
+    let mut matches = Vec::new();
+    if mode == GlobstarMode::Traversal || include_base {
+        matches.extend(dirs.iter().filter(|dir| dir.is_dir()).map(|dir| {
+            let mut path = dir.clone();
+            if mode == GlobstarMode::Entries && mark_base_with_slash {
+                sys::fs::push_path_for_pattern(&mut path, "");
+            }
+            path
+        }));
+    }
+
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = dir.read_dir() else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if skip_dotfiles && entry.file_name().as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                dirs.push(path.clone());
+            }
+            if mode == GlobstarMode::Entries
+                || kind.is_dir()
+                || (mode == GlobstarMode::DirectoryEntries && kind.is_symlink() && path.is_dir())
+            {
+                matches.push(path);
+            }
+        }
+    }
+    matches
 }
 
 /// Removes the backslashes that escape characters in a shell pattern.

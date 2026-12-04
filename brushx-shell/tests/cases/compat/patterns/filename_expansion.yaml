@@ -38,6 +38,33 @@ cases:
       - path: "dir/subdir/file1.txt"
     stdin: "echo dir/subdir/*.txt"
 
+  - name: "globstar walks zero or more directory levels"
+    stdin: |
+      export LC_ALL=C
+      mkdir -p a/b a/.hidden empty
+      touch leaf a/leaf a/b/leaf a/.hidden/leaf
+      shopt -s globstar
+      printf '<%s>\n' **/leaf **/ a/** empty/**
+      shopt -s dotglob
+      printf '<%s>\n' **/leaf
+      shopt -u globstar
+      printf '<%s>\n' **/leaf
+
+  - name: "globstar does not descend into encountered symbolic links"
+    incompatible_platforms: ["windows", "wasi"]
+    stdin: |
+      export LC_ALL=C
+      mkdir -p real/deeper
+      touch real/leaf real/deeper/leaf
+      ln -s real linked
+      shopt -s globstar
+      printf '<%s>\n' **/leaf **/ linked/**/leaf
+
+  - name: "nullglob and failglob leave a bracket expression crossing a slash literal"
+    stdin: |
+      shopt -s nullglob failglob
+      printf '<%s>\n' [a/b]
+
   - name: "Expansion with no matches"
     test_files:
       - path: "file1.txt"
@@ -315,7 +342,6 @@ cases:
       echo **/c.txt
 
   - name: "Globstar recursive matching"
-    known_failure: true
     test_files:
       - path: "a/b/c.txt"
       - path: "a/d.txt"

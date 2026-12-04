@@ -1212,6 +1212,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
 
         let options = patterns::FilenameExpansionOptions {
             require_dot_in_pattern_to_match_dot_files: !self.shell.options().glob_matches_dotfiles,
+            globstar: self.shell.options().enable_star_star_glob,
         };
 
         // On error (e.g. malformed pattern), default to NoGlob so the field
@@ -1981,9 +1982,13 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .set_case_insensitive(self.shell.options().case_insensitive_conditionals);
 
                 // If no replacement was provided, then we replace with an empty string.
-                let replacement = replacement.unwrap_or(String::new());
-                let expanded_replacement =
-                    self.expand_own_word_to_str(&replacement, context).await?;
+                let replacement = replacement.unwrap_or_default();
+                let expanded = self.expand_own_word(&replacement, context).await?;
+                let expanded_replacement = if self.shell.options().patsub_replacement {
+                    self.pattern_replacement_parts(&expanded)
+                } else {
+                    vec![self.fields_to_string(expanded)]
+                };
 
                 let regex = expanded_pattern.to_regex(
                     matches!(match_kind, brushx_parser::word::SubstringMatchKind::Prefix),
@@ -1994,7 +1999,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     Ok(Self::replace_substring(
                         s.as_str(),
                         &regex,
-                        expanded_replacement.as_str(),
+                        &expanded_replacement,
                         &match_kind,
                     ))
                 })
@@ -2435,16 +2440,50 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         }
     }
 
+    /// Splits a replacement where an unquoted ampersand will insert the match.
+    fn pattern_replacement_parts(&self, expanded: &Expansion) -> Vec<String> {
+        let separator = if expanded.concatenate {
+            self.shell.ifs_joiner()
+        } else {
+            " ".to_owned()
+        };
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        for (index, field) in expanded.fields.iter().enumerate() {
+            if index > 0 {
+                text.push_str(&separator);
+            }
+            for piece in &field.0 {
+                if matches!(piece, ExpansionPiece::Unsplittable(_)) {
+                    text.push_str(piece.as_str());
+                    continue;
+                }
+                let mut chars = piece.as_str().chars().peekable();
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '&' => parts.push(std::mem::take(&mut text)),
+                        '\\' if matches!(chars.peek(), Some('\\' | '&')) => {
+                            text.extend(chars.next());
+                        }
+                        _ => text.push(ch),
+                    }
+                }
+            }
+        }
+        parts.push(text);
+        parts
+    }
+
     fn replace_substring(
         s: &str,
         regex: &fancy_regex::Regex,
-        replacement: &str,
+        replacement: &[String],
         match_kind: &SubstringMatchKind,
     ) -> String {
-        // The replacement is already fully expanded; it must be inserted verbatim. A bare
-        // `&str` replacer would instead read `$1`, `$0` and `${name}` as references to the
-        // regex's capture groups.
-        let replacement = fancy_regex::NoExpand(replacement);
+        // A closure inserts literal dollar signs, with only our ampersand positions
+        // referencing the match. Regex replacement strings interpret dollar signs.
+        let replacement =
+            |captures: &fancy_regex::Captures<'_, str>| replacement.join(&captures[0]);
 
         match match_kind {
             brushx_parser::word::SubstringMatchKind::Prefix
@@ -2713,7 +2752,10 @@ mod tests {
         let regex = fancy_regex::Regex::new("(b)")?;
         let replace = |r: &str, kind: SubstringMatchKind| {
             WordExpander::<crate::extensions::DefaultShellExtensions>::replace_substring(
-                "abcb", &regex, r, &kind,
+                "abcb",
+                &regex,
+                &[r.to_owned()],
+                &kind,
             )
         };
 

@@ -1362,6 +1362,7 @@ async fn get_file_completions(
                     kind,
                     FileCompletionKind::CommandPath
                 ) && !readline.match_hidden_files,
+                globstar: false,
             },
             shell.options().windows_virtual_root,
         )
