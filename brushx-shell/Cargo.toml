@@ -1,7 +1,7 @@
 [package]
 name = "brushx-shell"
 description = "BrushX command-line shell and embeddable invocation API"
-version = "0.5.0"
+version = "0.1.0"
 authors.workspace = true
 categories.workspace = true
 edition.workspace = true
@@ -98,12 +98,12 @@ schema = ["dep:schemars"]
 workspace = true
 
 [dependencies]
-brushx-core = { version = "^0.6.0", path = "../brushx-core" }
+brushx-core = { version = "^0.1.0", path = "../brushx-core" }
 brushx-winnow-args-adapter = { version = "^0.1.0", path = "../brushx-winnow-args-adapter" }
-brushx-builtins = { version = "^0.3.0", path = "../brushx-builtins" }
-brushx-interactive = { version = "^0.5.0", path = "../brushx-interactive" }
-brushx-coreutils-builtins = { version = "^0.2.0", path = "../brushx-coreutils-builtins", optional = true }
-brushx-experimental-builtins = { version = "^0.2.0", path = "../brushx-experimental-builtins", optional = true }
+brushx-builtins = { version = "^0.1.0", path = "../brushx-builtins" }
+brushx-interactive = { version = "^0.1.0", path = "../brushx-interactive" }
+brushx-coreutils-builtins = { version = "^0.1.0", path = "../brushx-coreutils-builtins", optional = true }
+brushx-experimental-builtins = { version = "^0.1.0", path = "../brushx-experimental-builtins", optional = true }
 color-print = "0.3.7"
 etcetera = "0.11.0"
 schemars = { version = "1.2.1", optional = true }
@@ -137,7 +137,7 @@ tempfile = "3.27.0"
 # Also a regular optional dependency, enabled by `experimental-load`. The `gen`
 # example needs it without that feature, so it's listed here too.
 serde_json = "1.0.149"
-brushx-parser = { version = "^0.5.0", path = "../brushx-parser" }
+brushx-parser = { version = "^0.1.0", path = "../brushx-parser" }
 brushx-test-harness = { path = "../brushx-test-harness", features = ["insta"] }
 assert_cmd = "2.2.0"
 assert_fs = "1.1.3"

@@ -17,5 +17,5 @@ bench = false
 workspace = true
 
 [dependencies]
-brushx-core = { version = "^0.6.0", path = "../brushx-core" }
+brushx-core = { version = "^0.1.0", path = "../brushx-core" }
 winnow-args = { version = "0.6.0", default-features = false, features = ["derive", "help-text", "terminal-size"] }

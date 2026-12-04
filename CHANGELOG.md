@@ -10,6 +10,7 @@ BrushX changes are recorded here. Earlier releases listed below belong to
 
 - Split the project into independent BrushX command, package, and configuration
   namespaces. See [Moving from Brush to BrushX](docs/how-to/migrate-from-brush.md).
+- Start the independent BrushX release series at `0.1.0`.
 
 ## [0.5.0] - 2026-11-24
 

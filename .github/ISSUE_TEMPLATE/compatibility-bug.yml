@@ -14,7 +14,7 @@ body:
     attributes:
       label: BrushX version
       description: Copy the output of `brushx --version`.
-      placeholder: "e.g., brushx 0.5.0"
+      placeholder: "e.g., brushx 0.1.0"
     validations:
       required: true
 

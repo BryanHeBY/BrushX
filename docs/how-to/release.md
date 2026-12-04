@@ -2,6 +2,8 @@
 
 This guide is for BrushX maintainers. BrushX packages and assets are released
 under the BrushX names and the [BrushX GitHub repository](https://github.com/BryanHeBY/BrushX).
+Cargo and `brushx --version` use the SemVer number `0.1.0`. GitHub release
+titles and tags use `BrushX v0.1.0` and `brushx-shell-v0.1.0`, respectively.
 
 1. Install [release-plz](https://github.com/MarcoIeni/release-plz) and start
    from a clean, up-to-date `main` checkout.

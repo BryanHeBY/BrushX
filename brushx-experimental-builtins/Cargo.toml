@@ -1,7 +1,7 @@
 [package]
 name = "brushx-experimental-builtins"
 description = "Experimental builtins for BrushX"
-version = "0.2.0"
+version = "0.1.0"
 categories.workspace = true
 edition.workspace = true
 keywords.workspace = true
@@ -21,7 +21,7 @@ default = ['builtin.save']
 workspace = true
 
 [dependencies]
-brushx-core = { version = "^0.6.0", path = "../brushx-core" }
+brushx-core = { version = "^0.1.0", path = "../brushx-core" }
 brushx-winnow-args-adapter = { version = "^0.1.0", path = "../brushx-winnow-args-adapter" }
 winnow-args = { version = "0.6.0", default-features = false, features = ["derive", "help-text"] }
 serde_json = { version = "1.0.149", optional = true }
