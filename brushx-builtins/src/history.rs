@@ -103,12 +103,13 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand 
             None
         };
 
+        let history = context.shell.history_mut_or_init();
+        if self.clear_history {
+            history.clear()?;
+        }
+
         if self.append_rest_of_file_to_session || self.append_file_to_session {
             let new_only = self.append_rest_of_file_to_session;
-            let history = context.shell.history_mut_or_init();
-            if self.clear_history {
-                history.clear()?;
-            }
             return match context
                 .shell
                 .read_history_file(file_path.as_deref(), new_only)
@@ -117,6 +118,13 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand 
                 Err(err) if err.as_io_error().is_some() => Ok(ExecutionResult::general_error()),
                 Err(err) => Err(err),
             };
+        }
+
+        if self.append_session_to_file && self.delete_offset.is_none() {
+            if let Some(path) = &file_path {
+                context.shell.append_history_file(path)?;
+            }
+            return Ok(ExecutionResult::success());
         }
 
         let config = HistoryConfig {
@@ -142,10 +150,6 @@ impl HistoryCommand {
         stdout: impl Write,
         mut stderr: impl Write,
     ) -> Result<ExecutionResult, brushx_core::Error> {
-        if self.clear_history {
-            history.clear()?;
-        }
-
         if let Some(offset) = self.delete_offset {
             if offset == 0 {
                 writeln!(stderr, "cannot delete history item at offset 0")?;
@@ -169,19 +173,6 @@ impl HistoryCommand {
                 }
 
                 let _ = history.remove_nth_item(index as usize);
-            }
-
-            return Ok(ExecutionResult::success());
-        }
-
-        if self.append_session_to_file {
-            if let Some(file_path) = &config.file_path {
-                history.flush(
-                    file_path,
-                    true,                         /* append? */
-                    true,                         /* unsaved items only */
-                    config.time_format.is_some(), /* write timestamps? */
-                )?;
             }
 
             return Ok(ExecutionResult::success());

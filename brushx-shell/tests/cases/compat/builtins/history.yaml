@@ -233,6 +233,35 @@ cases:
       history
       unset HISTFILE # leave the appended file as both shells wrote it
 
+  - name: "history -n does not re-import an entry just written by history -a"
+    args:
+      - "-o"
+      - "history"
+      - "-c"
+      - |
+        history -s from-this-shell
+        history -a
+        history -n
+        history
+        cat "$HISTFILE"
+        unset HISTFILE
+    env:
+      HISTFILE: "history-file.txt"
+
+  - name: "history -a and -n agree on entries written to an explicit file"
+    args:
+      - "-o"
+      - "history"
+      - "-c"
+      - |
+        history -s from-this-shell
+        history -a named.hist
+        history -n named.hist
+        history
+        cat named.hist
+    env:
+      HISTFILE: ""
+
   - name: "history -n carries the read position to another file"
     args: ["-o", "history", "-c", "history -n first.hist; history -n second.hist; history"]
     env:

@@ -10,8 +10,8 @@ use crate::{
     error,
     history::{History, HistoryControl, HistoryWriteMode},
     history_file::{
-        OwnAppend, ReadPosition, complete_record_end, history_line_ends, lock_history_file,
-        tail_checksum, trim_history_bytes, write_startup_trim,
+        ReadPosition, complete_record_end, history_line_ends, lock_history_file, tail_checksum,
+        trim_history_bytes, write_startup_trim,
     },
     openfiles, patterns,
     sys::fs::{HistoryFileIdentity, history_file_metadata},
@@ -505,6 +505,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                     checksum: tail_checksum(&bytes[..prefix_len]),
                 },
                 alternate,
+                length,
             );
             return Ok(());
         }
@@ -513,14 +514,22 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             && stored.as_ref().is_some_and(|position| {
                 position.path == path && position.offset > 0 && offset == 0
             });
+        let imported = if new_only {
+            self.history_file_state.import_new_history(
+                &path,
+                file_id,
+                offset,
+                complete_bytes,
+                skip_bytes,
+            )?
+        } else {
+            History::import(complete_bytes)?
+        };
         let size_limit = self.history_size_limit();
         let Some(history) = &mut self.history else {
             return Err(error::ErrorKind::HistoryNotEnabled.into());
         };
-        let mut own_appends = std::mem::take(&mut self.history_file_state.own_appends);
-        let filter_own = new_only;
-        let imported: Vec<_> = if cursor_reset {
-            let imported = crate::history::History::import(&bytes[..complete_end])?;
+        let overlap = if cursor_reset {
             let imported_lines: Vec<_> = imported
                 .iter()
                 .map(|item| item.command_line.as_str())
@@ -544,37 +553,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                     skip = count;
                 }
             }
-            imported.iter().skip(skip).cloned().collect()
+            skip
         } else {
-            History::import(&complete_bytes[skip_bytes..])?
-                .iter()
-                .cloned()
-                .collect()
+            0
         };
-        // A later `history -n` can read over records this session appended immediately.
-        // They are already in memory; drop the matching imported copies.
-        let mut keep = Vec::new();
-        for item in imported {
-            let own_index = filter_own
-                .then(|| {
-                    own_appends.iter().position(|own| {
-                        own.path == path && own.item.command_line == item.command_line
-                    })
-                })
-                .flatten();
-            if let Some(index) = own_index {
-                own_appends.remove(index);
-            } else {
-                keep.push(item);
-            }
-        }
-        for item in keep {
+        for item in imported.iter().skip(overlap).cloned() {
             history.add(item)?;
         }
         if let Some(limit) = size_limit {
             history.retain_last_preserving_retry(limit);
         }
-        self.history_file_state.own_appends = own_appends;
         self.record_history_read(
             ReadPosition {
                 path,
@@ -583,12 +571,15 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 checksum: tail_checksum(&bytes[..prefix_len + complete_end]),
             },
             alternate,
+            length,
         );
 
         Ok(())
     }
 
-    fn record_history_read(&mut self, position: ReadPosition, alternate: bool) {
+    fn record_history_read(&mut self, position: ReadPosition, alternate: bool, length: u64) {
+        self.history_file_state
+            .forget_consumed_appends(&position, length);
         if alternate {
             self.history_file_state.alternate_read_position = Some(position);
         } else {
@@ -621,12 +612,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             return;
         }
         let checksum = tail_checksum(&tail);
-        self.history_file_state.read_position = Some(ReadPosition {
-            path,
+        self.record_history_read(
+            ReadPosition {
+                path,
+                offset,
+                identity: file_id,
+                checksum,
+            },
+            false,
             offset,
-            identity: file_id,
-            checksum,
-        });
+        );
     }
 
     /// Reads entries other sessions appended to the shell's history file since this session last
@@ -651,10 +646,26 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let Some(history_file_path) = self.history_file_path() else {
             return Ok(());
         };
-        let write_timestamps = self.env.is_set("HISTTIMEFORMAT");
+        self.append_history_file(&history_file_path)?;
+        if let Some(limit) = self.history_size_limit()
+            && let Some(history) = &mut self.history
+        {
+            history.retain_last(limit);
+        }
+        Ok(())
+    }
 
+    /// Appends the session's unsaved entries to the given history file.
+    ///
+    /// Later incremental reads skip these writes. The cursor and the in-memory history size
+    /// are unchanged, so entries written by other sessions remain available to read.
+    pub fn append_history_file(&mut self, path: &Path) -> Result<(), error::Error> {
+        if !self.history.as_ref().is_some_and(History::has_unsaved) {
+            return Ok(());
+        }
+        let path = self.absolute_path(path);
         let _lock = if self.history_write_mode == crate::history::HistoryWriteMode::Portable {
-            Some(match lock_history_file(history_file_path.as_path()) {
+            Some(match lock_history_file(&path) {
                 Ok(lock) => lock,
                 Err(error) => {
                     if let Some(history) = &mut self.history {
@@ -666,44 +677,32 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         } else {
             None
         };
-        let appended: Vec<_> = self
-            .history
-            .as_ref()
-            .map(|history| history.iter().filter(|item| item.dirty).cloned().collect())
-            .unwrap_or_default();
-        let size_limit = self.history_size_limit();
+        self.append_history_unlocked(&path)
+    }
+
+    /// Appends under the caller's lock when the portable write policy is in use.
+    fn append_history_unlocked(&mut self, path: &Path) -> Result<(), error::Error> {
+        let write_timestamps = self.env.is_set("HISTTIMEFORMAT");
         if let Some(history) = &mut self.history {
-            if let Err(error) =
-                history.append_unsaved(history_file_path.as_path(), write_timestamps)
-            {
-                history.mark_dirty_retry();
-                return Err(error);
-            }
-            if let Some(limit) = size_limit {
-                history.retain_last(limit);
+            match history.append_unsaved(path, write_timestamps) {
+                Ok(append) => self.history_file_state.own_appends.extend(append),
+                Err(error) => {
+                    history.mark_dirty_retry();
+                    return Err(error);
+                }
             }
         }
-        self.history_file_state
-            .own_appends
-            .extend(appended.into_iter().map(|item| OwnAppend {
-                path: history_file_path.clone(),
-                item,
-            }));
-
         Ok(())
     }
 
     /// Imports and appends in one transaction for an explicit share session.
     ///
     /// Pending local entries are held aside while foreign records are imported, so a
-    /// HISTSIZE trim cannot discard a command that has not reached disk yet. The new cursor
-    /// is recorded before releasing the lock.
+    /// HISTSIZE trim cannot discard a command that has not reached disk yet.
     pub fn share_history(&mut self) -> Result<(), error::Error> {
         let Some(history_file_path) = self.history_file_path() else {
             return Ok(());
         };
-        let write_timestamps = self.env.is_set("HISTTIMEFORMAT");
-
         let _lock = if self.history_write_mode == crate::history::HistoryWriteMode::Portable {
             Some(match lock_history_file(history_file_path.as_path()) {
                 Ok(lock) => lock,
@@ -736,19 +735,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
         read_result?;
 
-        let size_limit = self.history_size_limit();
-        if let Some(history) = &mut self.history {
-            if let Err(error) =
-                history.append_unsaved(history_file_path.as_path(), write_timestamps)
-            {
-                history.mark_dirty_retry();
-                return Err(error);
-            }
-            if let Some(limit) = size_limit {
-                history.retain_last(limit);
-            }
+        self.append_history_unlocked(&history_file_path)?;
+        if let Some(limit) = self.history_size_limit()
+            && let Some(history) = &mut self.history
+        {
+            history.retain_last(limit);
         }
-        self.remember_history_file_end();
 
         Ok(())
     }
@@ -1261,6 +1253,44 @@ mod tests {
             .filter(|item| item.command_line == ": same")
             .count();
         assert_eq!(count, 2, "explicit full read was filtered");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn incremental_reads_skip_local_multiline_writes_to_a_named_file()
+    -> Result<(), error::Error> {
+        let dir = tempfile::tempdir()?;
+        for (index, mode) in [HistoryWriteMode::Portable, HistoryWriteMode::Bash]
+            .into_iter()
+            .enumerate()
+        {
+            for timestamps in [false, true] {
+                let path = dir.path().join(format!("named-{index}-{timestamps}"));
+                std::fs::write(&path, ": earlier\n")?;
+                let mut shell = crate::Shell::builder().build().await?;
+                shell.set_history_write_mode(mode);
+                if timestamps {
+                    shell.set_env_global("HISTTIMEFORMAT", ShellVariable::new("%s "))?;
+                }
+                let local = ": first-local-line\n: second-local-line";
+                shell
+                    .history_mut_or_init()
+                    .add(crate::history::Item::new(local))?;
+                shell.append_history_file(&path)?;
+
+                // The session's multiline write lies between two groups of unread data.
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)?
+                    .write_all(b"#1700000000\n: later\n: continuation\n")?;
+                shell.read_history_file(Some(&path), true)?;
+                shell.read_history_file(Some(&path), true)?;
+                assert_eq!(
+                    history_lines(&shell),
+                    [local, ": earlier", ": later\n: continuation"]
+                );
+            }
+        }
         Ok(())
     }
 

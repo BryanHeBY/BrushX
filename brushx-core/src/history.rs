@@ -2,16 +2,17 @@
 
 use std::{
     collections::BTreeSet,
-    io::{BufRead, Read, Write},
+    io::{BufRead, Read, Seek, Write},
     path::Path,
 };
 
 use crate::{
     error,
     history_file::{
-        atomic_write, is_timestamp_marker, lock_history_file, open_append_file, replace_contents,
-        trim_history_bytes, trim_history_file, write_in_place,
+        OwnAppend, atomic_write, is_timestamp_marker, lock_history_file, open_append_file,
+        replace_contents, trim_history_bytes, trim_history_file, write_in_place,
     },
+    sys::fs::history_file_metadata,
 };
 
 /// Represents a unique identifier for a history item.
@@ -435,36 +436,64 @@ impl History {
         self.write_mode = mode;
     }
 
+    pub(crate) const fn has_unsaved(&self) -> bool {
+        self.first_dirty.is_some()
+    }
+
     /// Appends unsaved items to `path` without taking the history-file lock. The caller must
-    /// hold it, so the append and any accompanying reads form one transaction.
+    /// hold it in portable mode, so the append and any accompanying reads form one transaction.
+    /// Returns the bytes and location of the write when the file exposes a position.
     pub(crate) fn append_unsaved(
         &mut self,
         history_file_path: impl AsRef<Path>,
         write_timestamps: bool,
-    ) -> Result<(), error::Error> {
+    ) -> Result<Option<OwnAppend>, error::Error> {
+        use std::fmt::Write as _;
+
         let Some(start) = self.first_dirty else {
-            return Ok(());
+            return Ok(None);
         };
-        let mut file = open_append_file(history_file_path.as_ref())?;
-        let mut written = Vec::new();
-        for (index, item) in self.items.iter_from(start).enumerate() {
+        let mut contents = String::new();
+        for item in self.items.iter_from(start) {
             if !item.dirty {
                 continue;
             }
             if write_timestamps && let Some(timestamp) = item.timestamp {
-                writeln!(file, "#{}", timestamp.as_unix_seconds())?;
+                writeln!(contents, "#{}", timestamp.as_unix_seconds())?;
             }
-            writeln!(file, "{}", item.command_line)?;
-            written.push(start + index);
+            writeln!(contents, "{}", item.command_line)?;
         }
+
+        let path = history_file_path.as_ref();
+        let mut file = open_append_file(path)?;
+        let metadata = history_file_metadata(&file).ok();
+        file.write_all(contents.as_bytes())?;
         file.flush()?;
-        for index in written {
-            if let Some(item) = self.items.get_mut(index) {
-                item.dirty = false;
+        self.mark_dirty_written(true, start);
+        Ok(metadata.and_then(|(metadata, identity)| {
+            if !metadata.is_file() {
+                return None;
             }
-        }
-        self.first_dirty = None;
-        Ok(())
+            let byte_count = contents.len() as u64;
+            // Use this handle's offset, which another writer cannot move. If the
+            // handle does not allow seeking, require the file to have grown by
+            // exactly this write's length before recording the position.
+            let offset = file
+                .stream_position()
+                .ok()
+                .and_then(|end| end.checked_sub(byte_count))
+                .or_else(|| {
+                    let before = metadata.len();
+                    let after = file.metadata().ok()?.len();
+                    (before.checked_add(byte_count)? == after).then_some(before)
+                })?;
+            Some(OwnAppend {
+                path: path.to_path_buf(),
+                identity,
+                offset,
+                bytes: contents.into_bytes(),
+            })
+        }))
     }
 
     /// Flushes the history to backing storage (if relevant).
@@ -571,7 +600,7 @@ impl History {
         // Appending without a file limit preserves an unreadable or non-UTF-8 history file
         // byte-for-byte instead of rebuilding it.
         if append && unsaved_items_only && max_items.is_none() {
-            self.append_unsaved(path, write_timestamps)?;
+            let _ = self.append_unsaved(path, write_timestamps)?;
             return Ok(());
         }
 

@@ -1023,6 +1023,66 @@ fn default_history_shares_and_appends_before_exit() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The traditional Bash prompt hook can share history when automatic sharing is disabled.
+#[test]
+fn history_prompt_hook_imports_only_other_sessions() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let config = exit_only_history_config(home.path())?;
+    let mut first = start_history_session(Some("basic"), Some(&config), home.path())?;
+    first.expect_prompt()?;
+
+    let attach_hook = |session: &mut RawShellSession| -> anyhow::Result<()> {
+        session.send_line(r#"PROMPT_COMMAND="history -a; history -n""#)?;
+        session.expect_prompt()?;
+        Ok(())
+    };
+    let snapshot = |session: &mut RawShellSession, name: &str| -> anyhow::Result<String> {
+        session.send_line(format!(r#"history > "$HOME/{name}"; echo HISTORY-SAVED"#))?;
+        session.expect("HISTORY-SAVED")?;
+        session.expect_prompt()?;
+        Ok(std::fs::read_to_string(home.path().join(name))?)
+    };
+
+    attach_hook(&mut first)?;
+    first.send_line(": only-first")?;
+    first.expect_prompt()?;
+    let seen = snapshot(&mut first, "solo")?;
+    assert_eq!(seen.matches(": only-first").count(), 1, "{seen:?}");
+
+    let mut second = start_history_session(Some("basic"), Some(&config), home.path())?;
+    second.expect_prompt()?;
+    attach_hook(&mut second)?;
+
+    // Both sessions execute the same text. The intervening entry distinguishes the
+    // foreign copy from the local copy that was already in the second shell's list.
+    first.send_line(": both-sessions")?;
+    first.expect_prompt()?;
+    first.send_line(": after-first-copy")?;
+    first.expect_prompt()?;
+    second.send_line(": both-sessions")?;
+    second.expect_prompt()?;
+
+    let seen = snapshot(&mut second, "second")?;
+    let entries: Vec<_> = seen
+        .lines()
+        .filter_map(|line| line.split_once("  : ").map(|(_, command)| command))
+        .filter(|line| matches!(*line, "both-sessions" | "after-first-copy"))
+        .collect();
+    assert_eq!(
+        entries,
+        ["both-sessions", "both-sessions", "after-first-copy"],
+        "{seen:?}"
+    );
+    assert_eq!(
+        read_history_file(home.path())
+            .matches(": both-sessions")
+            .count(),
+        2
+    );
+
+    Ok(())
+}
+
 /// An empty `HISTFILE` keeps the in-memory list but reads and writes no file.
 #[test]
 fn empty_histfile_keeps_memory_history() -> anyhow::Result<()> {

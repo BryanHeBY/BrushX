@@ -5,10 +5,11 @@
 
 use std::{
     io::Write as _,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
-use crate::{error, history::Item};
+use crate::{error, history::History, sys::fs::HistoryFileIdentity};
 
 /// A byte cursor into a history file.
 #[derive(Clone)]
@@ -32,17 +33,81 @@ pub(crate) struct State {
     pub alternate_read_position: Option<ReadPosition>,
     /// Number of lines reached in the last alternate file, excluding timestamp markers.
     pub alternate_read_lines: usize,
-    /// Records this session appended immediately and may need filtering on later reads.
+    /// Writes from this session that the read cursor has not passed yet.
     pub own_appends: Vec<OwnAppend>,
 }
 
-/// A record this session appended immediately, remembered until the read cursor passes it.
+/// A batch this session appended, identified by its exact bytes and location.
 #[derive(Clone)]
 pub(crate) struct OwnAppend {
-    /// The history file the record was written to.
     pub path: PathBuf,
-    /// The appended entry.
-    pub item: Item,
+    pub identity: Option<HistoryFileIdentity>,
+    pub offset: u64,
+    pub bytes: Vec<u8>,
+}
+
+impl OwnAppend {
+    fn belongs_to(&self, path: &Path, identity: Option<HistoryFileIdentity>) -> bool {
+        self.identity == identity && (identity.is_some() || self.path == path)
+    }
+
+    fn range_in(&self, bytes: &[u8], offset: u64) -> Option<Range<usize>> {
+        let start = usize::try_from(self.offset.checked_sub(offset)?).ok()?;
+        let end = start.checked_add(self.bytes.len())?;
+        // A previous writer may have left a partial line. Skip complete ranges only.
+        if start > 0 && bytes.get(start - 1) != Some(&b'\n') {
+            return None;
+        }
+        (bytes.get(start..end) == Some(self.bytes.as_slice())).then_some(start..end)
+    }
+}
+
+impl State {
+    /// Imports the unread prefix, leaving out precisely the bytes this session wrote.
+    pub fn import_new_history(
+        &self,
+        path: &Path,
+        identity: Option<HistoryFileIdentity>,
+        offset: u64,
+        bytes: &[u8],
+        skip: usize,
+    ) -> Result<History, error::Error> {
+        let mut own_ranges: Vec<_> = self
+            .own_appends
+            .iter()
+            .filter(|append| append.belongs_to(path, identity))
+            .filter_map(|append| append.range_in(bytes, offset))
+            .collect();
+        if own_ranges.is_empty() {
+            return History::import(&bytes[skip..]);
+        }
+
+        own_ranges.sort_unstable_by_key(|range| range.start);
+        let mut history = History::default();
+        let mut start = skip;
+        for range in own_ranges {
+            if start < range.start {
+                history.append_from(&bytes[start..range.start])?;
+            }
+            start = start.max(range.end);
+        }
+        // Parse foreign chunks independently so removing a local timestamped entry
+        // cannot merge text from the next entry into the previous one.
+        history.append_from(&bytes[start..])?;
+        Ok(history)
+    }
+
+    /// Drops writes the cursor passed, and invalidates writes lost to replacement or truncation.
+    pub fn forget_consumed_appends(&mut self, position: &ReadPosition, length: u64) {
+        self.own_appends.retain(|append| {
+            if append.belongs_to(&position.path, position.identity) {
+                let end = append.offset + append.bytes.len() as u64;
+                end > position.offset && end <= length
+            } else {
+                append.path != position.path
+            }
+        });
+    }
 }
 
 /// Returns a checksum of the last (up to) 256 bytes of `bytes`.
