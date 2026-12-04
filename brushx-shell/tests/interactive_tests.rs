@@ -137,6 +137,78 @@ fn resume_suspended_pipeline_in_foreground() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test_with::executable(sh, sleep, ps)]
+#[test]
+fn ctrl_c_interrupts_a_foreground_loop() -> anyhow::Result<()> {
+    let mut session = start_shell_session()?;
+    session.expect_prompt()?;
+    session.send_line(
+        "for i in 1 2; do sh -c 'printf \"loop-%s\\n\" ready; exec sleep 2'; echo unexpected; done",
+    )?;
+    session.expect("loop-ready")?;
+    let pid = session.get_session().get_process().pid();
+    wait_for_state(
+        u32::try_from(pid.as_raw())?,
+        "sleep",
+        ProcessState::Sleeping,
+    )?;
+    session.interrupt()?;
+
+    let prompt = session.expect("brushx> ")?;
+    let output = String::from_utf8_lossy(prompt.before());
+    assert!(!output.contains("unexpected"), "{output}");
+    assert!(!output.contains("loop-ready"), "{output}");
+    let status = session.exec_output("printf '%s\\n' \"$?\"")?;
+    assert_eq!(status.trim(), "130");
+
+    // With job control, a real SIGINT in a pipeline cancels the remaining input, even
+    // when its last stage succeeds. A program that deliberately exits 130 does not.
+    session.send_line("sh -c 'kill -s INT \"$$\"' | cat; printf 'un%spected\\n' ex")?;
+    let prompt = session.expect("brushx> ")?;
+    assert!(!String::from_utf8_lossy(prompt.before()).contains("unexpected"));
+    let status = session.exec_output("printf '%s\\n' \"$?\"")?;
+    assert_eq!(status.trim(), "130");
+    let continued = session.exec_output("sh -c 'exit 130'; printf 'continued:%s\\n' \"$?\"")?;
+    assert_eq!(continued.trim(), "continued:130");
+    session.exit()?;
+    Ok(())
+}
+
+#[test_with::executable(sh, sleep, ps)]
+#[test]
+fn ctrl_c_during_a_noninteractive_foreground_wait() -> anyhow::Result<()> {
+    for (handler, expected, code) in [
+        ("", "exit:1", 130),
+        (
+            "trap 'echo interrupt:$?' INT;",
+            "interrupt:130\r\ncontinued:130\r\nexit:0",
+            0,
+        ),
+    ] {
+        let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin!("brushx"));
+        cmd.args(["--noprofile", "--norc", "--no-config", "-c"]);
+        cmd.arg(format!(
+            "trap 'echo exit:$?' EXIT; {handler} false; sh -c 'echo ready; exec sleep 2'; echo continued:$?"
+        ));
+        cmd.env("BASH_ENV", "");
+        let mut session = Session::spawn(cmd)?;
+        session.expect("ready\r\n")?;
+        let pid = session.get_process().pid();
+        wait_for_state(
+            u32::try_from(pid.as_raw())?,
+            "sleep",
+            ProcessState::Sleeping,
+        )?;
+        session.send(expectrl::ControlCode::EndOfText)?;
+        let completed = session.expect(expectrl::Eof)?;
+        let output =
+            String::from_utf8_lossy(completed.get(0).context("remaining terminal output")?);
+        assert_eq!(output.trim_start_matches("^C").trim(), expected);
+        assert_eq!(session.get_process().wait()?, WaitStatus::Exited(pid, code));
+    }
+    Ok(())
+}
+
 #[test_with::executable(sh, sleep)]
 #[test]
 fn ctrl_c_interrupts_wait_for_a_stopped_job() -> anyhow::Result<()> {

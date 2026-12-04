@@ -260,6 +260,8 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         let hangup_watcher: Option<()> = None;
 
         let looped = self.run_input_loop(&mut announce_exit).await;
+        let interrupted =
+            matches!(&looped, Err(ShellError::ShellError(err)) if err.is_interrupted());
 
         let mut shell = self.shell.lock().await;
 
@@ -290,6 +292,8 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         // A shell that was hung up exits with 128 + SIGHUP once its history is safe.
         if crate::hangup::requested() {
             shell.set_last_exit_status(129);
+        } else if interrupted {
+            shell.set_last_exit_status(brushx_core::ExecutionExitCode::Interrupted.into());
         }
 
         if let Some(extensions) = &self.extensions {
@@ -327,7 +331,9 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 tracing::debug!("on-exit error after hangup: {e}");
             }
         } else {
-            looped?;
+            if !interrupted {
+                looped?;
+            }
             ended?;
             exited?;
         }
@@ -365,6 +371,9 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                     tracing::error!("return from non-function/script");
                 }
                 InteractiveExecutionResult::Executed(_) => {}
+                InteractiveExecutionResult::Failed(err) if err.is_interrupted() => {
+                    return Err(err.into());
+                }
                 InteractiveExecutionResult::Failed(err) => {
                     // Report the error, but continue to execute.
                     let shell = self.shell.lock().await;
@@ -784,7 +793,8 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 }
             }
         };
-        let execution = execution.or_else(finish_interactive_interrupt);
+        let execution =
+            execution.or_else(|err| finish_interactive_interrupt(err, shell.options().interactive));
         if let Some(((extensions, start, began), process_observer)) =
             observation.zip(process_observer)
         {
@@ -923,8 +933,9 @@ struct HostEnvironment;
 
 fn finish_interactive_interrupt(
     error: brushx_core::Error,
+    interactive: bool,
 ) -> Result<brushx_core::ExecutionResult, brushx_core::Error> {
-    if error.is_interrupted() {
+    if interactive && error.is_interrupted() {
         Ok(brushx_core::ExecutionExitCode::Interrupted.into())
     } else {
         Err(error)

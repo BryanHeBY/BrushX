@@ -189,24 +189,22 @@ cases:
       echo "after=$?"
 
   - name: "SIGINT a program died of ends the shell"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
+    known_failure: true # Bash terminates by signal; BrushX exits with status 130.
     stdin: |
       trap 'echo exit-trap' EXIT
       sh -c 'kill -INT $PPID; kill -INT $$'
       echo "after=$?"
 
   - name: "INT trap runs though the program handled SIGINT"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       trap 'echo int-trap' INT
       sh -c 'trap "" INT; sleep 0.1; kill -INT $PPID; echo child-done'
       echo "after=$?"
 
   - name: "INT trap runs when the program died of SIGINT"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       trap 'echo int-trap' INT
-      sh -c 'kill -INT $PPID; kill -INT $$'
+      sh -c 'sleep 0.1; kill -INT $PPID; kill -INT $$'
       echo "after=$?"
 
   - name: "Programs inherit an ignored SIGINT after the shell first waits for one"

@@ -926,19 +926,47 @@ async fn wait_for_pipeline_processes_and_update_status(
     params: &ExecutionParameters,
     pipefail: bool,
 ) -> Result<ExecutionResult, error::Error> {
-    // Most single-stage builtins return immediately. Only keep an allocated
-    // wait future for executions that may suspend.
+    // Most single-stage builtins return immediately. Keep the larger wait state
+    // off the pipeline's future, and allocate it only when execution can suspend.
     let mut job = jobs::Job::from_pipeline(process_spawn_results, pipefail);
-    if job.has_pending_stages() {
-        params.observe_job(&mut job);
+    if !job.has_pending_stages() {
+        if shell.options().interactive {
+            params.restore_terminal_foreground()?;
+        }
+        return job.take_result(Some(shell.last_pipeline_statuses_mut()));
     }
+    Box::pin(wait_for_pending_pipeline(pipeline, job, shell, params)).await
+}
+
+async fn wait_for_pending_pipeline(
+    pipeline: &ast::Pipeline,
+    mut job: jobs::Job,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> Result<ExecutionResult, error::Error> {
+    params.observe_job(&mut job);
     let managed = job.managed_control();
+    let handles_interrupt =
+        managed.is_none() && !params.host_owns_terminal() && !params.in_background();
+    let mut shell_received_int = false;
     let waited = if params.in_background() && managed.is_some() {
-        Box::pin(job.wait_stages_until_exit()).await.map(|()| None)
-    } else if job.has_pending_stages() {
-        Box::pin(job.wait_stages(Some(params))).await
+        job.wait_stages_until_exit().await.map(|()| None)
+    } else if handles_interrupt {
+        let mut interruption = sys::signal::WaitSignals::new(true, &[])?;
+        let wait = job.wait_stages(Some(params));
+        tokio::pin!(wait);
+        // Observe the shell's SIGINT but wait for the foreground job to settle before
+        // deciding whether it was also an interrupt for the shell.
+        tokio::select! {
+            biased;
+            _ = interruption.recv() => {
+                shell_received_int = true;
+                wait.await
+            }
+            result = &mut wait => result,
+        }
     } else {
-        Ok(None)
+        job.wait_stages(Some(params)).await
     };
     let restored = if shell.options().interactive {
         managed.map_or_else(
@@ -960,9 +988,57 @@ async fn wait_for_pipeline_processes_and_update_status(
         // The carriage return overwrites the terminal's ^Z echo.
         writeln!(stderr, "\r{job}")?;
         Ok(ExecutionResult::from_stop_signal(signal))
+    } else if handles_interrupt {
+        finish_foreground_pipeline(&mut job, shell, params, shell_received_int).await
     } else {
         job.take_result(Some(shell.last_pipeline_statuses_mut()))
     }
+}
+
+async fn finish_foreground_pipeline(
+    job: &mut jobs::Job,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    shell_received_int: bool,
+) -> Result<ExecutionResult, error::Error> {
+    use crate::traps::TrapSignal;
+    let Ok(int @ TrapSignal::Signal(signal)) = TrapSignal::try_from("INT") else {
+        return job.take_result(Some(shell.last_pipeline_statuses_mut()));
+    };
+    let signal = signal as i32;
+    let any_stage_interrupted = job.any_stage_terminated_by(signal);
+    let last_stage_interrupted = job.last_stage_terminated_by(signal);
+    let result = job.take_result(Some(shell.last_pipeline_statuses_mut()))?;
+    let job_control = shell.options().enable_job_control;
+    let interactive = shell.options().interactive;
+
+    if let Some(handler) = shell.traps().get_handler(int) {
+        // An interactive shell with job control did not receive the terminal's SIGINT.
+        // Without job control a received signal runs the trap even if the child handled it.
+        let deliver = shell_received_int || (job_control && !interactive && any_stage_interrupted);
+        if deliver && !handler.command.is_empty() {
+            let status = if any_stage_interrupted {
+                ExecutionExitCode::Interrupted
+            } else {
+                result.exit_code
+            };
+            shell.set_last_exit_status(status.into());
+            let trap = shell.invoke_trap_handler(int, params).await?;
+            if !trap.is_normal_flow() {
+                return Ok(trap);
+            }
+        }
+    } else if (job_control && any_stage_interrupted)
+        || (shell_received_int && last_stage_interrupted)
+    {
+        if interactive {
+            shell.set_last_exit_status(ExecutionExitCode::Interrupted.into());
+            writeln!(params.stderr(shell))?;
+        }
+        return Err(error::ErrorKind::Interrupted.into());
+    }
+
+    Ok(result)
 }
 
 #[async_trait::async_trait]

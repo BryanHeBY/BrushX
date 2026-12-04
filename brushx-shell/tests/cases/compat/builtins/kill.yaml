@@ -255,3 +255,14 @@ cases:
     known_failure: true # TODO(kill): one signal a line, not bash's table
     stdin: |
       kill -l | head -n 1
+
+  - name: "A child-only SIGINT does not interrupt a shell without job control"
+    incompatible_platforms: ["windows", "wasi"]
+    args:
+      - "-c"
+      - |
+        trap 'echo unexpected INT trap' INT
+        sh -c 'kill -s INT "$$"'
+        echo "signal status: $?"
+        sh -c 'exit 130'
+        echo "exit status: $?"

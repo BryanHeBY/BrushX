@@ -468,15 +468,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             )
             .await;
         self.end_command_string_mode()?;
-        let mut result = result.or_else(finish_interrupt)?;
-
-        // Give the shell a chance to run on-exit tasks. An `exit` there sets the shell's
-        // status; a failure there doesn't change the command's outcome.
-        if let Ok(Some(status)) = self.run_exit_trap().await {
-            result.exit_code = status.into();
-        }
-
-        Ok(result)
+        self.finish_invocation(result).await
     }
 
     /// Executes the given script file, returning the resulting exit status.
@@ -495,23 +487,15 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         args: I,
     ) -> Result<ExecutionResult, error::Error> {
         let params = self.default_exec_params();
-        let mut result = self
+        let result = self
             .parse_and_execute_script_file(
                 script_path.as_ref(),
                 args,
                 &params,
                 callstack::ScriptCallType::Run,
             )
-            .await
-            .or_else(finish_interrupt)?;
-
-        // Give the shell a chance to run on-exit tasks. An `exit` there sets the shell's
-        // status; a failure there doesn't change the script's outcome.
-        if let Ok(Some(status)) = self.run_exit_trap().await {
-            result.exit_code = status.into();
-        }
-
-        Ok(result)
+            .await;
+        self.finish_invocation(result).await
     }
 
     /// Runs a shell invocation's script operand. A basename missing from the working
@@ -527,7 +511,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         args: impl IntoIterator<Item = S>,
     ) -> Result<ExecutionResult, error::Error> {
         let params = self.default_exec_params();
-        let mut result = match self.open_invoked_script(operand, &params) {
+        let result = match self.open_invoked_script(operand, &params) {
             Ok((path, file)) => {
                 let mut reader = BufReader::new(file);
                 let binary = reader
@@ -541,7 +525,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                         "{}: cannot execute binary file",
                         path.display()
                     )?;
-                    self.script_open_failure(crate::ExecutionExitCode::CannotExecute)
+                    Ok(self.script_open_failure(crate::ExecutionExitCode::CannotExecute))
                 } else {
                     let source_info = SourceInfo::from(path);
                     let mut shell = self.enter_script(
@@ -552,12 +536,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                     shell
                         .call_stack
                         .set_invoked_script_name(operand.to_string_lossy().into_owned());
-                    finish_script_result(
-                        shell
-                            .run_input_units(reader, &source_info, &params, InputMode::Script)
-                            .await
-                            .or_else(finish_interrupt)?,
-                    )
+                    shell
+                        .run_input_units(reader, &source_info, &params, InputMode::Script)
+                        .await
+                        .map(finish_script_result)
                 }
             }
             Err(err) => {
@@ -568,13 +550,29 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 };
                 let reason = error::ErrorKind::FailedSourcingFile(operand.to_owned(), err).into();
                 let _ = self.display_error(&mut params.stderr(self), &reason);
-                self.script_open_failure(exit)
+                Ok(self.script_open_failure(exit))
             }
         };
-        self.set_last_exit_status(result.exit_code.into());
-        if let Ok(Some(status)) = self.run_exit_trap().await {
+        self.finish_invocation(result).await
+    }
+
+    async fn finish_invocation(
+        &mut self,
+        result: Result<ExecutionResult, error::Error>,
+    ) -> Result<ExecutionResult, error::Error> {
+        let interrupted = result.as_ref().is_err_and(error::Error::is_interrupted);
+        let mut result = result.or_else(finish_interrupt)?;
+        if !interrupted {
+            self.set_last_exit_status(result.exit_code.into());
+        }
+        // An unhandled SIGINT leaves the previous command's status visible to EXIT,
+        // while the invocation itself still ends with the interrupted status.
+        if let Ok(Some(status)) = self.run_exit_trap().await
+            && !interrupted
+        {
             result.exit_code = status.into();
         }
+        self.set_last_exit_status(result.exit_code.into());
         Ok(result)
     }
 

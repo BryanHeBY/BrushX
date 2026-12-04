@@ -120,7 +120,7 @@ impl JobTask {
     /// Waits for the task to complete. Returns the result of the wait.
     pub async fn wait(&mut self) -> Result<JobTaskWaitResult, error::Error> {
         Ok(match self.wait_observed(None).await? {
-            StageWait::Completed(result) => JobTaskWaitResult::Completed(result),
+            StageWait::Completed(result, _) => JobTaskWaitResult::Completed(result),
             StageWait::Stopped(_) => JobTaskWaitResult::Stopped,
         })
     }
@@ -135,11 +135,11 @@ impl JobTask {
                     if let Some(params) = params {
                         params.note_signal(signal);
                     }
-                    Ok(StageWait::Completed(result))
+                    Ok(StageWait::Completed(result, signal))
                 }
                 processes::ChildWait::Stopped(signal) => Ok(StageWait::Stopped(signal)),
             },
-            Self::Internal(handle) => Ok(StageWait::Completed(handle.await??)),
+            Self::Internal(handle) => Ok(StageWait::Completed(handle.await??, None)),
         }
     }
 
@@ -166,12 +166,13 @@ impl JobTask {
 }
 
 enum StageWait {
-    Completed(ExecutionResult),
+    Completed(ExecutionResult, Option<i32>),
     Stopped(i32),
 }
 
 struct JobStage {
     pid: Option<u64>,
+    terminating_signal: Option<i32>,
     state: StageState,
 }
 
@@ -191,6 +192,7 @@ impl JobStage {
         };
         Self {
             pid,
+            terminating_signal: None,
             state: StageState::Pending {
                 task,
                 stopped_by: None,
@@ -212,14 +214,17 @@ impl JobStage {
     ) -> Result<Option<i32>, error::Error> {
         if let StageState::Pending { task, stopped_by } = &mut self.state {
             let result = if terminate {
-                StageWait::Completed(task.wait_for_exit().await?)
+                StageWait::Completed(task.wait_for_exit().await?, None)
             } else if let Some(signal) = *stopped_by {
                 StageWait::Stopped(signal)
             } else {
                 task.wait_observed(params).await?
             };
             match result {
-                StageWait::Completed(result) => self.state = StageState::Completed(Ok(result)),
+                StageWait::Completed(result, signal) => {
+                    self.terminating_signal = signal;
+                    self.state = StageState::Completed(Ok(result));
+                }
                 StageWait::Stopped(signal) => {
                     *stopped_by = Some(signal);
                     return Ok(Some(signal));
@@ -537,6 +542,7 @@ impl Job {
             .map(|stage| match stage {
                 ExecutionSpawnResult::Completed(result) => JobStage {
                     pid: None,
+                    terminating_signal: None,
                     state: StageState::Completed(Ok(result)),
                 },
                 ExecutionSpawnResult::StartedProcess(child) => {
@@ -789,6 +795,18 @@ impl Job {
             JobState::Done
         };
         Ok(stopped)
+    }
+
+    pub(crate) fn any_stage_terminated_by(&self, signal: i32) -> bool {
+        self.stages
+            .iter()
+            .any(|stage| stage.terminating_signal == Some(signal))
+    }
+
+    pub(crate) fn last_stage_terminated_by(&self, signal: i32) -> bool {
+        self.stages
+            .last()
+            .is_some_and(|stage| stage.terminating_signal == Some(signal))
     }
 
     pub(crate) fn take_result(
