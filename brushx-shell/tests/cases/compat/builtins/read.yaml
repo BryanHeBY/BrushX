@@ -478,9 +478,8 @@ cases:
       echo "read: $?"
 
   - name: "read takes control characters from a pipe as data"
-    known_failure: true # TODO(signals): control characters are dropped from any input
     stdin: |
-      printf 'a\003b\004c\n' | { read -r x; echo "rc=$? len=${#x}"; }
+      printf 'a\003b\004c\n' | { read -r x; echo "rc=$? len=${#x}"; printf '%s' "$x" | od -An -tx1; }
 
   - name: "read options given more than once keep the last"
     stdin: |

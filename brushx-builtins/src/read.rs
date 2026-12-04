@@ -276,13 +276,8 @@ struct InputReader {
     input: std::io::BufReader<PolledInput>,
     /// Bytes from a malformed UTF-8 sequence, still owed to the caller one at a time.
     pending: VecDeque<char>,
-    /// Terminal mode guard - kept alive for RAII cleanup on drop.
-    /// The guard restores original terminal settings when dropped, even though
-    /// we don't access the field directly after construction.
-    ///
-    /// The leading underscore suppresses the "unused field" warning while making
-    /// it explicit this field exists solely for its `Drop` implementation.
-    _term_mode: Option<brushx_core::terminal::AutoModeGuard>,
+    /// Terminal mode guard, which restores the original settings on drop.
+    term_mode: Option<brushx_core::terminal::AutoModeGuard>,
 }
 
 /// Events that can occur when reading input.
@@ -320,7 +315,7 @@ impl InputReader {
                 },
             ),
             pending: VecDeque::new(),
-            _term_mode: term_mode,
+            term_mode,
         }
     }
 
@@ -365,10 +360,11 @@ impl InputReader {
             }
         };
 
-        // Map control characters to events.
+        // The terminal guard disables the line discipline's interrupt and EOF
+        // processing. Only in that mode are these bytes input events rather than data.
         Ok(match ch {
-            CTRL_C => InputEvent::CtrlC,
-            CTRL_D => InputEvent::CtrlD,
+            CTRL_C if self.term_mode.is_some() => InputEvent::CtrlC,
+            CTRL_D if self.term_mode.is_some() => InputEvent::CtrlD,
             _ => InputEvent::Char(ch),
         })
     }
@@ -479,6 +475,9 @@ async fn read_line_with_reader(
             }
 
             InputEvent::Char(ch) => {
+                if ch == NUL_DELIMITER && config.delimiter != Some(NUL_DELIMITER) {
+                    continue;
+                }
                 // Handle backslash escape processing (when enabled).
                 if config.process_escapes {
                     if pending_backslash {
@@ -515,11 +514,6 @@ async fn read_line_with_reader(
                     && ch == delim
                 {
                     return Ok(ReadResult::Line(line));
-                }
-
-                // Ignore non-whitespace control characters.
-                if ch.is_ascii_control() && !ch.is_ascii_whitespace() {
-                    continue;
                 }
 
                 line.push(ch);
