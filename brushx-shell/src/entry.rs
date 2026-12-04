@@ -10,7 +10,7 @@ use crate::events;
 use crate::invocation::{InvocationError as ParseError, ShellInvocation};
 use crate::productinfo;
 use brushx_builtins::ShellBuilderExt as _;
-use brushx_core::namedoptions::options as named_options;
+use brushx_core::namedoptions::{ShellOptionKind, options as named_options};
 #[cfg(feature = "experimental-builtins")]
 use brushx_experimental_builtins::ShellBuilderExt as _;
 use std::ffi::OsString;
@@ -94,8 +94,13 @@ impl CommandLineArgs {
                 && name != argv::LIST_OPTIONS
                 && named_options(kind).get(name).is_none()
             {
+                let diagnostic = if matches!(kind, ShellOptionKind::Shopt) {
+                    "invalid shell option name"
+                } else {
+                    "invalid option name"
+                };
                 return Err(ParseError {
-                    message: format!("brushx: {name}: invalid shell option name"),
+                    message: format!("brushx: {name}: {diagnostic}"),
                     exit_code: 2,
                 });
             }
@@ -868,7 +873,7 @@ fn try_reset_terminal_to_defaults() -> Result<(), std::io::Error> {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::*;
-    use anyhow::Result;
+    use anyhow::{Context as _, Result};
     use pretty_assertions::{assert_eq, assert_matches};
 
     fn args(strs: &[&str]) -> Vec<String> {
@@ -937,6 +942,24 @@ mod tests {
     fn parse_unknown_args() {
         let result = CommandLineArgs::parse_shell_args(args(&["brushx", "--unknown-option"]));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn reports_the_namespace_of_an_unknown_option() -> Result<()> {
+        for (flag, diagnostic) in [
+            ("-o", "invalid option name"),
+            ("+o", "invalid option name"),
+            ("-O", "invalid shell option name"),
+            ("+O", "invalid shell option name"),
+        ] {
+            let result = ShellInvocation::parse(["brushx", flag, "missing", "-c", ":"]);
+            let error = result
+                .err()
+                .context("unknown startup option was accepted")?;
+            assert_eq!(error.exit_code(), 2);
+            assert_eq!(error.to_string(), format!("brushx: missing: {diagnostic}"));
+        }
+        Ok(())
     }
 
     #[test]
