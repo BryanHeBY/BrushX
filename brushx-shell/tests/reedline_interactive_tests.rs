@@ -1505,6 +1505,49 @@ TAB: menu-complete
 
 #[cfg(target_os = "linux")]
 #[test]
+fn right_accepts_full_history_suggestion_with_forward_char() -> anyhow::Result<()> {
+    for inputrc in [
+        "",
+        r#""\e[C": forward-char"#,
+        r#"
+"\e[C": "\C-f"
+"\C-f": forward-char
+"#,
+    ] {
+        for_readline_shell_with_config(
+            inputrc,
+            Some("[ui]\nhistory-suggestion-navigation = true\n"),
+            |shell| {
+                if shell.bash {
+                    return Ok(());
+                }
+                shell.run_and_expect("echo target alpha beta", "target alpha beta")?;
+                shell.expect(FRAME_END)?;
+
+                let hint = "\x1b[2mget alpha beta";
+                shell.session.send("echo tar")?;
+                shell.expect(hint)?;
+                shell.expect(FRAME_END)?;
+
+                // Right still moves normally through typed text.
+                shell.session.send("\x1b[D")?;
+                let frame = shell.capture(FRAME_END)?;
+                assert!(!frame.contains(hint), "{frame:?}");
+                shell.session.send("\x1b[C")?;
+                shell.expect(hint)?;
+                shell.expect(FRAME_END)?;
+
+                // At the end, one Right accepts every word of the visible suggestion.
+                shell.run_and_expect("\x1b[C", "target alpha beta")
+            },
+        )
+        .with_context(|| format!("inputrc: {inputrc:?}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn history_suggestion_arrows_preserve_the_whole_draft() -> anyhow::Result<()> {
     const HINT: &str = "\x1b[2m";
     let omarchy_keys = r#"

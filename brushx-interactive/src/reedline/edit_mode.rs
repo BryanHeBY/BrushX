@@ -395,9 +395,11 @@ fn translate_input_function_to_reedline_event(
         InputFunction::BackwardChar => Some(ReedlineEvent::Edit(vec![EditCommand::MoveLeft {
             select: false,
         }])),
-        InputFunction::ForwardChar => Some(ReedlineEvent::Edit(vec![EditCommand::MoveRight {
-            select: false,
-        }])),
+        // A Readline binding replaces the default Right key's hint acceptance.
+        InputFunction::ForwardChar => Some(ReedlineEvent::UntilFound(vec![
+            ReedlineEvent::HistoryHintComplete,
+            ReedlineEvent::Edit(vec![EditCommand::MoveRight { select: false }]),
+        ])),
         InputFunction::EndOfLine => Some(ReedlineEvent::Edit(vec![EditCommand::MoveToLineEnd {
             select: false,
         }])),
