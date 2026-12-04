@@ -195,6 +195,15 @@ peg::parser! {
                 pieces.join("")
             }
 
+        rule extended_glob_span() -> Option<std::ops::Range<usize>> =
+            start:position!() extended_glob_pattern() end:position!() { Some(start..end) } /
+            escape_sequence() { None } /
+            bracket_expression() { None } /
+            [_] { None }
+
+        pub(crate) rule extended_glob_spans() -> Vec<std::ops::Range<usize>> =
+            spans:extended_glob_span()* { spans.into_iter().flatten().collect() }
+
         // A glob metacharacter construct: wildcard, bracket expression, or extglob.
         rule glob_piece() =
             bracket_expression() /
@@ -227,6 +236,11 @@ peg::parser! {
 pub fn pattern_has_glob_metacharacters(pattern: &str, enable_extended_globbing: bool) -> bool {
     pattern_to_regex_translator::has_glob_metacharacters(pattern, enable_extended_globbing)
         .unwrap_or(false)
+}
+
+/// Returns the byte ranges of complete top-level extended glob groups in a shell pattern.
+pub fn extended_glob_spans(pattern: &str) -> Vec<std::ops::Range<usize>> {
+    pattern_to_regex_translator::extended_glob_spans(pattern, true).unwrap_or_default()
 }
 
 /// Returns whether or not a given character needs to be escaped in a regular expression.

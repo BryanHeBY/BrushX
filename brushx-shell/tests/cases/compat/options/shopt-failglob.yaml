@@ -77,3 +77,11 @@ cases:
       x='*.nomatch_xyz'
       echo $x 2>/dev/null
       echo "exit=$?"
+
+  - name: "failglob treats an extglob containing a slash as a pattern"
+    ignore_stderr: true
+    args: ["-O", "extglob"]
+    stdin: |
+      shopt -s failglob
+      echo @(missing/path)
+      echo after

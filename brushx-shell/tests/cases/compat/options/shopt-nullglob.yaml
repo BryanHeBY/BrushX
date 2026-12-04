@@ -77,3 +77,16 @@ cases:
     stdin: |
       shopt -s nullglob
       echo "result:" nonexistent_dir/*/
+
+  - name: "Slash inside extglob retains other filename alternatives"
+    args: ["-O", "extglob"]
+    stdin: |
+      mkdir one
+      touch one/two marker .hidden
+      shopt -s nullglob
+      echo no-match: @(one/two)
+      echo alternative: @(one/two|marker)
+      echo quoted-separator: @(one"/"two|marker)
+      echo leading-dot: "."@(one/two|hidden)
+      echo outside-group: one/@(two)
+      echo bracket-slash: [one/two]

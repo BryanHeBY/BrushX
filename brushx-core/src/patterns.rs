@@ -203,27 +203,30 @@ impl Pattern {
             return Ok(PatternExpansionResult::NoGlob);
         }
 
-        let mut components: Vec<PatternWord> = vec![];
-        for piece in &self.pieces {
-            let mut split_result: VecDeque<_> = sys::fs::split_path_for_pattern(piece.as_str())
-                .map(|s| match piece {
-                    PatternPiece::Pattern(_) => PatternPiece::Pattern(s.to_owned()),
-                    PatternPiece::Literal(_) => PatternPiece::Literal(s.to_owned()),
-                })
-                .collect();
+        let mut components = self.extglob_path_components().unwrap_or_else(|| {
+            let mut components: Vec<PatternWord> = vec![];
+            for piece in &self.pieces {
+                let mut split_result: VecDeque<_> = sys::fs::split_path_for_pattern(piece.as_str())
+                    .map(|s| match piece {
+                        PatternPiece::Pattern(_) => PatternPiece::Pattern(s.to_owned()),
+                        PatternPiece::Literal(_) => PatternPiece::Literal(s.to_owned()),
+                    })
+                    .collect();
 
-            if let Some(first_piece) = split_result.pop_front() {
-                if let Some(last_component) = components.last_mut() {
-                    last_component.push(first_piece);
-                } else {
-                    components.push(vec![first_piece]);
+                if let Some(first_piece) = split_result.pop_front() {
+                    if let Some(last_component) = components.last_mut() {
+                        last_component.push(first_piece);
+                    } else {
+                        components.push(vec![first_piece]);
+                    }
+                }
+
+                while let Some(piece) = split_result.pop_front() {
+                    components.push(vec![piece]);
                 }
             }
-
-            while let Some(piece) = split_result.pop_front() {
-                components.push(vec![piece]);
-            }
-        }
+            components
+        });
 
         // A character class cannot span a pathname separator. Classify the split
         // pattern so nullglob and failglob leave a literal such as [a/b] alone.
@@ -388,7 +391,10 @@ impl Pattern {
                     .pieces
                     .iter()
                     .find(|piece| !piece.as_str().is_empty())
-                    .is_some_and(|piece| piece.as_str().starts_with('.'));
+                    .is_some_and(|piece| {
+                        piece.as_str().starts_with('.')
+                            || matches!(piece, PatternPiece::Pattern(s) if s.starts_with(r"\."))
+                    });
 
                 let allow_dot_files = !options.require_dot_in_pattern_to_match_dot_files
                     || subpattern_starts_with_dot;
@@ -472,6 +478,60 @@ impl Pattern {
         tracing::debug!(target: trace_categories::PATTERN, "  => results: {results:?}");
 
         Ok(PatternExpansionResult::Expanded(results))
+    }
+
+    fn extglob_path_components(&self) -> Option<Vec<PatternWord>> {
+        if !self.enable_extended_globbing
+            || !self
+                .pieces
+                .iter()
+                .any(|piece| matches!(piece, PatternPiece::Pattern(text) if text.contains('(')))
+            || !self
+                .pieces
+                .iter()
+                .any(|piece| sys::fs::contains_path_separator(piece.as_str()))
+        {
+            return None;
+        }
+
+        // A pathname separator inside an extglob belongs to that component's pattern. It
+        // cannot match a filename, but a different alternative in the group can still match.
+        let mut pattern = String::new();
+        let mut separators = Vec::new();
+        for piece in &self.pieces {
+            for ch in piece.as_str().chars() {
+                let start = pattern.len();
+                if matches!(piece, PatternPiece::Literal(_)) && regex::regex_char_is_special(ch) {
+                    pattern.push('\\');
+                }
+                pattern.push(ch);
+                if std::path::is_separator(ch) {
+                    separators.push(start..pattern.len());
+                }
+            }
+        }
+        let groups = brushx_parser::pattern::extended_glob_spans(&pattern);
+        let is_inside_group = |offset| groups.iter().any(|group| group.contains(&offset));
+        if !separators
+            .iter()
+            .any(|separator| is_inside_group(separator.start))
+        {
+            return None;
+        }
+
+        let mut components = Vec::new();
+        let mut start = 0;
+        for separator in separators {
+            if !is_inside_group(separator.start) {
+                let component = pattern.get(start..separator.start)?;
+                components.push(vec![PatternPiece::Pattern(component.to_owned())]);
+                start = separator.end;
+            }
+        }
+        components.push(vec![PatternPiece::Pattern(
+            pattern.get(start..)?.to_owned(),
+        )]);
+        Some(components)
     }
 
     /// Converts the pattern to a regular expression string.
