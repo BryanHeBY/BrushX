@@ -329,7 +329,7 @@ async fn run_async(
         InputBackendType::Reedline => {
             let mut input_backend =
                 brushx_interactive::ReedlineInputBackend::new(&ui_options, &shell)?;
-            run_in_shell(&shell, args, &mut input_backend, &ui_options).await
+            run_with_editor(&shell, args, &mut input_backend, &ui_options).await
         }
         #[cfg(not(reedline_backend))]
         InputBackendType::Reedline => Err(brushx_interactive::ShellError::InputBackendNotSupported),
@@ -341,7 +341,7 @@ async fn run_async(
             let mut locked_shell = shell.lock().await;
             input_backend.install_key_bindings(&mut locked_shell);
             drop(locked_shell);
-            run_in_shell(&shell, args, &mut input_backend, &ui_options).await
+            run_with_editor(&shell, args, &mut input_backend, &ui_options).await
         }
         #[cfg(not(basic_backend))]
         InputBackendType::Basic => Err(brushx_interactive::ShellError::InputBackendNotSupported),
@@ -361,7 +361,7 @@ async fn run_async(
             let mut locked_shell = shell.lock().await;
             input_backend.install_key_bindings(&mut locked_shell);
             drop(locked_shell);
-            run_in_shell(&shell, args, &mut input_backend, &ui_options).await
+            run_with_editor(&shell, args, &mut input_backend, &ui_options).await
         }
         #[cfg(not(vt_backend))]
         InputBackendType::Vt => Err(brushx_interactive::ShellError::InputBackendNotSupported),
@@ -384,6 +384,78 @@ async fn run_async(
     };
 
     Ok(exit_code)
+}
+
+#[cfg(any(reedline_backend, vt_backend, basic_backend))]
+async fn run_with_editor(
+    shell: &brushx_interactive::ShellRef<impl brushx_core::ShellExtensions>,
+    args: CommandLineArgs,
+    editor: &mut impl brushx_interactive::InputBackend,
+    ui_options: &brushx_interactive::UIOptions,
+) -> Result<u8, brushx_interactive::ShellError> {
+    #[cfg(minimal_backend)]
+    if args.input_backend.is_none()
+        && args.is_interactive()
+        && args.will_read_commands_from_stdin()
+        && std::io::stdin().is_terminal()
+    {
+        let mut input = TerminalInput {
+            editor,
+            tried_inputrc: false,
+        };
+        return run_in_shell(shell, args, &mut input, ui_options).await;
+    }
+    run_in_shell(shell, args, editor, ui_options).await
+}
+
+/// Switches to plain terminal input between prompts when shell options disable editing.
+#[cfg(all(minimal_backend, any(reedline_backend, vt_backend, basic_backend)))]
+struct TerminalInput<'a, B> {
+    editor: &'a mut B,
+    tried_inputrc: bool,
+}
+
+#[cfg(all(minimal_backend, any(reedline_backend, vt_backend, basic_backend)))]
+impl<B: brushx_interactive::InputBackend> brushx_interactive::InputBackend
+    for TerminalInput<'_, B>
+{
+    fn expands_continuation_prompt_lazily(&self) -> bool {
+        true
+    }
+
+    async fn read_line(
+        &mut self,
+        shell: &brushx_interactive::ShellRef<impl brushx_core::ShellExtensions>,
+        prompt: brushx_interactive::InteractivePrompt,
+    ) -> Result<brushx_interactive::ReadResult, brushx_interactive::ShellError> {
+        self.read_line_with_continuation(shell, prompt, true).await
+    }
+
+    async fn read_line_with_continuation(
+        &mut self,
+        shell: &brushx_interactive::ShellRef<impl brushx_core::ShellExtensions>,
+        prompt: brushx_interactive::InteractivePrompt,
+        lazy_continuation: bool,
+    ) -> Result<brushx_interactive::ReadResult, brushx_interactive::ShellError> {
+        let mut state = shell.lock().await;
+        let editing = state.options().emacs_mode || state.options().vi_mode;
+        if editing
+            && !std::mem::replace(&mut self.tried_inputrc, true)
+            && state.readline_options().init_file.is_none()
+        {
+            brushx_builtins::load_default_inputrc(&mut *state).await;
+        }
+        drop(state);
+        if editing {
+            self.editor
+                .read_line_with_continuation(shell, prompt, lazy_continuation)
+                .await
+        } else {
+            brushx_interactive::MinimalInputBackend
+                .read_line_with_continuation(shell, prompt, lazy_continuation)
+                .await
+        }
+    }
 }
 
 /// Runs the shell according to the provided command-line arguments.
@@ -493,7 +565,7 @@ async fn initialize_shell(
         return Ok(Some(result));
     }
     if shell.options().interactive
-        && !args.no_editing
+        && (shell.options().emacs_mode || shell.options().vi_mode)
         && args.will_read_commands_from_stdin()
         && shell.readline_options().init_file.is_none()
     {
@@ -707,13 +779,9 @@ const fn is_input_backend_available(backend: InputBackendType) -> bool {
 }
 
 fn get_default_input_backend_type(args: &CommandLineArgs) -> InputBackendType {
-    if args.no_editing && args.is_interactive() && args.will_read_commands_from_stdin() {
-        InputBackendType::Minimal
-    } else {
-        default_input_backend_type(
-            std::io::stdin().is_terminal() && args.will_read_commands_from_stdin(),
-        )
-    }
+    default_input_backend_type(
+        std::io::stdin().is_terminal() && args.will_read_commands_from_stdin(),
+    )
 }
 
 /// Returns the input backend to use if none is requested: the first this build

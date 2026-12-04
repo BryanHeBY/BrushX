@@ -71,6 +71,29 @@ fn noediting_reads_without_cursor_position_queries() -> anyhow::Result<()> {
     expect_responsive_shell(session, false)
 }
 
+#[cfg(all(reedline_backend, minimal_backend))]
+#[test]
+fn noediting_can_enable_and_disable_emacs_mode_at_runtime() -> anyhow::Result<()> {
+    let mut session = spawn_shell(brushx_command(&["--noediting", "-i"]))?;
+    session.expect(DEFAULT_PROMPT)?;
+    session.send_line("set -o emacs")?;
+    session.expect("\x1b[6n")?;
+    session.send("\x1b[1;1R")?;
+    expect_answering_queries(&mut session, DEFAULT_PROMPT)?;
+    session.send("echo OLD; \x01\x0bprintf 'edited:%d\\n' 42\r")?;
+    let captures = session.expect("edited:42\r\n")?;
+    assert!(!captures.before().windows(5).any(|part| part == b"OLD\r\n"));
+    expect_answering_queries(&mut session, DEFAULT_PROMPT)?;
+
+    session.send_line("set +o emacs")?;
+    let captures = session.expect(expectrl::Any::boxed(vec![
+        Box::new(DEFAULT_PROMPT),
+        Box::new("\x1b[6n"),
+    ]))?;
+    assert_eq!(captures.get(0), Some(DEFAULT_PROMPT.as_bytes()));
+    expect_responsive_shell(session, false)
+}
+
 #[cfg(minimal_backend)]
 #[test]
 fn stock_prompt_colors_are_part_of_ps1() -> anyhow::Result<()> {
@@ -250,6 +273,8 @@ fn brushx_command(extra_args: &[&str]) -> std::process::Command {
     cmd.args(extra_args);
     cmd.env("PS1", DEFAULT_PROMPT);
     cmd.env("TERM", "linux");
+    cmd.env("HISTFILE", "");
+    cmd.env("INPUTRC", "/dev/null");
 
     cmd
 }
