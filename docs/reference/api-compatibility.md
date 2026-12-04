@@ -1,12 +1,12 @@
 # API compatibility notes
 
-These notes cover source-compatibility changes in brush's published crates. Adding a
+These notes cover source-compatibility changes in BrushX's Rust crates. Adding a
 public struct field breaks exhaustive struct literals and patterns, even when the field
 has a default.
 
 ## `UIOptions` gained UI and history settings
 
-`brush-interactive::UIOptions` gained six fields:
+`brushx-interactive::UIOptions` gained six fields:
 
 - `italics` (default `false`)
 - `history_suggestion_navigation` (default `false`)
@@ -27,14 +27,14 @@ Preferred initialization:
 
 ```rust
 // Builder
-let options = brush_interactive::UIOptions::builder()
+let options = brushx_interactive::UIOptions::builder()
     .history_suggestion_navigation(true)
     .history_append_immediately(true)
     .history_share(true)
     .build();
 
 // Default plus overrides
-let options = brush_interactive::UIOptions {
+let options = brushx_interactive::UIOptions {
     history_suggestion_navigation: true,
     history_append_immediately: true,
     history_share: true,
@@ -42,16 +42,16 @@ let options = brush_interactive::UIOptions {
 };
 ```
 
-## `UiConfig` and `HistoryConfig` in `brush-shell`
+## `UiConfig` and `HistoryConfig` in `brushx-shell`
 
-`brush_shell::config::UiConfig` gained `italics` and `history_suggestion_navigation`
+`brushx_shell::config::UiConfig` gained `italics` and `history_suggestion_navigation`
 (`Option<bool>`) and `history_navigation_dedup` (`Option<HistoryNavigationDedupConfig>`).
 `UiConfig::default()` leaves these fields as `None`; when applied to UI options, absent
 values mean `false`, `false`, and `HistoryNavigationDedup::Unique`, respectively.
 `UiConfig` currently has four public fields in total, including `syntax_highlighting`.
 
 The append, share, and write-mode settings are the `append_immediately`, `share`, and
-`write_mode` fields of `brush_shell::config::Config::history` (`HistoryConfig`), not
+`write_mode` fields of `brushx_shell::config::Config::history` (`HistoryConfig`), not
 `UiConfig` fields. `HistoryConfig::default()` leaves them as `None`; absent values are
 applied as `false`, `false`, and `HistoryWriteMode::Portable`, respectively.
 
@@ -59,12 +59,12 @@ Exhaustive `UiConfig` or `HistoryConfig` literals likewise need the new fields o
 struct-update expression:
 
 ```rust
-let ui = brush_shell::config::UiConfig {
+let ui = brushx_shell::config::UiConfig {
     history_suggestion_navigation: Some(true),
     ..Default::default()
 };
 
-let history = brush_shell::config::HistoryConfig {
+let history = brushx_shell::config::HistoryConfig {
     append_immediately: Some(true),
     share: Some(true),
     ..Default::default()

@@ -1,26 +1,29 @@
 # Configuration File
 
-brush supports an optional TOML configuration file that allows you to customize shell behavior without command-line arguments.
+BrushX supports an optional TOML configuration file that allows you to customize shell behavior without command-line arguments.
 
 ## File Location
 
-`brush` looks for the configuration file at:
+See [Moving from Brush to BrushX](../how-to/migrate-from-brush.md#move-the-configuration-you-want-to-keep)
+for the corresponding upstream Brush paths.
 
-- **Linux/macOS**: `${XDG_CONFIG_HOME}/brush/config.toml`, or `~/.config/brush/config.toml` if unset.
+`brushx` looks for the configuration file at:
+
+- **Linux/macOS**: `${XDG_CONFIG_HOME}/brushx/config.toml`, or `~/.config/brushx/config.toml` if unset.
 - **Windows**: an absolute `XDG_CONFIG_HOME` is used first, otherwise `~/.config`. If
-  `brush/config.toml` doesn't exist there, Brush falls back to `%APPDATA%\brush\config.toml`.
+  `brushx/config.toml` doesn't exist there, BrushX falls back to `%APPDATA%\brushx\config.toml`.
   An unreadable or invalid preferred file is reported, not replaced by the legacy file.
 
 You can override this location with the `--config` flag:
 
 ```bash
-brush --config /path/to/custom/config.toml
+brushx --config /path/to/custom/config.toml
 ```
 
 To disable configuration file loading entirely, use:
 
 ```bash
-brush --no-config
+brushx --no-config
 ```
 
 ## Configuration Priority
@@ -29,11 +32,11 @@ Settings are applied in the following order (later values override earlier ones)
 
 1. **Defaults** - Built-in default values
 2. **Configuration file** - Values from `config.toml`
-3. **Command-line arguments** - Flags passed to brush
+3. **Command-line arguments** - Flags passed to BrushX
 
 ## File Format
 
-The configuration file uses [TOML](https://toml.io/) format. All settings are optional; brush uses sensible defaults for any unspecified values.
+The configuration file uses [TOML](https://toml.io/) format. All settings are optional; BrushX uses sensible defaults for any unspecified values.
 
 ### Example Configuration
 
@@ -71,7 +74,7 @@ Options such as `-l` and `--color` are orange (`#FFB178`). Set `italics = true` 
 also use italics for options, shell keywords, operators, and Reedline history
 suggestions. This setting does not alter your prompt or Tab completion menu.
 
-When Brush opens an interactive terminal with the built-in `PS1`, the prompt
+When BrushX opens an interactive terminal with the built-in `PS1`, the prompt
 looks like `[user@host project]$ `. It uses gray brackets, a green user and host,
 a blue directory name, and a purple `$` or `#`. The default `PS1` contains ANSI
 color sequences wrapped in Bash-style `\[` and `\]` nonprinting markers.
@@ -115,16 +118,16 @@ Windows-specific shell path settings (ignored on other platforms):
 path-display-separator = '/'
 virtual-drive-root = true
 # Optional: override the primary prompt only at the virtual root.
-virtual-root-prompt = 'brush:\w\$ '
+virtual-root-prompt = 'brushx:\w\$ '
 ```
 
 - `path-display-separator` accepts `"/"` (the default) or `"\\"` (a single backslash). It
   affects the native paths displayed by the prompt and `pwd`. The filesystem still receives
   native paths.
-- `virtual-drive-root` defaults to true for ordinary Brush and false when invoked with `--sh`
+- `virtual-drive-root` defaults to true for ordinary BrushX and false when invoked with `--sh`
   or `--posix` (an explicit value can override this). It exposes the available drives as
   lowercase directories under `/`. For example, `cd /`, `ls`, then `cd c` enters `C:\`.
-  At `/c`, `cd ..` goes back to `/`. In a real directory, `pwd` and Brush's
+  At `/c`, `cd ..` goes back to `/`. In a real directory, `pwd` and BrushX's
   built-in prompt display a drive-letter or UNC path (with home abbreviation
   in the prompt as usual). At the virtual drive picker, they show `/`.
   Path completion and globbing still honor explicitly typed virtual paths;
@@ -134,7 +137,7 @@ virtual-root-prompt = 'brush:\w\$ '
   backslashes are passed through. It is ignored outside the virtual root and
   when `virtual-drive-root = false`. At the virtual root, an external prompt
   helper cannot run without a native working directory. Without an override,
-  Brush uses `PS1`, including an explicitly empty value.
+  BrushX uses `PS1`, including an explicitly empty value.
 - Windows processes still use a real working directory inside a drive. The virtual root itself
   is not a Windows directory; enter a drive before running a program that needs one.
   Arguments to external programs are not automatically rewritten from virtual paths.
@@ -149,15 +152,15 @@ Command history settings.
 | `share`               | boolean | `true`  | Import other sessions' new entries and append this session's |
 | `write-mode` | string | `"locked_atomic_replace"` | Choose `"locked_atomic_replace"` or `"unlocked_in_place"` for file writes |
 
-The interactive Brush CLI shares history by default when attached to a terminal. Sharing defaults
+The interactive BrushX CLI shares history by default when attached to a terminal. Sharing defaults
 to off without a terminal (including piped `-i`) or in `--sh` or `--posix` mode.
 Set `share = false` explicitly to disable cross-session imports.
-If neither setting is enabled, Brush appends history at session exit, including after a terminal
+If neither setting is enabled, BrushX appends history at session exit, including after a terminal
 hangup. Bash defaults to overwriting on exit unless `histappend` is enabled.
 
-With `share = false` and `append-immediately = true`, Brush appends the command right after it finishes instead
+With `share = false` and `append-immediately = true`, BrushX appends the command right after it finishes instead
 of waiting for the session to end. zsh's `INC_APPEND_HISTORY` and `SHARE_HISTORY` write while
-the command is running; Brush's timing is closer to `INC_APPEND_HISTORY_TIME` and is
+the command is running; BrushX's timing is closer to `INC_APPEND_HISTORY_TIME` and is
 intentionally kept.
 
 `write-mode` controls only file writes, not the history list's semantics:
@@ -177,22 +180,22 @@ Both modes create a new history file with mode 0600 on Unix; on Windows a new fi
 the containing directory's access rules. Both write modes keep an existing file's access rules
 as described above.
 
-The lock is a Brush extension; Bash documents no cross-process history lock. Different `TMPDIR`
+The lock is a BrushX extension; Bash documents no cross-process history lock. Different `TMPDIR`
 values do not affect the lock because it lives next to the resolved history target.
 
-`share = true` is the zsh `SHARE_HISTORY` style: before each prompt brush imports entries
+`share = true` is the zsh `SHARE_HISTORY` style: before each prompt BrushX imports entries
 other sessions appended to the file, and after each command it appends this session's new
 entries. It implies immediate appending even when `append-immediately = false`. Only entries added since the last read are imported,
 so repeated identical commands are preserved; normal prompts read only the newly appended
 tail of the history file.
 
-The history file is `$HISTFILE`, which defaults to `~/.brush_history`. Setting `HISTFILE` to
+The history file is `$HISTFILE`, which defaults to `~/.brushx_history`. Setting `HISTFILE` to
 an empty string keeps history in memory but disables reading and writing the file.
 
-Brush appends to the file by default, so several sessions can share it. `shopt -u histappend`
+BrushX appends to the file by default, so several sessions can share it. `shopt -u histappend`
 selects Bash's overwrite-on-exit behavior instead. `HISTSIZE` caps the in-memory history and
 `HISTFILESIZE` caps the file. An empty, non-numeric, or negative value explicitly disables
-that limit. If `HISTFILESIZE` is unset it follows `HISTSIZE`; if both are unset Brush keeps
+that limit. If `HISTFILESIZE` is unset it follows `HISTSIZE`; if both are unset BrushX keeps
 history unbounded rather than inventing Bash's default 500. `HISTIGNORE` patterns (including
 `&` for the previous command) are not recorded in interactive shells, and `HISTCONTROL`
 still applies.
@@ -219,7 +222,7 @@ A JSON Schema for the configuration file is available at [`schemas/config.schema
 To enable schema validation in VS Code with the [Even Better TOML](https://marketplace.visualstudio.com/items?itemName=tamasfe.even-better-toml) extension, add this to your `config.toml`:
 
 ```toml
-#:schema https://raw.githubusercontent.com/reubeno/brush/main/schemas/config.schema.json
+#:schema https://raw.githubusercontent.com/BryanHeBY/BrushX/main/schemas/config.schema.json
 
 [ui]
 syntax-highlighting = true
@@ -231,23 +234,23 @@ The `#:schema` directive tells the editor where to find the schema for validatio
 
 Many editors support JSON Schema for TOML files. Consult your editor's documentation for how to associate a schema with a file. You can reference the schema via:
 
-- **URL**: `https://raw.githubusercontent.com/reubeno/brush/main/schemas/config.schema.json`
-- **Local path**: Point to `schemas/config.schema.json` in your brush source checkout
+- **URL**: `https://raw.githubusercontent.com/BryanHeBY/BrushX/main/schemas/config.schema.json`
+- **Local path**: Point to `schemas/config.schema.json` in your BrushX source checkout
 
 ## Sample Configuration
 
-A sample configuration file is available at [`samples/config.toml`](../../samples/config.toml) in the brush repository. You can copy this file to get started:
+A sample configuration file is available at [`samples/config.toml`](../../samples/config.toml) in the BrushX repository. You can copy this file to get started:
 
 ```bash
 # Linux/macOS
-mkdir -p ~/.config/brush
-cp samples/config.toml ~/.config/brush/config.toml
+mkdir -p ~/.config/brushx
+cp samples/config.toml ~/.config/brushx/config.toml
 ```
 
 ## Forward Compatibility
 
-brush ignores unknown settings in the configuration file. This allows configuration files to be shared across different versions of brush without causing errors.
+BrushX ignores unknown settings in the configuration file. This allows configuration files to be shared across different versions of BrushX without causing errors.
 
 ## Error Handling
 
-If the configuration file cannot be read or parsed, brush logs an error message and continues with default settings. The shell will still start normally.
+If the configuration file cannot be read or parsed, BrushX logs an error message and continues with default settings. The shell will still start normally.

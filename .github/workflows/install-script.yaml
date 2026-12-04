@@ -10,10 +10,15 @@ on:
     paths:
       - "scripts/install/**"
       - ".github/workflows/install-script.yaml"
-  # Weekly, to catch release changes (e.g., renamed assets) that break the script.
+  # Live checks can run weekly after both channels are available.
   schedule:
     - cron: "0 6 * * 1"
-  workflow_dispatch: null
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Also verify published release and canary builds
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -25,6 +30,7 @@ concurrency:
 jobs:
   test:
     name: "Test (${{ matrix.name }})"
+    if: github.event_name != 'schedule' || vars.BRUSHX_TEST_INSTALL_LIVE == 'true'
 
     permissions:
       contents: read
@@ -74,4 +80,5 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          BRUSHX_TEST_INSTALL_LIVE: ${{ (inputs.live || github.event_name == 'schedule') && '1' || '0' }}
         run: uvx 'pytest==8.*' -p no:cacheprovider -v scripts/install/tests

@@ -1,12 +1,10 @@
-# `bash` Compatibility Reference
+# Bash compatibility
 
-This document details `brush`'s compatibility with `bash`, including supported features, known limitations, and how to report issues.
-
-## Overview
-
-`brush` aims for high compatibility with `bash`. We validate this through **3,600+ compatibility test cases** that compare behavior against `bash` as an oracle, plus [end-to-end suites](../../e2e/README.md) that test popular shell tools and suites (e.g., `bash-completion`, `fzf`, `atuin`, `starship`, `mise`, `nvm`, `oh-my-git`, `zoxide`) with `brush`.
-
-**Compatibility snapshot:** Production-ready for most use cases. Your `.bashrc`, aliases, functions, and completions should "just work."
+BrushX inherits [Brush](https://github.com/reubeno/brush)'s goal of running
+existing Bash scripts and configurations. BrushX implements shell behavior in
+Rust. GNU Bash serves as the reference in more than 3,600 compatibility tests
+that compare results from both shells. The [end-to-end tests](../../e2e/README.md)
+exercise shell integrations such as bash-completion, fzf, Atuin, and Starship.
 
 ## Fully Supported Features ✅
 
@@ -59,6 +57,11 @@ This document details `brush`'s compatibility with `bash`, including supported f
 - Suspend/resume: Ctrl+Z, `fg`, `bg`
 - Job listing: `jobs`
 - Process groups and pipelines
+- `wait -n` for the next completion, `wait -p` for its identifier, and
+  `wait -f` for termination even when the job stops
+- `$!` for the last asynchronous command. Directly launched pipelines use
+  native PIDs. In-process shell tasks use shell-local identifiers with `wait`
+  and `wait -p`.
 
 ### Dynamic Variables
 
@@ -71,8 +74,7 @@ This document details `brush`'s compatibility with `bash`, including supported f
 
 ### Programmable Completion
 
-- Compatible with [`bash-completion`](https://github.com/scop/bash-completion) (96%+ of upstream tests passing)
-- Git, Docker, systemctl, etc. completions work out of the box
+- Compatible with [`bash-completion`](https://github.com/scop/bash-completion)
 - `complete`, `compgen`, `compopt` builtins
 
 ### Redirection
@@ -128,30 +130,6 @@ select opt in "Option A" "Option B" "Quit"; do
 done
 ```
 
-### `wait -n`
-
-The `wait -n` option to wait for the next background job to complete is not implemented.
-
-```bash
-# Not yet supported
-job1 &
-job2 &
-wait -n  # Wait for whichever finishes first
-```
-
-### `$!` for Background Commands
-
-Bash expands `$!` to the process ID of the most recent asynchronous command.
-Brush currently does not reliably provide this value for background commands,
-so scripts that start a job with `cmd &` and immediately use `$!` may see an
-empty value.
-
-```bash
-# Not yet fully supported
-sleep 10 &
-kill "$!"
-```
-
 ### `BASH_COMMAND` Variable
 
 The special variable `BASH_COMMAND` that contains the currently executing command is currently only available in trap contexts.
@@ -179,30 +157,32 @@ Some advanced `printf` format specifiers behave differently (~12 known cases), p
 
 ### Aliases
 
-Some complex alias expansion scenarios differ from `bash` (see GitHub issues [#57](https://github.com/reubeno/brush/issues/57), [#286](https://github.com/reubeno/brush/issues/286)).
+Some complex alias expansion scenarios are tracked in upstream Brush issues
+[#57](https://github.com/reubeno/brush/issues/57) and
+[#286](https://github.com/reubeno/brush/issues/286).
 
 ## Test Suite Statistics
 
-- **Total test cases:** 3,600+ (plus a small set of `brush`-specific cases)
-- **Known failures:** ~870, marked `known_failure` in the case files so a fix that makes one pass is reported rather than absorbed
+- **Total test cases:** 3,600+ (plus a small set of BrushX-specific cases)
+- **Known failures:** Marked `known_failure` in the case files. The suite reports when one of those cases starts passing.
 - **Largest groups of known failures:** nameref behavior, `declare` edge cases, signal handling, `trap`, CLI/argument edge cases, error handling, `compgen`, and `extdebug`/`functrace`
 
 The test suite runs on every PR and compares behavior against `bash` as an oracle.
 
 ## Version Compatibility
 
-`brush` targets compatibility with **`bash` 5.3+**. Behavior may differ from older `bash` versions (3.x, 4.x) in some areas.
+BrushX targets compatibility with **`bash` 5.3+**. Behavior may differ from older `bash` versions (3.x, 4.x) in some areas.
 
 ## Reporting Compatibility Issues
 
-Found a script that works in `bash` but not in `brush`?
+Found a script that works in `bash` but not in BrushX?
 
-1. **Check existing issues:** [GitHub Issues](https://github.com/reubeno/brush/issues)
+1. **Check existing issues:** [BrushX issues](https://github.com/BryanHeBY/BrushX/issues)
 2. **Create a minimal reproducer:** Reduce to the smallest failing script
 3. **File an issue** with:
    - The script or command that fails
    - Expected behavior (what `bash` does)
-   - Actual behavior (what `brush` does)
+   - Actual behavior (what BrushX does)
    - Your platform (Linux/macOS/etc.)
 
 ## Tracking Progress
@@ -215,4 +195,4 @@ Found a script that works in `bash` but not in `brush`?
 
 - [`bash` Reference Manual](https://www.gnu.org/software/bash/manual/)
 - [POSIX Shell Specification](https://pubs.opengroup.org/onlinepubs/9699919799/)
-- [`brush` Test Cases](https://github.com/reubeno/brush/tree/main/brush-shell/tests/cases)
+- [BrushX test cases](../../brushx-shell/tests/cases)

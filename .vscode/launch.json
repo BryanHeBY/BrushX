@@ -7,15 +7,15 @@
         {
             "type": "lldb",
             "request": "launch",
-            "name": "Debug executable 'brush'",
+            "name": "Debug executable 'brushx'",
             "cargo": {
                 "args": [
                     "build",
-                    "--bin=brush",
-                    "--package=brush-shell"
+                    "--bin=brushx",
+                    "--package=brushx-shell"
                 ],
                 "filter": {
-                    "name": "brush",
+                    "name": "brushx",
                     "kind": "bin"
                 }
             },
@@ -27,16 +27,16 @@
         {
             "type": "lldb",
             "request": "launch",
-            "name": "Debug integration test 'brush-compat-tests'",
+            "name": "Debug integration test 'brushx-compat-tests'",
             "cargo": {
                 "args": [
                     "test",
                     "--no-run",
-                    "--test=brush-compat-tests",
-                    "--package=brush-shell"
+                    "--test=brushx-compat-tests",
+                    "--package=brushx-shell"
                 ],
                 "filter": {
-                    "name": "brush-compat-tests",
+                    "name": "brushx-compat-tests",
                     "kind": "test"
                 }
             },

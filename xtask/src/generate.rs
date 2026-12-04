@@ -7,14 +7,14 @@
 //! - **Distribution archives**: Reproducible documentation bundles with checksums
 //!
 //! Man pages and markdown are rendered from the fragments winnow-args' derives
-//! write while `brush-shell` is checked with `WINNOW_ARGS_SPEC` set: one TOML
+//! write while `brushx-shell` is checked with `WINNOW_ARGS_SPEC` set: one TOML
 //! file per command-line type.
 //!
-//! Completion scripts are winnow-args' own: they call back into `brush` for
+//! Completion scripts are winnow-args' own: they call back into `brushx` for
 //! their answers, so they need only its name, which comes from those
 //! fragments too.
 //!
-//! The config schema is produced by the `gen` example in `brush-shell`, which
+//! The config schema is produced by the `gen` example in `brushx-shell`, which
 //! this module shells out to. Either way xtask stays free of any dependency on
 //! the shell it's used to build.
 
@@ -29,9 +29,9 @@ use xshell::{Shell, cmd};
 
 use crate::common::find_package_version;
 
-/// The crate, as the derives name its directory, and the type of the `brush`
+/// The crate, as the derives name its directory, and the type of the `brushx`
 /// command line.
-const SHELL_CRATE: &str = "brush_shell";
+const SHELL_CRATE: &str = "brushx_shell";
 const SHELL_COMMAND: &str = "CommandLineArgs";
 
 /// Generate various artifacts.
@@ -93,8 +93,8 @@ pub struct GenerateMarkdownArgs {
 /// Arguments for documentation distribution generation.
 #[derive(Parser)]
 pub struct GenerateDistArgs {
-    /// Output file path for the distribution archive (defaults to brush-docs.tar.gz).
-    #[clap(long = "out", short = 'o', default_value = "brush-docs.tar.gz")]
+    /// Output file path for the distribution archive (defaults to brushx-docs.tar.gz).
+    #[clap(long = "out", short = 'o', default_value = "brushx-docs.tar.gz")]
     output_path: PathBuf,
 
     /// Generate SHA-256 checksum file alongside the distribution archive.
@@ -164,12 +164,12 @@ fn write_man(spec: &Path, output_dir: &Path) -> Result<()> {
     )
 }
 
-/// The header and footer of a man page, which name brush's version. The
+/// The header and footer of a man page, which name brushx's version. The
 /// command line declares its own `--version`, so its fragment has none.
 fn manual() -> Result<Manual> {
-    let version = find_package_version("brush-shell")?;
+    let version = find_package_version("brushx-shell")?;
     Ok(Manual {
-        source: format!("brush {version}"),
+        source: format!("brushx {version}"),
         // What man shows for section 1 when a page names no manual.
         manual: "General Commands Manual".into(),
         ..Manual::default()
@@ -191,7 +191,7 @@ fn gen_markdown_docs(sh: &Shell, args: &GenerateMarkdownArgs, verbose: bool) -> 
 /// Write the command line's markdown page from the fragments in `spec`.
 fn write_markdown(spec: &Path, output_path: &Path) -> Result<()> {
     let command = shell_command(spec)?;
-    // `brush` has no subcommands, so its one page is the whole of it.
+    // `brushx` has no subcommands, so its one page is the whole of it.
     let (_, page) = winnow_args_markdown::render_pages(&command, &command.name)?
         .into_iter()
         .next()
@@ -205,17 +205,17 @@ fn shell_command(spec: &Path) -> Result<winnow_args_spec::Command> {
     Ok(Catalog::load(&spec.join(SHELL_CRATE))?.stitch(SHELL_COMMAND)?)
 }
 
-/// Check `brush-shell` with `WINNOW_ARGS_SPEC` set, and return the directory
+/// Check `brushx-shell` with `WINNOW_ARGS_SPEC` set, and return the directory
 /// the derives wrote to: one subdirectory per crate.
 ///
 /// Cargo compiles a crate that derives again when that variable changes. A
 /// new directory each time has every such crate write its fragments.
 fn write_fragments(sh: &Shell) -> Result<tempfile::TempDir> {
     let spec = tempfile::tempdir().context("Failed to create temporary directory")?;
-    cmd!(sh, "cargo check --package brush-shell")
+    cmd!(sh, "cargo check --package brushx-shell")
         .env("WINNOW_ARGS_SPEC", spec.path())
         .run()
-        .context("Failed to check brush-shell for its command-line fragments")?;
+        .context("Failed to check brushx-shell for its command-line fragments")?;
     Ok(spec)
 }
 
@@ -252,15 +252,15 @@ fn gen_config_schema(sh: &Shell, args: &GenerateSchemaArgs, verbose: bool) -> Re
         );
     }
 
-    // Built with brush-shell's default features plus `schema`, so the schema
+    // Built with brushx-shell's default features plus `schema`, so the schema
     // describes the config as that feature set has it.
     let output_path = &args.output_path;
     cmd!(
         sh,
-        "cargo run --package brush-shell --features schema --example gen -- {output_path}"
+        "cargo run --package brushx-shell --features schema --example gen -- {output_path}"
     )
     .run()
-    .context("Failed to run the gen example in brush-shell")?;
+    .context("Failed to run the gen example in brushx-shell")?;
     Ok(())
 }
 
@@ -280,7 +280,7 @@ fn gen_docs_dist(sh: &Shell, args: &GenerateDistArgs, verbose: bool) -> Result<(
 
     // One check writes the fragments the markdown and man pages are rendered from.
     let spec = write_fragments(sh)?;
-    write_markdown(spec.path(), &md_dir.join("brush.md"))?;
+    write_markdown(spec.path(), &md_dir.join("brushx.md"))?;
     write_man(spec.path(), &man_dir)?;
 
     // Get absolute path for output
@@ -354,7 +354,7 @@ mod tests {
         let manual = manual().unwrap();
         assert_eq!(
             manual.source,
-            format!("brush {}", find_package_version("brush-shell").unwrap())
+            format!("brushx {}", find_package_version("brushx-shell").unwrap())
         );
         assert_eq!(manual.manual, "General Commands Manual");
     }

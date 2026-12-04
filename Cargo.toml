@@ -1,23 +1,23 @@
 [workspace]
 resolver = "3"
 members = [
-    "brush",
-    "brush-shell",
-    "brush-parser",
-    "brush-core",
-    "brush-clap-adapter",
-    "brush-winnow-args-adapter",
-    "brush-builtins",
-    "brush-coreutils-builtins",
-    "brush-experimental-builtins",
-    "brush-interactive",
-    "brush-test-harness",
-    "brush-bundled-tests",
+    "brushx",
+    "brushx-shell",
+    "brushx-parser",
+    "brushx-core",
+    "brushx-clap-adapter",
+    "brushx-winnow-args-adapter",
+    "brushx-builtins",
+    "brushx-coreutils-builtins",
+    "brushx-experimental-builtins",
+    "brushx-interactive",
+    "brushx-test-harness",
+    "brushx-bundled-tests",
     "fuzz",
     "xtask",
 ]
-default-members = ["brush-shell"]
-exclude = ["brush-reedline"]
+default-members = ["brushx-shell"]
+exclude = ["brushx-reedline"]
 
 [workspace.package]
 authors = ["reuben olinsky"]
@@ -26,7 +26,7 @@ edition = "2024"
 keywords = ["cli", "shell", "sh", "bash", "script"]
 license = "MIT"
 readme = "README.md"
-repository = "https://github.com/reubeno/brush"
+repository = "https://github.com/BryanHeBY/BrushX"
 rust-version = "1.88.0"
 
 [workspace.lints.rust]

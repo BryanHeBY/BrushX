@@ -1,51 +1,51 @@
 # Architecture
 
-This describes how brush is split into crates, and the principles that decide which crate
+This describes how BrushX is split into crates, and the principles that decide which crate
 a piece of code belongs in. When a change raises the question "where should this go?",
 the answer should follow from here. If it doesn't, this document needs updating.
 
 ## Crates
 
-| Crate | Published | Role |
+| Crate | Release package | Role |
 |---|---|---|
-| `brush-parser` | yes | Tokenizes and parses shell syntax. Knows nothing about a running shell. |
-| `brush-core` | yes | The shell itself: the `Shell` type, expansion, execution, jobs, variables, traps, and programmable completion. Has no line editor or UI of its own. |
-| `brush-clap-adapter` | yes | Implements `brush-core`'s engine-neutral builtin contract for builtins whose arguments are parsed with clap. |
-| `brush-winnow-args-adapter` | yes | The same, for builtins whose arguments are parsed with [winnow-args](https://github.com/lu-zero/winnow-args). |
-| `brush-builtins` | yes | The standard builtins, registered on a `Shell` through `brush-core`'s public API. |
-| `brush-experimental-builtins` | yes | Builtins not ready to be standard. |
-| `brush-coreutils-builtins` | yes | Optional builtins wrapping [uutils/coreutils](https://github.com/uutils/coreutils); doesn't depend on the other crates. |
-| `brush-interactive` | yes | The interactive front end: reads input, edits the line (with reedline or a basic line reader), and presents prompts, completions, suggestions, and highlighting. |
-| `brush-reedline` | separately | The in-tree Reedline fork used by `brush-interactive`. It keeps the library crate name `reedline`, is excluded from the workspace, and must be published before `brush-interactive` when releasing. |
-| `brush-shell` | yes | The `brush` binary: its command line, and the wiring of the crates above into a shell. |
-| `brush` | yes | A thin wrapper binary around `brush-shell`. |
-| `brush-test-harness` | no | Runs the YAML test cases that compare brush with bash. |
-| `brush-bundled-tests` | no | Tests the bundled-command shim end to end, against a brush with fake bundled commands. |
-| `xtask`, `fuzz` | no | Development tooling. |
+| `brushx-parser` | yes | Tokenizes and parses shell syntax. Knows nothing about a running shell. |
+| `brushx-core` | yes | The shell itself: the `Shell` type, expansion, execution, jobs, variables, traps, and programmable completion. Has no line editor or UI of its own. |
+| `brushx-clap-adapter` | yes | Implements `brushx-core`'s engine-neutral builtin contract for builtins whose arguments are parsed with clap. |
+| `brushx-winnow-args-adapter` | yes | The same, for builtins whose arguments are parsed with [winnow-args](https://github.com/lu-zero/winnow-args). |
+| `brushx-builtins` | yes | The standard builtins, registered on a `Shell` through `brushx-core`'s public API. |
+| `brushx-experimental-builtins` | yes | Builtins not ready to be standard. |
+| `brushx-coreutils-builtins` | yes | Optional builtins wrapping [uutils/coreutils](https://github.com/uutils/coreutils); doesn't depend on the other crates. |
+| `brushx-interactive` | yes | The interactive front end: reads input, edits the line (with reedline or a basic line reader), and presents prompts, completions, suggestions, and highlighting. |
+| `brushx-reedline` | separately | The in-tree Reedline fork used by `brushx-interactive`. It keeps the library crate name `reedline`, is excluded from the workspace, and must be published before `brushx-interactive` when releasing. |
+| `brushx-shell` | yes | The `brushx` binary: its command line, and the wiring of the crates above into a shell. |
+| `brushx` | yes | A thin wrapper binary around `brushx-shell`. |
+| `brushx-test-harness` | no | Runs the YAML test cases that compare BrushX with bash. |
+| `brushx-bundled-tests` | no | Tests the bundled-command shim end to end, against a BrushX with fake bundled commands. |
+| `xtask`, `brushx-fuzz` | no | Development tooling. |
 
 Their dependencies run one way, from front end to parser. Each crate's direct dependencies
 on the others (not counting dev-dependencies) are:
 
 ```text
-brush                        → brush-shell
-brush-shell                  → brush-interactive, brush-builtins, brush-core,
-                               brush-winnow-args-adapter,
-                               brush-experimental-builtins (optional),
-                               brush-coreutils-builtins (optional)
-brush-interactive            → brush-core, brush-parser
-brush-builtins               → brush-core, brush-parser, brush-winnow-args-adapter
-brush-experimental-builtins  → brush-core, brush-winnow-args-adapter
-brush-clap-adapter           → brush-core
-brush-winnow-args-adapter    → brush-core
-brush-core                   → brush-parser
-brush-parser                 (none)
-brush-coreutils-builtins     (none)
+brushx                        → brushx-shell
+brushx-shell                  → brushx-interactive, brushx-builtins, brushx-core,
+                               brushx-winnow-args-adapter,
+                               brushx-experimental-builtins (optional),
+                               brushx-coreutils-builtins (optional)
+brushx-interactive            → brushx-core, brushx-parser
+brushx-builtins               → brushx-core, brushx-parser, brushx-winnow-args-adapter
+brushx-experimental-builtins  → brushx-core, brushx-winnow-args-adapter
+brushx-clap-adapter           → brushx-core
+brushx-winnow-args-adapter    → brushx-core
+brushx-core                   → brushx-parser
+brushx-parser                 (none)
+brushx-coreutils-builtins     (none)
 ```
 
-Anything a published crate exports is public API, including to people who embed brush
+Anything a release package exports is public API, including to people who embed BrushX
 without its front end. Keep that in mind when deciding what to export.
 
-## Structure within `brush-core`
+## Structure within `brushx-core`
 
 - Shells are built with `Shell::builder()`, a type-safe builder.
 - `Shell` is generic over `ShellExtensions`, which lets embedders swap in parts of its
@@ -53,12 +53,12 @@ without its front end. Keep that in mind when deciding what to export.
   tasks the shell runs concurrently with itself are started) at compile time.
 - Platform-specific code lives under the `sys` module, so the rest of the crate stays
   platform-neutral.
-- Builtins meet the shell at one contract, `brush_core::builtins`, which names no
+- Builtins meet the shell at one contract, `brushx_core::builtins`, which names no
   argument-parsing engine. A builtin is a type that is its own parsed arguments: it
   parses an invocation's words (`ParseArgs`), supplies its help, and runs
   (`Builtin`), and is registered by type (`Registration::of`). Builtins that parse
-  with clap implement `ParseArgs` through `brush-clap-adapter`, and those that parse
-  with winnow-args through `brush-winnow-args-adapter`.
+  with clap implement `ParseArgs` through `brushx-clap-adapter`, and those that parse
+  with winnow-args through `brushx-winnow-args-adapter`.
 - History is split by responsibility: `History` owns entries, numbering, search, and the
   in-memory limit; the private `history_file` module owns the on-disk format (timestamps and
   complete-record boundaries), file identity, the incremental read cursor, locking, and atomic
@@ -86,7 +86,7 @@ without its front end. Keep that in mind when deciding what to export.
 ## Embedded interactive sessions
 
 The executable and hosts can share argument parsing through
-`brush_shell::invocation::ShellInvocation`. The invocation describes which
+`brushx_shell::invocation::ShellInvocation`. The invocation describes which
 source to run and how to configure the shell. Core applies runtime settings
 before importing the environment and owns startup and logout execution.
 
@@ -104,7 +104,7 @@ observes separately.
 These decide where a behavior belongs when more than one crate could plausibly own it.
 
 1. **Meaning vs. presentation.** If getting it wrong changes what the shell does -- what
-   command a line runs, or what a script sees -- it generally belongs in `brush-core`.
+   command a line runs, or what a script sees -- it generally belongs in `brushx-core`.
    If it only changes what the user sees, or how many keystrokes something takes, it
    belongs to the front end. For example, core composes a prompt from `PS1`, and the
    front end draws it. A front end presents what core produces and chooses among it,
@@ -116,5 +116,5 @@ These decide where a behavior belongs when more than one crate could plausibly o
 
 2. **Layers own their state.** A feature layered above the interpreter should reach
    `Shell` only through public APIs, and keep its own state. Until `Shell` can hold state
-   owned by other crates, such features live in `brush-core`; don't add new coupling
+   owned by other crates, such features live in `brushx-core`; don't add new coupling
    between them and the rest of core.

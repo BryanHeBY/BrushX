@@ -3,7 +3,13 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-All notable changes to this project will be documented in this file.
+BrushX changes are recorded here. Earlier releases listed below belong to
+[upstream Brush](https://github.com/reubeno/brush).
+
+## [Unreleased]
+
+- Split the project into independent BrushX command, package, and configuration
+  namespaces. See [Moving from Brush to BrushX](docs/how-to/migrate-from-brush.md).
 
 ## [0.5.0] - 2026-11-24
 

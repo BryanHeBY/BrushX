@@ -29,5 +29,5 @@ jobs:
           python-version: '3.12'
       - run: >-
           python -m pip install --only-binary=:all: pywinpty==2.0.15
-      - run: cargo test --locked -p brush-shell --test windows_path_tests
-      - run: python e2e/windows_virtual_root.py target/debug/brush.exe
+      - run: cargo test --locked -p brushx-shell --test windows_path_tests
+      - run: python e2e/windows_virtual_root.py target/debug/brushx.exe

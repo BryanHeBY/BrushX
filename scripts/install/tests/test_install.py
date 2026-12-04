@@ -1,28 +1,40 @@
-"""Tests for scripts/install/install.sh, run against real GitHub releases and canary builds on ghcr.io (requires
-network access).
+"""Tests for scripts/install/install.sh.
 
-Each test pipes the installer into `sh -s --` (and `bash -s --`), just like `curl ... | sh` would. Failure modes
-are simulated with shims for curl, gh, tar, and getconf placed ahead of the real tools on PATH.
+The installer runs under sh and Bash against local fixtures for release and
+canary downloads. Once both channels are published, set
+BRUSHX_TEST_INSTALL_LIVE=1 and GH_TOKEN to also verify their real attestations.
 
 Usage: python3 -m pytest scripts/install/tests
-(Set GH_TOKEN, e.g. to `$(gh auth token)`, to also verify a real build attestation.)
 """
 
+import hashlib
+import io
+import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
+import sys
+import tarfile
 from pathlib import Path
 
 import pytest
 
 
-INSTALLER = Path(__file__).resolve().parent.parent / "install.sh"
-# Deliberately not the latest release, so tests can tell pinned installs from latest ones.
+TEST_DIR = Path(__file__).resolve().parent
+INSTALLER = TEST_DIR.parent / "install.sh"
+RELEASES = "https://github.com/BryanHeBY/BrushX/releases"
+CANARY = "bryanheby/brushx-canary"
+REGISTRY = f"https://ghcr.io/v2/{CANARY}"
 VERSION = "0.3.0"
+LATEST_VERSION = "0.5.0"
+CANARY_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+LIVE_TESTS = os.environ.get("BRUSHX_TEST_INSTALL_LIVE") == "1"
 
-# Shim name -> (tool it replaces, bash body). $REAL_CURL and $REAL_TAR name the real tools.
+# Shim name -> (tool it replaces, Bash body). $REAL_CURL and $REAL_TAR run the
+# tools that would otherwise be found on PATH.
 SHIMS = {
     "bad-checksum": (
         "curl",
@@ -64,6 +76,13 @@ SHIMS = {
         echo "$*" >"${GH_ARGS_FILE}"
         """,
     ),
+    "gh-verifies": (
+        "gh",
+        """
+        [[ $* == *--help ]] && echo "--source-ref"
+        exit 0
+        """,
+    ),
     # e.g. the gh shipped by Ubuntu 24.04 and Debian 12: no `attestation` subcommand at all.
     "gh-too-old": (
         "gh",
@@ -77,7 +96,7 @@ SHIMS = {
         """
         "${REAL_TAR}" "$@" || exit
         while [[ $# -gt 0 ]]; do
-            [[ $1 == -C ]] && printf '#!/bin/sh\\nexit 1\\n' >"$2/brush"
+            [[ $1 == -C ]] && printf '#!/bin/sh\\nexit 1\\n' >"$2/brushx"
             shift
         done
         """,
@@ -95,15 +114,87 @@ if platform.system() == "Darwin" and Path(shutil.which("bash")).resolve() != Pat
     SHELLS.append("/bin/bash")
 
 
+def mock_downloads(directory, latest_tag=None):
+    """Create archives and only the BrushX endpoints the installer needs."""
+    directory.mkdir(exist_ok=True)
+    responses = {}
+
+    def respond(url, data):
+        if isinstance(data, Path):
+            responses[url] = {"path": str(data)}
+        else:
+            responses[url] = {"text": data}
+
+    def archive(version):
+        path = directory / f"{version}.tar.gz"
+        body = f"#!/bin/sh\nprintf '%s\\n' 'brushx {version} (git:{CANARY_COMMIT[:7]})'\n".encode()
+        entry = tarfile.TarInfo("brushx")
+        entry.mode = 0o755
+        entry.size = len(body)
+        with tarfile.open(path, "w:gz") as tar:
+            tar.addfile(entry, io.BytesIO(body))
+        return path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+    targets = [
+        f"{arch}-{system}"
+        for arch in ("aarch64", "x86_64")
+        for system in ("apple-darwin", "unknown-linux-gnu", "unknown-linux-musl")
+    ]
+    latest_tag = latest_tag or f"brushx-shell-v{LATEST_VERSION}"
+    respond(f"{RELEASES}/latest", f"{RELEASES}/tag/{latest_tag}")
+    for version in (VERSION, LATEST_VERSION):
+        path, checksum = archive(version)
+        for target in targets:
+            release = f"{RELEASES}/download/brushx-shell-v{version}/brushx-{target}"
+            respond(f"{release}.tar.gz", path)
+            respond(f"{release}.sha256", f"{checksum}  brushx-{target}.tar.gz\n")
+
+    path, checksum = archive(f"{LATEST_VERSION}+canary")
+    digest = f"sha256:{checksum}"
+    manifest = json.dumps({
+        "layers": [{"digest": digest}],
+        "annotations": {
+            "org.opencontainers.image.revision": CANARY_COMMIT,
+            "org.opencontainers.image.created": "2026-01-01T00:00:00Z",
+        },
+    })
+    respond(f"https://ghcr.io/token?scope=repository:{CANARY}:pull", '{"token":"fixture-token"}')
+    respond(f"{REGISTRY}/blobs/{digest}", path)
+    for target in targets:
+        respond(f"{REGISTRY}/manifests/{target}", manifest)
+        respond(f"{REGISTRY}/manifests/{target}-{CANARY_COMMIT}", manifest)
+
+    fixture = directory / "responses.json"
+    fixture.write_text(json.dumps(responses))
+    return fixture
+
+
 @pytest.fixture(params=SHELLS)
 def install(request, tmp_path):
     """Runs the installer with the given args, shims, and environment overrides."""
 
-    def run(*args, shims=(), **env_overrides):
+    def run(*args, shims=(), live=False, latest_tag=None, **env_overrides):
         env = os.environ | {
             "REAL_CURL": shutil.which("curl"),
             "REAL_TAR": shutil.which("tar"),
         }
+        if not live:
+            fixture = mock_downloads(tmp_path / "downloads", latest_tag)
+            curl = tmp_path / "downloads" / "curl"
+            python = shlex.quote(sys.executable)
+            script = shlex.quote(str(TEST_DIR / "fake_curl.py"))
+            curl.write_text(f'#!/bin/sh\nexec {python} {script} "$@"\n')
+            curl.chmod(0o755)
+            env["INSTALLER_FIXTURES"] = str(fixture)
+            env["REAL_CURL"] = str(curl)
+            env["PATH"] = f"{curl.parent}{os.pathsep}{env['PATH']}"
+            if GH_INSTALLED:
+                shims = ("gh-verifies", *shims)
+
+        # Mock downloads remain first among ordinary PATH entries even when a
+        # test supplies a PATH to check executable discovery.
+        if not live and "PATH" in env_overrides:
+            env["PATH"] = f"{curl.parent}{os.pathsep}{env_overrides.pop('PATH')}"
         for name in shims:
             tool, body = SHIMS[name]
             shim = tmp_path / "shims" / name / tool
@@ -132,7 +223,7 @@ def install(request, tmp_path):
 def assert_succeeded(result):
     assert result.returncode == 0, result.stdout
     # All output should be the installer's own; anything else means some tool misbehaved.
-    assert all(line.startswith("brush-install: ") for line in result.stdout.splitlines()), (
+    assert all(line.startswith("brushx-install: ") for line in result.stdout.splitlines()), (
         result.stdout
     )
 
@@ -141,11 +232,11 @@ def assert_failed(result, message):
     assert result.returncode != 0, result.stdout
     # Every failure should end with the installer's own error message.
     last_line = result.stdout.splitlines()[-1]
-    assert last_line.startswith("brush-install: error: "), result.stdout
+    assert last_line.startswith("brushx-install: error: "), result.stdout
     assert message in last_line, result.stdout
 
 
-def brush_version(path):
+def brushx_version(path):
     return subprocess.run(
         [path, "--version"], capture_output=True, text=True, check=True
     ).stdout
@@ -153,31 +244,31 @@ def brush_version(path):
 
 def test_latest_release_to_default_dir(install, tmp_path):
     home = tmp_path / "home"
-    # Without any other brush on PATH, so the note is about PATH rather than shadowing.
-    path = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if not (Path(d) / "brush").exists())
+    # Without any other brushx on PATH, so the note is about PATH rather than shadowing.
+    path = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if not (Path(d) / "brushx").exists())
     result = install(HOME=home, PATH=path, XDG_BIN_HOME=None)
     assert_succeeded(result)
 
     bin_dir = home / ".local" / "bin"
-    version = brush_version(bin_dir / "brush")
-    assert version.startswith("brush ")
-    assert not version.startswith(f"brush {VERSION} ")
-    assert os.listdir(bin_dir) == ["brush"]
+    version = brushx_version(bin_dir / "brushx")
+    assert version.startswith("brushx ")
+    assert not version.startswith(f"brushx {VERSION} ")
+    assert os.listdir(bin_dir) == ["brushx"]
     assert f"note: {bin_dir} is not in your PATH" in result.stdout
 
 
 def test_pinned_version_replaces_existing_binary(install, tmp_path):
-    (tmp_path / "brush").write_text("old")
+    (tmp_path / "brushx").write_text("old")
     result = install("--version", f"v{VERSION}", "--dir", tmp_path)
     assert_succeeded(result)
-    assert brush_version(tmp_path / "brush").startswith(f"brush {VERSION} ")
+    assert brushx_version(tmp_path / "brushx").startswith(f"brushx {VERSION} ")
 
 
 def test_xdg_bin_home_is_default_dir(install, tmp_path):
     xdg_bin = tmp_path / "xdg-bin"
     result = install("--version", VERSION, HOME=tmp_path / "home", XDG_BIN_HOME=xdg_bin)
     assert_succeeded(result)
-    assert os.listdir(xdg_bin) == ["brush"]
+    assert os.listdir(xdg_bin) == ["brushx"]
 
 
 @pytest.mark.skipif(platform.system() != "Linux", reason="glibc detection is Linux-only")
@@ -192,7 +283,7 @@ def host_glibc():
     return tuple(map(int, version.split("."))) if name == "glibc" else None
 
 
-# The shim only steers target selection; the gnu build still has to run on the real libc here.
+# Exercise the boundary on hosts that normally support GNU target selection.
 @pytest.mark.skipif(not host_glibc() or host_glibc() < (2, 34), reason="gnu build needs glibc 2.34+")
 def test_minimum_glibc_selects_gnu_build(install, tmp_path):
     # Exactly the minimum, so an off-by-one in the version comparison shows up too.
@@ -204,8 +295,9 @@ def test_minimum_glibc_selects_gnu_build(install, tmp_path):
 @pytest.mark.skipif(not GH_INSTALLED, reason="gh is not installed")
 # CI always provides GH_TOKEN, so never skip there: a missing token should fail, not skip.
 @pytest.mark.skipif(not os.environ.get("GH_TOKEN") and not os.environ.get("CI"), reason="GH_TOKEN is not set")
+@pytest.mark.skipif(not LIVE_TESTS, reason="live installer checks are opt-in")
 def test_verifies_real_attestation(install, tmp_path):
-    result = install("--version", VERSION, "--dir", tmp_path, "--require-attestation")
+    result = install("--dir", tmp_path, "--require-attestation", live=True)
     assert_succeeded(result)
     assert "verified GitHub build attestation" in result.stdout
 
@@ -236,16 +328,16 @@ def test_too_old_gh_warns_with_reason(install, tmp_path):
     )
 
 
-def test_notes_when_another_brush_comes_first_in_path(install, tmp_path):
+def test_notes_when_another_brushx_comes_first_in_path(install, tmp_path):
     earlier, dest = tmp_path / "earlier", tmp_path / "dest"
     earlier.mkdir()
-    (earlier / "brush").write_text("#!/bin/sh\n")
-    (earlier / "brush").chmod(0o755)
+    (earlier / "brushx").write_text("#!/bin/sh\n")
+    (earlier / "brushx").chmod(0o755)
 
     path = os.pathsep.join([str(earlier), str(dest), os.environ["PATH"]])
     result = install("--version", VERSION, "--dir", dest, PATH=path)
     assert_succeeded(result)
-    assert f"note: running 'brush' will run {earlier / 'brush'}, not {dest / 'brush'}" in result.stdout
+    assert f"note: running 'brushx' will run {earlier / 'brushx'}, not {dest / 'brushx'}" in result.stdout
 
 
 def test_no_path_note_when_dir_is_in_path_via_symlink(install, tmp_path):
@@ -263,8 +355,8 @@ def test_latest_and_pinned_canary(install, tmp_path):
     dest = tmp_path / "latest"
     result = install("--canary", "--dir", dest)
     assert_succeeded(result)
-    assert "ghcr.io/reubeno/brush-canary:" in result.stdout
-    assert "+canary " in brush_version(dest / "brush")
+    assert "ghcr.io/bryanheby/brushx-canary:" in result.stdout
+    assert "+canary " in brushx_version(dest / "brushx")
 
     match = re.search(r"canary build of commit ([0-9a-f]{40}), published", result.stdout)
     assert match, result.stdout
@@ -275,13 +367,14 @@ def test_latest_and_pinned_canary(install, tmp_path):
     assert_succeeded(result)
     assert re.search(rf"canary build of commit {commit}, published \d{{4}}-\d\d-\d\dT", result.stdout), result.stdout
     assert f"--source-digest {commit}" in args_file.read_text()
-    assert f"(git:{commit[:7]}" in brush_version(dest / "brush")
+    assert f"(git:{commit[:7]}" in brushx_version(dest / "brushx")
 
 
 @pytest.mark.skipif(not GH_INSTALLED, reason="gh is not installed")
 @pytest.mark.skipif(not os.environ.get("GH_TOKEN") and not os.environ.get("CI"), reason="GH_TOKEN is not set")
+@pytest.mark.skipif(not LIVE_TESTS, reason="live installer checks are opt-in")
 def test_verifies_real_canary_attestation(install, tmp_path):
-    result = install("--canary", "--dir", tmp_path, "--require-attestation")
+    result = install("--canary", "--dir", tmp_path, "--require-attestation", live=True)
     assert_succeeded(result)
     assert "verified GitHub build attestation" in result.stdout
 
@@ -289,12 +382,30 @@ def test_verifies_real_canary_attestation(install, tmp_path):
 def test_help(install):
     result = install("--help", "--bogus")
     assert result.returncode == 0, result.stdout
-    assert result.stdout.startswith("Installs brush"), result.stdout
+    assert result.stdout.startswith("Installs BrushX"), result.stdout
     assert "--require-attestation" in result.stdout
 
 
 def test_unset_home_without_dir(install):
     assert_failed(install("--version", VERSION, HOME=None, XDG_BIN_HOME=None), "HOME is not set")
+
+
+def test_rejects_latest_release_from_before_rename(install, tmp_path):
+    result = install("--dir", tmp_path, latest_tag="brush-shell-v0.4.0")
+    assert_failed(result, "could not determine the latest BrushX release")
+
+
+def test_requests_brushx_release_attestation(install, tmp_path):
+    args_file = tmp_path / "gh-args"
+    result = install(
+        "--version", VERSION, "--dir", tmp_path, "--require-attestation",
+        shims=["gh-records-args"], GH_ARGS_FILE=args_file,
+    )
+    assert_succeeded(result)
+    args = args_file.read_text()
+    assert "--repo BryanHeBY/BrushX" in args
+    assert "--signer-workflow BryanHeBY/BrushX/.github/workflows/cd.yaml" in args
+    assert f"--source-ref refs/tags/brushx-shell-v{VERSION}" in args
 
 
 @pytest.mark.parametrize(
@@ -322,7 +433,7 @@ def test_bad_arguments(install, args, message):
             ["--version", "0.0.0"], [], "failed to download", id="nonexistent-version"
         ),
         pytest.param(
-            ["--commit", "0" * 40], [], "no canary build of brush found", id="nonexistent-commit"
+            ["--commit", "0" * 40], [], "no canary build of brushx found", id="nonexistent-commit"
         ),
         pytest.param(
             ["--version", VERSION], ["bad-checksum"], "checksum mismatch", id="bad-checksum"
@@ -371,8 +482,8 @@ def test_unwritable_dir(install, tmp_path):
 def test_broken_binary_keeps_existing_one(install, tmp_path):
     dest = tmp_path / "dest"
     dest.mkdir()
-    (dest / "brush").write_text("old")
+    (dest / "brushx").write_text("old")
     result = install("--version", VERSION, "--dir", dest, shims=["broken-binary"])
     assert_failed(result, "build failed to run on this system")
-    assert os.listdir(dest) == ["brush"]
-    assert (dest / "brush").read_text() == "old"
+    assert os.listdir(dest) == ["brushx"]
+    assert (dest / "brushx").read_text() == "old"

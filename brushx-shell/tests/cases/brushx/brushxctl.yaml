@@ -1,0 +1,59 @@
+name: "brushxctl"
+cases:
+  - name: "Events are enabled and disabled by name or alias"
+    stdin: |
+      brushxctl events enable unimp
+      brushxctl events status
+      brushxctl events disable unimplemented
+      brushxctl events status
+      echo "done"
+    expected_stdout: "unimplemented\ndone\n"
+
+  - name: "An unknown event is a usage error"
+    ignore_stderr: true
+    stdin: |
+      brushxctl events enable bogus
+      echo "status: $?"
+    expected_stdout: "status: 2\n"
+
+  - name: "A subcommand's help lists its own subcommands"
+    stdin: |
+      [[ $(brushxctl events --help) == *$'\n  enable '* ]] && echo "events lists enable"
+      [[ $(brushxctl --help) == *$'\n  enable '* ]] || echo "brushxctl doesn't"
+    expected_stdout: "events lists enable\nbrushxctl doesn't\n"
+
+  - name: "-h and the help subcommand give help too"
+    stdin: |
+      [[ $(brushxctl -h) == *$'\n  events '* ]] && echo "-h"
+      [[ $(brushxctl help events) == *$'\n  enable '* ]] && echo "help events"
+      [[ $(brushxctl events help enable) == *'Usage: brushxctl events enable '* ]] && echo "events help enable"
+    expected_stdout: "-h\nhelp events\nevents help enable\n"
+
+  - name: "A group without a subcommand is a usage error"
+    ignore_stderr: true
+    stdin: |
+      out=$(brushxctl events)
+      echo "status: $? stdout: ${#out}"
+      out=$(brushxctl)
+      echo "status: $? stdout: ${#out}"
+    expected_stdout: "status: 2 stdout: 0\nstatus: 2 stdout: 0\n"
+
+  - name: "Completions for a line"
+    stdin: |
+      my_unique_func() { :; }
+      brushxctl complete line 'my_unique_f'
+      brushxctl complete line --cursor 6 'my_uniqZZZ'
+    expected_stdout: "my_unique_func\nmy_unique_func\n"
+
+  - name: "Process IDs"
+    incompatible_platforms: ["wasi"] # (No processes there)
+    stdin: |
+      [[ $(brushxctl process pid) == "$$" ]] && echo "pid matches"
+      [[ $(brushxctl process ppid) == "$PPID" ]] && echo "ppid matches"
+    expected_stdout: "pid matches\nppid matches\n"
+
+  - name: "Call stack names the calling function"
+    stdin: |
+      f() { brushxctl call stack --detailed; }
+      [[ $(f) == *'func(f)'* ]] && echo "names f"
+    expected_stdout: "names f\n"

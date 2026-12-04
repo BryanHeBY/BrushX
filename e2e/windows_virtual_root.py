@@ -1,4 +1,4 @@
-"""Exercise Brush's virtual drive root through its native Windows line editor."""
+"""Exercise BrushX's virtual drive root through its native Windows line editor."""
 import argparse
 import os
 from pathlib import Path
@@ -12,7 +12,7 @@ from winpty import PtyProcess
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 STYLED_COMMAND = re.compile(r"(?:\x1b\[[0-9;]+m)+echo")
-STYLED_ARGUMENT = re.compile(r"(?:\x1b\[[0-9;]+m)+'brush-color-probe'")
+STYLED_ARGUMENT = re.compile(r"(?:\x1b\[[0-9;]+m)+'brushx-color-probe'")
 
 
 class Terminal:
@@ -121,8 +121,8 @@ printf 'startup:%s\\n' loaded
             return
 
         screen = terminal.text("root-fixture />")
-        assert "brush:/$" not in screen, screen
-        terminal.key("echo 'brush-color-probe'")
+        assert "brushx:/$" not in screen, screen
+        terminal.key("echo 'brushx-color-probe'")
         terminal.take(lambda text: STYLED_COMMAND.search(text) and STYLED_ARGUMENT.search(text))
         terminal.key("\x15")
         terminal.send(
@@ -157,11 +157,11 @@ printf 'startup:%s\\n' loaded
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("brush", type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument("brushx", type=lambda path: Path(path).resolve(strict=True))
     args = parser.parse_args()
     for enabled in (True, False):
-        with TemporaryDirectory(prefix="brush-win-root-") as folder:
-            verify(args.brush, Path(folder), enabled)
+        with TemporaryDirectory(prefix="brushx-win-root-") as folder:
+            verify(args.brushx, Path(folder), enabled)
     print("Native Windows virtual-root regression passed.")
 
 

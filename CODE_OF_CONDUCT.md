@@ -1,5 +1,5 @@
 
-# Contributor Code of Conduct
+# BrushX Contributor Code of Conduct
 
 ## Our Pledge
 

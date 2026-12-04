@@ -1,6 +1,6 @@
 ---
 name: breaking-api-change
-description: Document and validate brush public Rust API changes that require downstream edits. Use when removing, renaming, or reshaping public APIs.
+description: Document and validate brushx public Rust API changes that require downstream edits. Use when removing, renaming, or reshaping public APIs.
 ---
 
 # Breaking API changes

@@ -1,20 +1,20 @@
 name: Compatibility Bug Report
-description: Report a case where brush behaves differently from bash
+description: Report a case where BrushX behaves differently from Bash
 labels: ["bug", "area: compat"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for helping improve brush's compatibility!
+        Thanks for helping improve BrushX's compatibility.
 
-        This template is for reporting cases where brush produces different behavior than bash for the same input. Before submitting, please [search existing issues](https://github.com/reubeno/brush/issues) to check if this has already been reported.
+        Use this template to report how BrushX and Bash handle the same input. Before submitting, [search existing issues](https://github.com/BryanHeBY/BrushX/issues).
 
   - type: input
-    id: brush-version
+    id: brushx-version
     attributes:
-      label: brush version
-      description: The version of brush you're using. You can find this with `brush --version`.
-      placeholder: "e.g., brush 0.2.9"
+      label: BrushX version
+      description: Copy the output of `brushx --version`.
+      placeholder: "e.g., brushx 0.5.0"
     validations:
       required: true
 
@@ -50,16 +50,16 @@ body:
         reproducing example, that's very helpful but not required.
       placeholder: |
         # Example:
-        brush -c 'some command'
+        brushx -c 'some command'
     validations:
       required: true
 
   - type: textarea
     id: actual-behavior
     attributes:
-      label: Actual behavior (brush)
-      description: What did brush do in this case?
-      placeholder: Describe or paste the brush output...
+      label: Actual behavior (BrushX)
+      description: What did BrushX do in this case?
+      placeholder: Describe or paste the BrushX output.
     validations:
       required: true
 

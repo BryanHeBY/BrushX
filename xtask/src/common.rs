@@ -100,20 +100,24 @@ pub fn find_package_version(name: &str) -> Result<String> {
         .with_context(|| format!("No package named {name} in the workspace"))
 }
 
-/// Find the brush binary path for the given build profile.
+/// Find the brushx binary path for the given build profile.
 ///
 /// If `override_path` is provided, it is used directly (after validation).
 /// Otherwise, the binary is located in the workspace's target directory
 /// based on the specified profile.
 #[cfg(unix)]
-pub fn find_brush_binary(
+pub fn find_brushx_binary(
     override_path: Option<&PathBuf>,
     profile: BuildProfile,
 ) -> Result<PathBuf> {
     let binary_path = if let Some(path) = override_path {
         path.clone()
     } else {
-        let binary_name = if cfg!(windows) { "brush.exe" } else { "brush" };
+        let binary_name = if cfg!(windows) {
+            "brushx.exe"
+        } else {
+            "brushx"
+        };
         find_target_dir()?
             .join(profile.target_dir_name())
             .join(binary_name)

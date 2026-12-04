@@ -9,13 +9,13 @@ Set Width 1600
 Set Height 600
 Set CursorBlink false
 
-# Setup environment to launch brush in
+# Setup environment to launch BrushX in
 Env HISTFILE ""
 Env PS1 '$0$ '
 
-# Launch brush and set up bash-completion
+# Launch BrushX and set up bash-completion
 Hide
-Type `brush --enable-highlighting --norc --noprofile --no-config`
+Type `brushx --enable-highlighting --norc --noprofile --no-config`
 Enter
 Type `source /usr/share/bash-completion/bash_completion && clear`
 Enter
@@ -36,17 +36,9 @@ Tab
 Sleep 1.3s
 Enter
 Sleep 0.4s
-Type `--l`
+Type `--alw`
 Sleep 0.4s
 Tab
-Sleep 0.8s
-Type `brush-she`
-Sleep 0.5s
-Tab
-Sleep 0.2s
-Right
-Sleep 0.2s
-Right
 Sleep 0.8s
 Enter
 Sleep 0.8s
@@ -113,7 +105,7 @@ Sleep 0.4s
 # Declare function
 Type `function greet() {`
 Enter
-Type `  echo "Hello from brush ${ver}!"`
+Type `  echo "Hello from BrushX ${ver}!"`
 Enter
 Type `}`
 Sleep 1s

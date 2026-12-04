@@ -42,7 +42,7 @@ jobs:
         run: mkdir -p ./md ./man
 
       - name: Build markdown info
-        run: cargo xtask gen docs markdown --out ./md/brush.md
+        run: cargo xtask gen docs markdown --out ./md/brushx.md
 
       - name: Upload markdown docs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

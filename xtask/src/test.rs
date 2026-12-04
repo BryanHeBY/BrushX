@@ -2,10 +2,10 @@
 //!
 //! This module provides commands for running different types of tests:
 //!
-//! - **Unit tests**: Fast tests that don't execute the brush binary (excludes integration test
-//!   binaries like brush-compat-tests, brush-interactive-tests, brush-completion-tests)
+//! - **Unit tests**: Fast tests that don't execute the brushx binary (excludes integration test
+//!   binaries like brushx-compat-tests, brushx-interactive-tests, brushx-completion-tests)
 //! - **Integration tests**: All workspace tests including unit tests and integration tests that
-//!   execute the brush binary
+//!   execute the brushx binary
 //! - **End-to-end tests**: Real applications' own suites (including bash-completion's), run in
 //!   containers; see `e2e/README.md`
 //!
@@ -21,25 +21,25 @@ use xshell::{Shell, cmd};
 use crate::common::{BuildProfile, find_build_dir, find_target_dir};
 
 /// Integration test binaries that are excluded from unit tests.
-/// These tests execute the brush binary and are slower.
+/// These tests execute the brushx binary and are slower.
 const INTEGRATION_TEST_BINARIES: &[&str] = &[
-    "brush-compat-tests",
-    "brush-interactive-tests",
-    "brush-completion-tests",
+    "brushx-compat-tests",
+    "brushx-interactive-tests",
+    "brushx-completion-tests",
 ];
 
 #[cfg(windows)]
-const TEST_BINARIES_DISABLED_ON_WINDOWS: &[&str] = &["brush-compat-tests"];
+const TEST_BINARIES_DISABLED_ON_WINDOWS: &[&str] = &["brushx-compat-tests"];
 
-/// Shared arguments for test commands that need a brush binary.
+/// Shared arguments for test commands that need a brushx binary.
 #[derive(Args, Debug, Clone)]
 pub struct BinaryArgs {
-    /// Path to the brush binary to test. If not specified, uses the binary
+    /// Path to the brushx binary to test. If not specified, uses the binary
     /// from the workspace's target directory based on --profile/--debug/--release.
     #[clap(long, global = true)]
-    pub brush_path: Option<PathBuf>,
+    pub brushx_path: Option<PathBuf>,
 
-    /// Build profile to use when auto-detecting the brush binary.
+    /// Build profile to use when auto-detecting the brushx binary.
     #[clap(long, short = 'p', value_enum, default_value_t = BuildProfile::Debug, global = true)]
     pub profile: BuildProfile,
 
@@ -65,10 +65,10 @@ impl BinaryArgs {
         }
     }
 
-    /// Find the brush binary using these arguments.
+    /// Find the brushx binary using these arguments.
     #[cfg(unix)]
-    pub fn find_brush_binary(&self) -> Result<PathBuf> {
-        crate::common::find_brush_binary(self.brush_path.as_ref(), self.effective_profile())
+    pub fn find_brushx_binary(&self) -> Result<PathBuf> {
+        crate::common::find_brushx_binary(self.brushx_path.as_ref(), self.effective_profile())
     }
 }
 
@@ -87,23 +87,23 @@ pub struct TestCommand {
 /// Test subcommands.
 #[derive(Subcommand, Clone)]
 pub enum TestSubcommand {
-    /// Run unit tests (fast tests that don't execute the brush binary).
+    /// Run unit tests (fast tests that don't execute the brushx binary).
     ///
-    /// Excludes integration test binaries: brush-compat-tests, brush-interactive-tests,
-    /// brush-completion-tests.
+    /// Excludes integration test binaries: brushx-compat-tests, brushx-interactive-tests,
+    /// brushx-completion-tests.
     Unit(UnitTestArgs),
 
     /// Run all workspace tests (unit + integration tests).
     ///
     /// This includes all tests: unit tests plus integration tests that execute
-    /// the brush binary (compat tests, interactive tests, completion tests).
+    /// the brushx binary (compat tests, interactive tests, completion tests).
     Integration(IntegrationTestArgs),
 
     /// Run containerized end-to-end tests against real applications.
     #[cfg(unix)]
     E2e(crate::e2e::E2eArgs),
 
-    /// Copy the `brush-*-tests` binaries from an earlier cargo build into a
+    /// Copy the `brushx-*-tests` binaries from an earlier cargo build into a
     /// directory, so they can be shipped to and run on other machines.
     ///
     /// Reads the JSON messages that build emitted (`--message-format=json`)
@@ -146,7 +146,7 @@ pub struct IntegrationTestArgs {
     pub results_output: Option<PathBuf>,
 
     /// Build and test against a wasm32-wasip3 target under a WASI runtime
-    /// (wasmtime by default). Builds brush for wasm32-wasip3 with its default
+    /// (wasmtime by default). Builds brushx for wasm32-wasip3 with its default
     /// features, then runs a subset of integration tests (excluding compat,
     /// interactive, and completion suites) under the WASI launcher. Needs a
     /// toolchain with the wasm32-wasip3 target (Rust 1.100+, or nightly) and
@@ -156,12 +156,12 @@ pub struct IntegrationTestArgs {
 
     /// Launcher command for the WASI runtime (only used with --wasi).
     /// The first token is resolved against `PATH`; subsequent tokens are
-    /// passed as leading arguments before the brush binary path.
+    /// passed as leading arguments before the brushx binary path.
     /// Defaults to `wasmtime run -S inherit-env --dir=.::/ --allow-precompiled --`.
     #[clap(long)]
     pub wasi_launcher: Option<String>,
 
-    /// Skip the WASI wasm build step and assume brush.wasm is already
+    /// Skip the WASI wasm build step and assume brushx.wasm is already
     /// present at the expected path (only used with --wasi).
     #[clap(long)]
     pub skip_wasi_build: bool,
@@ -209,7 +209,7 @@ struct CargoTarget {
     kind: Vec<String>,
 }
 
-/// Returns `(target name, executable path)` for each `brush-*-tests` test
+/// Returns `(target name, executable path)` for each `brushx-*-tests` test
 /// target in a stream of cargo JSON messages.
 fn find_test_binaries(messages: &str) -> Result<Vec<(String, PathBuf)>> {
     let mut found = vec![];
@@ -221,7 +221,7 @@ fn find_test_binaries(messages: &str) -> Result<Vec<(String, PathBuf)>> {
         }
         if let (Some(target), Some(exe)) = (msg.target, msg.executable) {
             if target.kind == ["test"]
-                && target.name.starts_with("brush-")
+                && target.name.starts_with("brushx-")
                 && target.name.ends_with("-tests")
             {
                 found.push((target.name, exe));
@@ -238,7 +238,7 @@ fn collect_test_binaries(args: &CollectBinariesArgs) -> Result<()> {
     let binaries = find_test_binaries(&messages)?;
     if binaries.is_empty() {
         anyhow::bail!(
-            "no brush-*-tests binaries in {}",
+            "no brushx-*-tests binaries in {}",
             args.cargo_messages.display()
         );
     }
@@ -270,7 +270,7 @@ fn collect_test_binaries(args: &CollectBinariesArgs) -> Result<()> {
 
 /// Run unit tests (excludes integration test binaries).
 ///
-/// Unit tests are fast tests that don't execute the brush binary.
+/// Unit tests are fast tests that don't execute the brushx binary.
 pub fn run_unit_tests(
     sh: &Shell,
     binary_args: &BinaryArgs,
@@ -305,7 +305,7 @@ pub fn run_unit_tests(
 /// Run all workspace tests (unit + integration).
 ///
 /// This runs all tests in the workspace, including integration tests
-/// that execute the brush binary. With `--wasi`, builds brush for
+/// that execute the brushx binary. With `--wasi`, builds brushx for
 /// wasm32-wasip3 and runs the integration tests under a WASI runtime.
 pub fn run_integration_tests(
     sh: &Shell,
@@ -353,7 +353,7 @@ pub fn run_integration_tests(
     test_result
 }
 
-/// Run the brush integration tests against a wasm32-wasip3 build of brush,
+/// Run the brushx integration tests against a wasm32-wasip3 build of brushx,
 /// executed under a WASI runtime. Builds the wasm module first unless
 /// `--skip-wasi-build` is given, then runs the integration tests via nextest
 /// with the appropriate environment variables populated for the test harness.
@@ -367,15 +367,15 @@ fn run_integration_tests_wasi(
 
     // Build the wasm module unless the caller opts out.
     if !args.skip_wasi_build {
-        eprintln!("Building brush for wasm32-wasip3...");
+        eprintln!("Building brushx for wasm32-wasip3...");
         let mut build_args = vec![
             "build",
             "--target",
             "wasm32-wasip3",
             "-p",
-            "brush-shell",
+            "brushx-shell",
             "--bin",
-            "brush",
+            "brushx",
         ];
         if is_release {
             build_args.push("--release");
@@ -385,7 +385,7 @@ fn run_integration_tests_wasi(
         }
         cmd!(sh, "cargo {build_args...}")
             .run()
-            .context("failed to build brush for wasm32-wasip3")?;
+            .context("failed to build brushx for wasm32-wasip3")?;
     }
 
     // Locate the wasm module that was (or should have been) produced.
@@ -393,10 +393,10 @@ fn run_integration_tests_wasi(
     let wasm_path = find_target_dir()?
         .join("wasm32-wasip3")
         .join(profile_dir)
-        .join("brush.wasm");
+        .join("brushx.wasm");
     let wasm_path = wasm_path.canonicalize().with_context(|| {
         format!(
-            "brush.wasm not found at {} — did the build step succeed?",
+            "brushx.wasm not found at {} — did the build step succeed?",
             wasm_path.display()
         )
     })?;
@@ -404,41 +404,41 @@ fn run_integration_tests_wasi(
     // The `--dir=.::/` flag maps the host root filesystem into the WASI
     // sandbox. This is intentionally permissive for testing — tests create
     // temp dirs and need access to fixtures across the filesystem. This is
-    // NOT a recommended default for production use of brush under WASI.
+    // NOT a recommended default for production use of brushx under WASI.
     // Pre-compile the wasm module to avoid JIT compilation overhead during
     // parallel test execution. Without this, multiple concurrent wasmtime
-    // processes each try to JIT-compile brush.wasm simultaneously, which
+    // processes each try to JIT-compile brushx.wasm simultaneously, which
     // can exceed test timeouts on CI.
-    eprintln!("Pre-compiling brush.wasm...");
+    eprintln!("Pre-compiling brushx.wasm...");
     let cwasm_path = wasm_path.with_extension("cwasm");
     {
         let wasm_arg = wasm_path.display().to_string();
         let cwasm_arg = cwasm_path.display().to_string();
         cmd!(sh, "wasmtime compile {wasm_arg} -o {cwasm_arg}")
             .run()
-            .context("failed to pre-compile brush.wasm with wasmtime")?;
+            .context("failed to pre-compile brushx.wasm with wasmtime")?;
     }
 
     // The default launcher includes --allow-precompiled so wasmtime accepts
     // the AOT-compiled .cwasm module without re-compilation, and
     // `-S inherit-env` so the environment the harness sets for each test
-    // case reaches brush.
+    // case reaches brushx.
     let launcher = args
         .wasi_launcher
         .as_deref()
         .unwrap_or("wasmtime run -S inherit-env --dir=.::/ --allow-precompiled --");
 
-    eprintln!("Running brush integration tests under WASI...");
+    eprintln!("Running brushx integration tests under WASI...");
     eprintln!("  wasm:     {}", cwasm_path.display());
     eprintln!("  launcher: {launcher}");
 
-    let brush_path_str = cwasm_path.display().to_string();
-    let _brush_path = sh.push_env("BRUSH_PATH", &brush_path_str);
-    let _brush_launcher = sh.push_env("BRUSH_LAUNCHER", launcher);
-    let _brush_platform_tags = sh.push_env("BRUSH_PLATFORM_TAGS", "wasi wasm");
+    let brushx_path_str = cwasm_path.display().to_string();
+    let _brushx_path = sh.push_env("BRUSHX_PATH", &brushx_path_str);
+    let _brushx_launcher = sh.push_env("BRUSHX_LAUNCHER", launcher);
+    let _brushx_platform_tags = sh.push_env("BRUSHX_PLATFORM_TAGS", "wasi wasm");
 
-    // Only run the brush integration tests; compat tests require a native binary.
-    let filter = "binary(brush-integration-tests)";
+    // Only run the brushx integration tests; compat tests require a native binary.
+    let filter = "binary(brushx-integration-tests)";
     let test_result = run_nextest(sh, profile, Some(filter), verbose);
 
     // Copy nextest results if requested (even on test failure, so CI can upload them).
@@ -646,17 +646,17 @@ mod tests {
     #[test]
     fn test_find_test_binaries() {
         let messages = [
-            r#"{"reason":"compiler-artifact","target":{"name":"brush-compat-tests","kind":["test"]},"executable":"/t/a"}"#,
+            r#"{"reason":"compiler-artifact","target":{"name":"brushx-compat-tests","kind":["test"]},"executable":"/t/a"}"#,
             r#"{"reason":"compiler-artifact","target":{"name":"pty_startup_tests","kind":["test"]},"executable":"/t/b"}"#,
-            r#"{"reason":"compiler-artifact","target":{"name":"brush-shell","kind":["bin"]},"executable":"/t/c"}"#,
-            r#"{"reason":"compiler-artifact","target":{"name":"brush-core","kind":["lib"]},"executable":null}"#,
+            r#"{"reason":"compiler-artifact","target":{"name":"brushx-shell","kind":["bin"]},"executable":"/t/c"}"#,
+            r#"{"reason":"compiler-artifact","target":{"name":"brushx-core","kind":["lib"]},"executable":null}"#,
             r#"{"reason":"build-finished","success":true}"#,
         ]
         .join("\n");
 
         assert_eq!(
             find_test_binaries(&messages).unwrap(),
-            [("brush-compat-tests".to_owned(), PathBuf::from("/t/a"))]
+            [("brushx-compat-tests".to_owned(), PathBuf::from("/t/a"))]
         );
         assert!(find_test_binaries("not json").is_err());
     }

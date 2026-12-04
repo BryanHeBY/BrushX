@@ -1,4 +1,4 @@
-# Embedding an interactive Brush session
+# Embedding an interactive BrushX session
 
 Construct a shell and input backend as usual. Install a `SessionExtensions`
 handle on `InteractiveShell::with_extensions` to opt in. Create one handle per
@@ -9,14 +9,14 @@ come from the same APIs as in the CLI.
 Start the reference host with `cargo run`.
 
 ```sh
-cargo run -p brush-shell --example interactive_host
+cargo run -p brushx-shell --example interactive_host
 ```
 
 - Type `false` and move left three times. The host changes the prompt to
   `updated>` and enables syntax highlighting during the same read. Press Enter
   to run the command with the draft and cursor still in place.
 - Type `ask '` and press Alt+S. The host receives the original draft, including
-  the single quote. Enter would use Brush's normal multiline validator.
+  the single quote. Enter would use BrushX's normal multiline validator.
 - Run `complete -W 'demo-visible demo-hidden' echo`, then type `echo demo-`
   and press Tab. The provider keeps only the visible candidate.
 - Run `printf 'data\n' | host-copy "two words"`. The example builtin reads
@@ -27,9 +27,9 @@ cargo run -p brush-shell --example interactive_host
 
 ## Starting an embedded shell
 
-Use `brush_shell::invocation::ShellInvocation` to parse argv, including argv[0].
+Use `brushx_shell::invocation::ShellInvocation` to parse argv, including argv[0].
 `parse_with` lets the host handle its own long options, such as `--config`,
-`--help`, and `--version`, before passing the remaining options to Brush.
+`--help`, and `--version`, before passing the remaining options to BrushX.
 The callback sees options only before the first command or script operand and
 does not interpret options inside the command or its positional arguments.
 
@@ -95,7 +95,7 @@ own lifecycles.
 A foreground return can report stopped job IDs and signals that terminated
 waited-for native processes. A stop leaves a managed job that can be resumed
 with `fg`. The native signal list remains empty for an ordinary exit with
-status 130. A successful `exec` replaces Brush, so a recording host should close
+status 130. A successful `exec` replaces BrushX, so a recording host should close
 the record when it observes the process or transport end.
 
 `JobChanged` reports shell-observed job transitions. Use its stable job ID
@@ -118,7 +118,7 @@ configuration version. Send the version used to start delayed work when
 applying its result. Configuration changes clear previous live display data.
 
 - **Prompts.** Providers can supply the left, right, or continuation text. Later
-  supplied fields override earlier fields. Brush still runs `PROMPT_COMMAND`
+  supplied fields override earlier fields. BrushX still runs `PROMPT_COMMAND`
   and expands `PS1` at the normal input boundary and expands `PS2` only when
   needed. Provider output for the current configuration is calculated before
   drawing. Updating `DisplaySettings` adds a final prompt override and can
@@ -245,5 +245,5 @@ Inspect `InputBackend::extension_capabilities` for the active backend.
 
 The live editor does not expose input-area screen coordinates. In byte-oriented
 Readline mode, the adapter omits the selection and reports the cursor in the
-decoded draft. The runtime builtin API belongs to `brush-core` and works
+decoded draft. The runtime builtin API belongs to `brushx-core` and works
 independently of the input backend.

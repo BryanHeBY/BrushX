@@ -3,7 +3,7 @@
         "dockerfile": "./Dockerfile",
         "context": ".",
         "args": {
-            "BRUSH_APT_ROUTE": "${localEnv:BRUSH_APT_ROUTE:official}"
+            "BRUSHX_APT_ROUTE": "${localEnv:BRUSHX_APT_ROUTE:official}"
         }
     },
     "customizations": {

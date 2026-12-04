@@ -1,0 +1,579 @@
+//! Execution support for shell.
+
+use std::io::{BufRead, BufReader, ErrorKind as IoErrorKind, Write as _};
+use std::path::{Path, PathBuf};
+
+use crate::{
+    ExecutionControlFlow, ExecutionParameters, ExecutionResult, ProcessGroupPolicy, SourceInfo,
+    arithmetic::Evaluatable as _, callstack, error, interp::Execute as _, openfiles,
+};
+
+#[derive(Clone, Copy)]
+enum InputMode {
+    CommandString,
+    Script,
+    Source,
+    Startup,
+}
+
+impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
+    /// Returns the default execution parameters for this shell.
+    pub fn default_exec_params(&self) -> ExecutionParameters {
+        let mut params = ExecutionParameters::default();
+
+        params.process_group_policy = if self.options.enable_job_control {
+            ProcessGroupPolicy::NewProcessGroup
+        } else {
+            ProcessGroupPolicy::SameProcessGroup
+        };
+
+        if self.host_owns_terminal {
+            params.with_host_terminal()
+        } else {
+            params
+        }
+    }
+
+    /// Source the given file as a shell script, returning the execution result.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The path to the file to source.
+    /// * `args` - The arguments to pass to the script as positional parameters.
+    /// * `params` - Execution parameters.
+    pub async fn source_script<S: Into<String>, P: AsRef<Path>, I: Iterator<Item = S>>(
+        &mut self,
+        path: P,
+        args: I,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        self.parse_and_execute_script_file(
+            path.as_ref(),
+            args,
+            params,
+            callstack::ScriptCallType::Source,
+        )
+        .await
+    }
+
+    /// Source an already parsed program, as [`Self::source_script`] sources a file: in a
+    /// script's call frame, with `args` as its positional parameters. A library sourced by
+    /// many scripts then needs parsing only once.
+    ///
+    /// Parsing is the caller's job. A parse error never reaches this function, so it is not
+    /// reported as fatal the way [`Self::source_script`] reports one. The program also keeps
+    /// the [`Self::parser_options`] it was parsed with (e.g., extended globbing), so a cache
+    /// of parsed programs should be keyed on them.
+    ///
+    /// # Arguments
+    ///
+    /// * `program` - The parsed program to run.
+    /// * `source_info` - Where the program came from, for its call frame and errors.
+    /// * `args` - The arguments to pass to the script as positional parameters.
+    /// * `params` - Execution parameters.
+    pub async fn source_program<S: Into<String>, I: Iterator<Item = S>>(
+        &mut self,
+        program: &brushx_parser::ast::Program,
+        source_info: &crate::SourceInfo,
+        args: I,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        self.run_in_script_frame(
+            callstack::ScriptCallType::Source,
+            source_info,
+            args,
+            Ok(program),
+            params,
+        )
+        .await
+    }
+
+    /// Parse and execute the given file as a shell script, returning the execution result.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The path to the file to source.
+    /// * `args` - The arguments to pass to the script as positional parameters.
+    /// * `params` - Execution parameters.
+    /// * `call_type` - The type of script call being made.
+    async fn parse_and_execute_script_file<
+        S: Into<String>,
+        P: AsRef<Path>,
+        I: Iterator<Item = S>,
+    >(
+        &mut self,
+        path: P,
+        args: I,
+        params: &ExecutionParameters,
+        call_type: callstack::ScriptCallType,
+    ) -> Result<ExecutionResult, error::Error> {
+        let path = path.as_ref();
+        tracing::debug!("sourcing: {}", path.display());
+
+        let opened_file = self
+            .open_script_file(path, params)
+            .map_err(|err| error::ErrorKind::FailedSourcingFile(path.to_owned(), err))?;
+
+        let source_info = crate::SourceInfo::from(path.to_owned());
+        if matches!(call_type, callstack::ScriptCallType::Source)
+            && !self.options().print_shell_input_lines
+        {
+            let parsed = self.parse(opened_file);
+            return self
+                .run_in_script_frame(call_type, &source_info, args, parsed, params)
+                .await;
+        }
+        let mut shell = self.enter_script(call_type, &source_info, args.map(Into::into));
+        let result = shell
+            .run_input_units(
+                BufReader::new(opened_file),
+                &source_info,
+                params,
+                match call_type {
+                    callstack::ScriptCallType::Run => InputMode::Script,
+                    callstack::ScriptCallType::Source => InputMode::Source,
+                },
+            )
+            .await?;
+        Ok(finish_script_result(result))
+    }
+
+    pub(super) async fn run_startup_file(
+        &mut self,
+        path: &Path,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let file = self
+            .open_script_file(path, params)
+            .map_err(|err| error::ErrorKind::FailedSourcingFile(path.to_owned(), err))?;
+        let source = SourceInfo::from(path.to_owned());
+        let mut shell = self.enter_script(
+            callstack::ScriptCallType::Source,
+            &source,
+            std::iter::empty(),
+        );
+        let result = shell
+            .run_input_units(BufReader::new(file), &source, params, InputMode::Startup)
+            .await?;
+        Ok(finish_script_result(result))
+    }
+
+    fn open_script_file(
+        &self,
+        path: &Path,
+        params: &ExecutionParameters,
+    ) -> std::io::Result<openfiles::OpenFile> {
+        if path.as_os_str().is_empty() {
+            return Err(IoErrorKind::NotFound.into());
+        }
+        let file = self.open_file(std::fs::OpenOptions::new().read(true), path, params)?;
+        if file.is_dir() {
+            return Err(IoErrorKind::IsADirectory.into());
+        }
+        Ok(file)
+    }
+
+    fn open_invoked_script(
+        &self,
+        operand: &Path,
+        params: &ExecutionParameters,
+    ) -> std::io::Result<(PathBuf, openfiles::OpenFile)> {
+        match self.open_script_file(operand, params) {
+            Ok(file) => return Ok((operand.to_owned(), file)),
+            Err(err)
+                if err.kind() == IoErrorKind::NotFound
+                    && operand.file_name() == Some(operand.as_os_str()) => {}
+            Err(err) => return Err(err),
+        }
+
+        if let Some(path) = self.env_str("PATH") {
+            for dir in crate::sys::fs::split_paths(path.as_ref()) {
+                let candidate = dir.join(operand);
+                if let Ok(file) = self.open_script_file(&candidate, params) {
+                    return Ok((candidate, file));
+                }
+            }
+        }
+        Err(IoErrorKind::NotFound.into())
+    }
+
+    /// Runs a script's program in a new call frame for the script, as every way of running
+    /// a script file or a parsed program as a script does: enters the frame, runs the
+    /// program (or reports why it failed to parse), reports any error, and ends the
+    /// script's `return` at the script's boundary.
+    ///
+    /// # Arguments
+    ///
+    /// * `call_type` - The type of script call being made.
+    /// * `source_info` - Where the script came from, for its call frame and errors.
+    /// * `args` - The arguments to pass to the script as positional parameters.
+    /// * `parse_result` - The script's parsed program, or the error parsing it failed with.
+    /// * `params` - Execution parameters.
+    async fn run_in_script_frame<
+        S: Into<String>,
+        I: Iterator<Item = S>,
+        P: std::borrow::Borrow<brushx_parser::ast::Program>,
+    >(
+        &mut self,
+        call_type: callstack::ScriptCallType,
+        source_info: &crate::SourceInfo,
+        args: I,
+        parse_result: Result<P, brushx_parser::ParseError>,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let result = self
+            .enter_script(call_type, source_info, args.map(Into::into))
+            .run_parsed_result(parse_result, source_info, params)
+            .await?;
+
+        Ok(finish_script_result(result))
+    }
+
+    /// Echoes input read by the shell to standard error when verbose mode is on.
+    pub fn echo_shell_input(
+        &self,
+        text: &str,
+        params: &ExecutionParameters,
+    ) -> std::io::Result<()> {
+        if self.options().print_shell_input_lines && !text.is_empty() {
+            let mut stderr = params.stderr(self);
+            stderr.write_all(text.as_bytes())?;
+            if !text.ends_with('\n') {
+                stderr.write_all(b"\n")?;
+            }
+            stderr.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Reads complete command units from an invocation's file or command string.
+    async fn run_input_units(
+        &mut self,
+        mut reader: impl BufRead,
+        source: &SourceInfo,
+        params: &ExecutionParameters,
+        mode: InputMode,
+    ) -> Result<ExecutionResult, error::Error> {
+        let mut input = String::new();
+        let mut result = ExecutionResult::new(self.last_exit_status());
+        let mut lines = 0;
+        loop {
+            let offset = input.len();
+            let eof = reader.read_line(&mut input)? == 0;
+            if eof && input.is_empty() {
+                break;
+            }
+            if !eof {
+                self.echo_shell_input(input.get(offset..).unwrap_or_default(), params)?;
+                lines += 1;
+            }
+            let Some(parsed) = (if eof {
+                Some(self.parse_string(input.as_str()))
+            } else {
+                self.parse_input_unit(&input)
+            }) else {
+                continue;
+            };
+
+            // A blank line is an input unit for -t but does not change $?'s value.
+            if !parsed
+                .as_ref()
+                .is_ok_and(|program| program.complete_commands.is_empty())
+            {
+                let location = self.call_stack().current_frame().map_or_else(
+                    || source.clone(),
+                    |frame| {
+                        let mut location = frame.adjusted_source_info();
+                        location.source.clone_from(&source.source);
+                        location
+                    },
+                );
+                let startup_syntax_error = matches!(mode, InputMode::Startup) && parsed.is_err();
+                result = self.run_parsed_result(parsed, &location, params).await?;
+                if startup_syntax_error {
+                    result.next_control_flow = ExecutionControlFlow::Normal;
+                    break;
+                }
+            }
+            if !result.is_normal_flow()
+                || eof
+                || (matches!(mode, InputMode::Script) && self.options().exit_after_one_command)
+            {
+                break;
+            }
+            self.call_stack.increment_current_line_offset(lines);
+            input.clear();
+            lines = 0;
+        }
+        Ok(result)
+    }
+
+    /// Executes the given string as a shell program, returning the resulting exit status.
+    ///
+    /// # Arguments
+    ///
+    /// * `command` - The command to execute.
+    /// * `source_info` - Information about the source of the command text.
+    /// * `params` - Execution parameters.
+    pub async fn run_string<S: Into<String>>(
+        &mut self,
+        command: S,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let parse_result = self.parse_string(command);
+        self.run_parsed_result(parse_result, source_info, params)
+            .await
+    }
+
+    /// Accepts an explicitly asynchronous submission. The parsed program runs
+    /// in its own shell job, and the returned status indicates submission.
+    /// The job's final status is reported separately.
+    pub async fn run_async_string(
+        &mut self,
+        command: String,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let parsed = match self.parse_string(command.clone()) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return self
+                    .run_parsed_result(
+                        Err::<brushx_parser::ast::Program, _>(error),
+                        source_info,
+                        params,
+                    )
+                    .await;
+            }
+        };
+        let show_job = self.options().interactive && !self.is_subshell();
+        let mut stderr = params.stderr(self);
+        let job = crate::interp::spawn_async_command(parsed, command, self, params);
+        if show_job {
+            let job = job.to_pid_style_string();
+            writeln!(stderr, "{job}")?;
+        }
+        self.set_last_exit_status(0);
+        Ok(ExecutionResult::success())
+    }
+
+    /// Executes the given command, provided to a shell executable on the command
+    /// line (i.e., via `-c`).
+    ///
+    /// It is expected that the shell will not be used for any further execution
+    /// after this command; this function will perform any necessary shell exit
+    /// handling.
+    ///
+    /// # Arguments
+    ///
+    /// * `command` - The command to execute.
+    pub async fn run_dash_c_command<S: Into<String>>(
+        &mut self,
+        command: S,
+    ) -> Result<ExecutionResult, error::Error> {
+        self.start_command_string_mode();
+
+        // Execute the command string.
+        let params = self.default_exec_params();
+        let source_info = SourceInfo::from("-c");
+        let command = command.into();
+        let result = self
+            .run_input_units(
+                command.as_bytes(),
+                &source_info,
+                &params,
+                InputMode::CommandString,
+            )
+            .await;
+        self.end_command_string_mode()?;
+        let mut result = result.or_else(finish_interrupt)?;
+
+        // Give the shell a chance to run on-exit tasks. An `exit` there sets the shell's
+        // status; a failure there doesn't change the command's outcome.
+        if let Ok(Some(status)) = self.run_exit_trap().await {
+            result.exit_code = status.into();
+        }
+
+        Ok(result)
+    }
+
+    /// Executes the given script file, returning the resulting exit status.
+    ///
+    /// It is expected that the shell will not be used for any further execution
+    /// after this command; this function will perform any necessary shell exit
+    /// handling.
+    ///
+    /// # Arguments
+    ///
+    /// * `script_path` - The path to the script file to execute.
+    /// * `args` - The arguments to pass to the script as positional parameters.
+    pub async fn run_script<S: Into<String>, P: AsRef<Path>, I: Iterator<Item = S>>(
+        &mut self,
+        script_path: P,
+        args: I,
+    ) -> Result<ExecutionResult, error::Error> {
+        let params = self.default_exec_params();
+        let mut result = self
+            .parse_and_execute_script_file(
+                script_path.as_ref(),
+                args,
+                &params,
+                callstack::ScriptCallType::Run,
+            )
+            .await
+            .or_else(finish_interrupt)?;
+
+        // Give the shell a chance to run on-exit tasks. An `exit` there sets the shell's
+        // status; a failure there doesn't change the script's outcome.
+        if let Ok(Some(status)) = self.run_exit_trap().await {
+            result.exit_code = status.into();
+        }
+
+        Ok(result)
+    }
+
+    /// Runs a shell invocation's script operand. A basename missing from the working
+    /// directory is searched for in PATH. The resolved file is retained as the source
+    /// location, while the original operand supplies `$0`.
+    ///
+    /// Missing scripts return 127, and a direct operand that cannot be opened or is a
+    /// binary file returns 126. With errexit, opening or reading the script fails
+    /// with status 1. This entry point performs shell exit handling.
+    pub async fn run_invoked_script<S: Into<String>>(
+        &mut self,
+        operand: &Path,
+        args: impl IntoIterator<Item = S>,
+    ) -> Result<ExecutionResult, error::Error> {
+        let params = self.default_exec_params();
+        let mut result = match self.open_invoked_script(operand, &params) {
+            Ok((path, file)) => {
+                let mut reader = BufReader::new(file);
+                let binary = reader
+                    .fill_buf()?
+                    .iter()
+                    .take_while(|&&byte| byte != b'\n')
+                    .any(|&byte| byte == 0);
+                if binary {
+                    writeln!(
+                        params.stderr(self),
+                        "{}: cannot execute binary file",
+                        path.display()
+                    )?;
+                    self.script_open_failure(crate::ExecutionExitCode::CannotExecute)
+                } else {
+                    let source_info = SourceInfo::from(path);
+                    let mut shell = self.enter_script(
+                        callstack::ScriptCallType::Run,
+                        &source_info,
+                        args.into_iter().map(Into::into),
+                    );
+                    shell
+                        .call_stack
+                        .set_invoked_script_name(operand.to_string_lossy().into_owned());
+                    finish_script_result(
+                        shell
+                            .run_input_units(reader, &source_info, &params, InputMode::Script)
+                            .await
+                            .or_else(finish_interrupt)?,
+                    )
+                }
+            }
+            Err(err) => {
+                let exit = if err.kind() == IoErrorKind::NotFound {
+                    crate::ExecutionExitCode::NotFound
+                } else {
+                    crate::ExecutionExitCode::CannotExecute
+                };
+                let reason = error::ErrorKind::FailedSourcingFile(operand.to_owned(), err).into();
+                let _ = self.display_error(&mut params.stderr(self), &reason);
+                self.script_open_failure(exit)
+            }
+        };
+        self.set_last_exit_status(result.exit_code.into());
+        if let Ok(Some(status)) = self.run_exit_trap().await {
+            result.exit_code = status.into();
+        }
+        Ok(result)
+    }
+
+    fn script_open_failure(&self, status: crate::ExecutionExitCode) -> ExecutionResult {
+        if self.options().exit_on_nonzero_command_exit {
+            ExecutionResult::general_error()
+        } else {
+            status.into()
+        }
+    }
+
+    pub(crate) async fn run_parsed_result<P: std::borrow::Borrow<brushx_parser::ast::Program>>(
+        &mut self,
+        parse_result: Result<P, brushx_parser::ParseError>,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        // If parsing succeeded, run the program. If there's a parse error, it's fatal (per spec).
+        let result = match parse_result {
+            Ok(prog) => prog.borrow().execute(self, params).await,
+            Err(parse_err) => Err(error::Error::from(error::ErrorKind::ParseError(
+                parse_err,
+                source_info.clone(),
+            ))
+            .into_fatal()),
+        };
+
+        // Report any errors.
+        match result {
+            Ok(result) => Ok(result),
+            Err(err) if err.is_interrupted() => Err(err),
+            Err(err) => {
+                let _ = self.display_error(&mut params.stderr(self), &err);
+
+                let result = err.into_result(self);
+                self.set_last_exit_status(result.exit_code.into());
+
+                Ok(result)
+            }
+        }
+    }
+
+    /// Executes the given parsed shell program, returning the resulting exit status.
+    ///
+    /// # Arguments
+    ///
+    /// * `program` - The program to execute.
+    /// * `params` - Execution parameters.
+    pub async fn run_program(
+        &mut self,
+        program: brushx_parser::ast::Program,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        program.execute(self, params).await
+    }
+
+    /// Evaluate the given arithmetic expression, returning the result.
+    pub fn eval_arithmetic(
+        &mut self,
+        expr: &brushx_parser::ast::ArithmeticExpr,
+    ) -> Result<i64, error::Error> {
+        Ok(expr.eval(self)?)
+    }
+}
+
+fn finish_interrupt(error: error::Error) -> Result<ExecutionResult, error::Error> {
+    if error.is_interrupted() {
+        Ok(crate::ExecutionExitCode::Interrupted.into())
+    } else {
+        Err(error)
+    }
+}
+
+const fn finish_script_result(mut result: ExecutionResult) -> ExecutionResult {
+    // A return has been used up at the script's boundary.
+    if matches!(
+        result.next_control_flow,
+        ExecutionControlFlow::ReturnFromFunctionOrScript
+    ) {
+        result.next_control_flow = ExecutionControlFlow::Normal;
+    }
+    result
+}

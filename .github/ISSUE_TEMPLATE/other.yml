@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        If your issue is a **feature request**, please use the [Feature Request](https://github.com/reubeno/brush/issues/new?template=feature-request.yml) template instead. If it's about **brush behaving differently from bash** or another compatibility issue, please use the [Compatibility Bug Report](https://github.com/reubeno/brush/issues/new?template=compatibility-bug.yml) template instead.
+        Use the [Feature Request](https://github.com/BryanHeBY/BrushX/issues/new?template=feature-request.yml) template to suggest an enhancement. Use the [Compatibility Bug Report](https://github.com/BryanHeBY/BrushX/issues/new?template=compatibility-bug.yml) template when BrushX behaves differently from Bash.
 
-        For general questions or discussion, consider using [GitHub Discussions](https://github.com/reubeno/brush/discussions).
+        For setup and usage, see the [BrushX documentation](https://github.com/BryanHeBY/BrushX/tree/main/docs).
 
   - type: textarea
     id: description

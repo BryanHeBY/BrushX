@@ -1,0 +1,34 @@
+[package]
+name = "brushx"
+description = "BrushX, a Bash-compatible shell written in Rust and built for embedding"
+version = "0.5.0"
+authors.workspace = true
+categories.workspace = true
+edition.workspace = true
+keywords.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+# Application tier; see docs/reference/msrv-policy.md.
+rust-version = "1.95.0"
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/brushx-shell-v{ version }/brushx-{ target }{ archive-suffix }"
+
+[[bin]]
+name = "brushx"
+path = "src/main.rs"
+bench = false
+
+[features]
+default = ["brushx-shell/default"]
+basic = ["brushx-shell/basic"]
+minimal = ["brushx-shell/minimal"]
+reedline = ["brushx-shell/reedline"]
+experimental = ["brushx-shell/experimental"]
+
+[lints]
+workspace = true
+
+[dependencies]
+brushx-shell = { version = "^0.5.0", path = "../brushx-shell", default-features = false }

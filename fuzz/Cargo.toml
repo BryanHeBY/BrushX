@@ -1,6 +1,6 @@
 [package]
-name = "brush-fuzz"
-description = "Fuzz tests for brush"
+name = "brushx-fuzz"
+description = "Fuzz tests for BrushX"
 publish = false
 version = "0.2.2"
 authors.workspace = true
@@ -25,15 +25,15 @@ assert_cmd = "2.2.0"
 libfuzzer-sys = "0.4"
 tokio = { version = "1.52.3", features = ["rt"] }
 
-[dependencies.brush-core]
-path = "../brush-core"
+[dependencies.brushx-core]
+path = "../brushx-core"
 
-[dependencies.brush-parser]
-path = "../brush-parser"
+[dependencies.brushx-parser]
+path = "../brushx-parser"
 features = ["arbitrary"]
 
-[dependencies.brush-interactive]
-path = "../brush-interactive"
+[dependencies.brushx-interactive]
+path = "../brushx-interactive"
 features = ["highlighting"]
 
 [[bin]]

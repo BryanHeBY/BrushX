@@ -6,6 +6,12 @@ on:
   pull_request:
     paths:
       - ".devcontainer/**"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the main-branch devcontainer to GitHub Container Registry
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -20,35 +26,24 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-      packages: read
     steps:
       - name: Checkout sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Login to GitHub Container Registry
-        if: github.repository == 'reubeno/brush'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Pre-build dev container image
         env:
-          BRUSH_APT_ROUTE: ${{ github.repository == 'BryanHeBY/brush' && runner.arch == 'X64' && 'azure' || 'official' }}
+          BRUSHX_APT_ROUTE: ${{ github.repository == 'BryanHeBY/BrushX' && runner.arch == 'X64' && 'azure' || 'official' }}
         uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3.1900000450
         with:
-          imageName: ghcr.io/reubeno/brush/devcontainer
+          imageName: ghcr.io/bryanheby/brushx/devcontainer
           imageTag: latest
-          cacheFrom: ${{ github.repository == 'reubeno/brush' && 'ghcr.io/reubeno/brush/devcontainer' || '' }}
-          # An empty cacheFrom defaults to imageName in devcontainers/ci.
-          noCache: ${{ github.repository != 'reubeno/brush' }}
+          noCache: true
           push: never
 
   build_and_publish:
-    if: github.repository == 'reubeno/brush'
+    if: github.repository == 'BryanHeBY/BrushX' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
     name: "Build and publish devcontainer"
     runs-on: ubuntu-26.04
     permissions:
@@ -68,11 +63,13 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Pre-build dev container image
+        env:
+          BRUSHX_APT_ROUTE: ${{ runner.arch == 'X64' && 'azure' || 'official' }}
         uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3.1900000450
         with:
-          imageName: ghcr.io/reubeno/brush/devcontainer
+          imageName: ghcr.io/bryanheby/brushx/devcontainer
           imageTag: latest
-          cacheFrom: ghcr.io/reubeno/brush/devcontainer
+          cacheFrom: ghcr.io/bryanheby/brushx/devcontainer
           push: filter
           refFilterForPush: refs/heads/main
-          eventFilterForPush: push
+          eventFilterForPush: workflow_dispatch

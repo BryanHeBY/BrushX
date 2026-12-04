@@ -1,6 +1,6 @@
-# Agent Development Guide for `brush`
+# Agent Development Guide for BrushX
 
-This guide helps AI agents work efficiently on the `brush` codebase by providing essential context about architecture, patterns, and development workflows.
+This guide helps AI agents work on BrushX by providing context about its architecture, patterns, and development workflows.
 
 ## Required: Independent Implementation
 
@@ -10,7 +10,7 @@ It is the canonical policy for contributors and all agents, including delegated
 agents and their tools. Use Bash as a black-box behavioral oracle, not as
 implementation source material. If you encounter Bash implementation material,
 stop implementation and disclose the exposure; do not translate, summarize, or
-rewrite it into brush. Disclose this to the human contributor to clarify how
+rewrite it into BrushX. Disclose this to the human contributor to clarify how
 to proceed.
 
 ## 1. Architecture Overview & Navigation
@@ -18,9 +18,9 @@ to proceed.
 ### Architecture
 
 [docs/explanation/architecture.md](docs/explanation/architecture.md) is the definition of
-brush's architecture: its crates, how they depend on each other, how `brush-core` is
+BrushX's architecture: its crates, how they depend on each other, how `brushx-core` is
 structured, and the layering principles that decide which crate code belongs in (e.g.
-what `brush-core` owns vs. the interactive front end). Read it before adding a crate,
+what `brushx-core` owns vs. the interactive front end). Read it before adding a crate,
 moving code between crates, or changing a public API's shape, and keep it up to date when
 the architecture changes.
 
@@ -28,22 +28,22 @@ the architecture changes.
 
 **Critical files to understand first:**
 
-- `brush-core/src/shell.rs` - Main `Shell` struct and creation logic
-- `brush-core/src/lib.rs` - Public API exports
-- `brush-shell/src/main.rs` - CLI application entry point
+- `brushx-core/src/shell.rs` - Main `Shell` struct and creation logic
+- `brushx-core/src/lib.rs` - Public API exports
+- `brushx-shell/src/main.rs` - CLI application entry point
 
 **Architecture patterns:**
 
 - Shell instances are created via `Shell::builder()`
 - The project uses builder patterns for type-safe configuration
-- Platform-specific code in `brush-core` MUST live under the `sys` module
+- Platform-specific code in `brushx-core` MUST live under the `sys` module
 - Follows Rust 2024 edition standards
 
 ### Module Dependencies
 
 ```text
-brush-shell → brush-interactive ─────────────────────────→ brush-core → brush-parser
-            ↘ brush-builtins → brush-winnow-args-adapter ↗
+brushx-shell → brushx-interactive ─────────────────────────→ brushx-core → brushx-parser
+             ↘ brushx-builtins → brushx-winnow-args-adapter ↗
 ```
 
 ## 2. Testing Strategy
@@ -99,7 +99,7 @@ For finer-grained control:
 
 ##### Outer Loop (Comprehensive Testing)  
 
-1. **Compatibility tests**: `cargo test --test brush-compat-tests` - Bash compatibility validation
+1. **Compatibility tests**: `cargo test --test brushx-compat-tests` - Bash compatibility validation
 2. **Full workspace tests**: `cargo test --workspace` - Complete test suite
 
 #### Pre-Finish Quality Validation
@@ -112,7 +112,7 @@ cargo xtask ci full
 
 **Manual approach:** Before considering work complete, run these validation steps:
 
-- **Compatibility tests**: `cargo test --test brush-compat-tests`
+- **Compatibility tests**: `cargo test --test brushx-compat-tests`
 - **Linting**: `cargo clippy`
 - **Formatting**: `cargo fmt --check`
 - **Pre-commit hooks** (spelling, links, workflows, dependency audit, structural lints): `cargo xtask check hooks` (needs `prek`)
@@ -139,7 +139,7 @@ cargo xtask ci full
 **Pro tip**: For specific compatibility test cases, use:
 
 ```bash
-cargo test --test brush-compat-tests -- '<name of test case>'
+cargo test --test brushx-compat-tests -- '<name of test case>'
 ```
 
 **Fast iteration strategies:**
@@ -168,7 +168,7 @@ cargo test --test brush-compat-tests -- '<name of test case>'
 - Unit tests: In `src/` files with `#[cfg(test)]`
 - Integration tests: In `tests/` directories
 - Examples: In `examples/` directories (must be runnable)
-- Shell script tests: YAML-based test cases in `brush-shell/tests/cases/`
+- Shell script tests: YAML-based test cases in `brushx-shell/tests/cases/`
 
 ### Performance Testing
 
@@ -202,7 +202,7 @@ cargo test --test brush-compat-tests -- '<name of test case>'
   workflow. Include migration guidance in the same contribution, following the
   [authoring policy](docs/reference/migrations.md#maintaining-guides).
 
-**`#[non_exhaustive]` in `brush-parser`:**
+**`#[non_exhaustive]` in `brushx-parser`:**
 
 - Its error enums are `#[non_exhaustive]`, so a new error variant isn't a breaking change.
 - Its AST types (the `ast` and `word` modules) stay exhaustive, struct-like variants included (e.g.
@@ -211,10 +211,10 @@ cargo test --test brush-compat-tests -- '<name of test case>'
 
 ### Dependency Impact
 
-When changing public APIs in `brush-core` (see section 3 for breaking change policy):
+When changing public APIs in `brushx-core` (see section 3 for breaking change policy):
 
-1. Check `brush-shell/src/main.rs` for struct initialization sites
-2. Check `brush-interactive/` for any usage
+1. Check `brushx-shell/src/main.rs` for struct initialization sites
+2. Check `brushx-interactive/` for any usage
 
 ## 4. Documentation & Examples Standards
 
@@ -237,7 +237,7 @@ When changing public APIs in `brush-core` (see section 3 for breaking change pol
 
 Examples should:
 
-- Be self-contained and runnable with `cargo run --package brush-core --example <name>`
+- Be self-contained and runnable with `cargo run --package brushx-core --example <name>`
 - Include comprehensive error handling
 - Demonstrate both basic and advanced usage patterns
 - Include output examples in comments when helpful
@@ -336,7 +336,7 @@ Assisted-by: Mistral Vibe:mistral-medium-3.5
 
 ## Quick Reference Checklist
 
-When making changes to brush:
+When making changes to BrushX:
 
 ### Before Starting
 

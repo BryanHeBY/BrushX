@@ -1,7 +1,9 @@
 # Crate API migrations
 
-Migration guides describe required edits for consumers of brush's public Rust
-APIs. Each crate's `MIGRATIONS.md` is a compact index linking to detailed
+Migration guides describe required edits for consumers of BrushX's public Rust
+APIs. For the executable, shell configuration, and Cargo package renames, see
+[Moving from Brush to BrushX](../how-to/migrate-from-brush.md).
+Each crate's `MIGRATIONS.md` is a compact index linking to detailed
 transition documents under `migrations/`. The index and transitions ship with
 that package; the current transition appears in rustdoc under `docs::migrations`,
 linked from the crate root.
@@ -10,11 +12,12 @@ transitions; the aggregate shell changelog is not a crate version map.
 
 | Crate | Guide |
 |---|---|
-| `brush-parser` | [API migration guide](../../brush-parser/MIGRATIONS.md) |
-| `brush-core` | [API migration guide](../../brush-core/MIGRATIONS.md) |
+| `brushx-parser` | [API migration guide](../../brushx-parser/MIGRATIONS.md) |
+| `brushx-core` | [API migration guide](../../brushx-core/MIGRATIONS.md) |
 
 Each transition links to the API documentation for its specific published
-baseline; those historical links should not be updated to newer versions.
+baseline. The initial BrushX guides use published upstream Brush baselines.
+Historical transitions keep their original baseline links and package names.
 
 Use the resolved crate versions and sources from Cargo metadata and `Cargo.lock`,
 not just the shell release version or your dependency's version requirement.
@@ -92,9 +95,9 @@ guide, build the crate documentation with warnings denied and check that the
 index and transition are included in its package:
 
 ```bash
-RUSTDOCFLAGS="-Dwarnings" cargo doc -p brush-parser --no-deps
-cargo test -p brush-parser --doc
-cargo package -p brush-parser --list --allow-dirty
+RUSTDOCFLAGS="-Dwarnings" cargo doc -p brushx-parser --no-deps
+cargo test -p brushx-parser --doc
+cargo package -p brushx-parser --list --allow-dirty
 ```
 
 Replace the package name with the affected crate. Repeat documentation and

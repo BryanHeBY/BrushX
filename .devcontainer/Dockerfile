@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG BRUSH_APT_ROUTE=official
+ARG BRUSHX_APT_ROUTE=official
 
 FROM ubuntu:latest AS apt-official
 
@@ -11,15 +11,15 @@ COPY --from=trusted-certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-c
 RUN test "$(dpkg --print-architecture)" = amd64 && \
     grep -E '^[[:space:]]*URIs:' /etc/apt/sources.list.d/ubuntu.sources && \
     sed -i -E '/^[[:space:]]*URIs:/ { :again; s#(^|[[:space:]]|URIs:)https?://(archive|security)[.]ubuntu[.]com/ubuntu/?([[:space:]]|$)#\1https://azure.archive.ubuntu.com/ubuntu\3#; t again; }' /etc/apt/sources.list.d/ubuntu.sources && \
-    apt-get --print-uris update > /tmp/brush-apt-uris && \
-    ! grep -Eq 'https?://(archive|security)[.]ubuntu[.]com/' /tmp/brush-apt-uris && \
-    grep -E 'https://azure[.]archive[.]ubuntu[.]com/ubuntu/dists/[^/[:space:]]+-security/' /tmp/brush-apt-uris && \
-    rm -f /tmp/brush-apt-uris && \
+    apt-get --print-uris update > /tmp/brushx-apt-uris && \
+    ! grep -Eq 'https?://(archive|security)[.]ubuntu[.]com/' /tmp/brushx-apt-uris && \
+    grep -E 'https://azure[.]archive[.]ubuntu[.]com/ubuntu/dists/[^/[:space:]]+-security/' /tmp/brushx-apt-uris && \
+    rm -f /tmp/brushx-apt-uris && \
     printf '%s\n' 'Acquire::Retries "3";' 'Acquire::https::Timeout "10";' 'APT::Update::Error-Mode "any";' > /etc/apt/apt.conf.d/80brush-network && \
     apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt update && \
     apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt install -y --no-install-recommends ca-certificates
 
-FROM apt-${BRUSH_APT_ROUTE} AS development
+FROM apt-${BRUSHX_APT_ROUTE} AS development
 
 ARG USERNAME=devel
 ARG USER_UID=1000

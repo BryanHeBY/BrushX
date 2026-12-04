@@ -1,5 +1,5 @@
 <!-- omit in toc -->
-# Contributing to brush
+# Contributing to BrushX
 
 First off, thanks for taking the time to contribute! ❤️
 
@@ -30,7 +30,7 @@ All types of contributions are encouraged and valued. See the [Table of Contents
 ## Code of Conduct
 
 This project and everyone participating in it is governed by the
-[brush Code of Conduct](CODE_OF_CONDUCT.md).
+[BrushX Code of Conduct](CODE_OF_CONDUCT.md).
 By participating, you are expected to uphold this code. Please report unacceptable behavior
 to project admins.
 
@@ -38,11 +38,11 @@ to project admins.
 
 > If you want to ask a question, we assume that you have read the available [Documentation](docs).
 
-Before you ask a question, it is best to search for existing [Issues](https://github.com/reubeno/brush/issues) that might help you. In case you have found a suitable issue and still need clarification, you can write your question in this issue. It is also advisable to search the internet for answers first.
+Before you ask a question, it is best to search for existing [Issues](https://github.com/BryanHeBY/BrushX/issues) that might help you. In case you have found a suitable issue and still need clarification, you can write your question in this issue. It is also advisable to search the internet for answers first.
 
 If you then still feel the need to ask a question and need clarification, we recommend the following:
 
-- Open an [Issue](https://github.com/reubeno/brush/issues/new).
+- Open an [Issue](https://github.com/BryanHeBY/BrushX/issues/new).
 - Provide as much context as you can about what you're running into.
 - Provide project and platform versions, depending on what seems relevant.
 
@@ -60,25 +60,26 @@ We will then take care of the issue as soon as possible.
 
 ### Independent Implementation and Provenance
 
-Brush is independently implemented. Matching Bash's observable behavior is a
-project goal; deriving brush's implementation from Bash's implementation is not
-an acceptable way to achieve it.
+BrushX is a fork of [Brush](https://github.com/reubeno/brush) and inherits its
+independent-implementation policy. Matching Bash's observable behavior is a
+project goal. Use public specifications, documentation, and black-box tests
+for compatibility work.
 
 #### Implementation boundaries
 
 - **Do not copy, translate, port, or adapt Bash implementation material into
-  brush.** This includes code, comments, implementation-specific tables, and
+  BrushX.** This includes code, comments, implementation-specific tables, and
   upstream tests from its code base. Changing languages, identifiers,
   formatting, or structure, removing notices, or adding attribution does not
   establish independent provenance or grant permission to use the material
-  under brush's license.
+  under BrushX's license.
 - **Do not inspect or retrieve Bash source implementation material for
   implementation guidance.** This includes mirrors, patches, source excerpts in
   issues or articles, and source packages installed locally. Do not ask another
   person or agent to inspect it on your behalf.
 - **Do not route that material through an intermediary.** AI-generated
   translations, pseudocode, and implementation summaries derived from
-  Bash source are not independent inputs to a brush implementation.
+  Bash source are not independent inputs to a BrushX implementation.
 - **Apply the same licensing discipline to other third-party material.**
   Identify the source, license, and required notices before including it. If
   the terms do not permit the proposed inclusion, or the provenance is unclear,
@@ -89,13 +90,13 @@ an acceptable way to achieve it.
 Use documented interfaces, specifications, and independently written behavioral
 reproductions. It's useful to run an installed Bash executable as a black-box
 oracle; we've implemented a testing framework that simplifies passing original
-input scripts through both Bash and brush and compare stdout, stderr, exit
+input scripts through both Bash and BrushX and compare stdout, stderr, exit
 status, filesystem effects, etc. We strongly encourage adding original compat
-cases under `brush-shell/tests/cases/`.
+cases under `brushx-shell/tests/cases/`.
 
 Our build and CI processes clone and run third-party test suites without
 importing their sources into this repository. Use them as external tests,
-not as source material or implementation guidance for brush.
+not as source material or implementation guidance for BrushX.
 
 ### AI Policy
 
@@ -121,7 +122,7 @@ A good bug report shouldn't leave others needing to chase you up for more inform
 
 - Make sure that you are using the latest version.
 - Determine if your bug is really a bug and not an error on your side e.g. using incompatible environment components/versions (Make sure that you have read the [documentation](docs). If you are looking for support, you might want to check [this section](#i-have-a-question)).
-- To see if other users have experienced (and potentially already solved) the same issue you are having, check if there is not already a bug report existing for your bug or error in the [bug tracker](https://github.com/reubeno/brush/issues?q=label%3Abug).
+- To see if other users have experienced (and potentially already solved) the same issue you are having, check if there is not already a bug report existing for your bug or error in the [bug tracker](https://github.com/BryanHeBY/BrushX/issues?q=label%3Abug).
 - Also make sure to search the internet (including Stack Overflow) to see if users outside of the GitHub community have discussed the issue.
 - Collect information about the bug:
   - Stack trace (Traceback)
@@ -135,7 +136,7 @@ A good bug report shouldn't leave others needing to chase you up for more inform
 
 We use GitHub issues to track bugs and errors. If you run into an issue with the project:
 
-- Open an [Issue](https://github.com/reubeno/brush/issues/new).
+- Open an [Issue](https://github.com/BryanHeBY/BrushX/issues/new).
 - Explain the behavior you would expect and the actual behavior.
 - Please provide as much context as possible and describe the *reproduction steps* that someone else can follow to recreate the issue on their own. This usually includes your code. For good bug reports you should isolate the problem and create a reduced test case.
 - Provide the information you collected in the previous section.
@@ -149,35 +150,35 @@ Once it's filed:
 
 ### Suggesting Enhancements
 
-This section guides you through submitting an enhancement suggestion for brush, **including completely new features and minor improvements to existing functionality**. Following these guidelines will help maintainers and the community to understand your suggestion and find related suggestions.
+This section guides you through submitting an enhancement suggestion for BrushX, **including completely new features and minor improvements to existing functionality**. Following these guidelines will help maintainers and the community to understand your suggestion and find related suggestions.
 
 <!-- omit in toc -->
 #### Before Submitting an Enhancement
 
 - Make sure that you are using the latest version.
 - Read the [documentation](docs) carefully and find out if the functionality is already covered, maybe by an individual configuration.
-- Perform a [search](https://github.com/reubeno/brush/issues) to see if the enhancement has already been suggested. If it has, add a comment to the existing issue instead of opening a new one.
+- Perform a [search](https://github.com/BryanHeBY/BrushX/issues) to see if the enhancement has already been suggested. If it has, add a comment to the existing issue instead of opening a new one.
 - Find out whether your idea fits with the scope and aims of the project. It's up to you to make a strong case to convince the project's developers of the merits of this feature. Keep in mind that we want features that will be useful to the majority of our users and not just a small subset. If you're just targeting a minority of users, consider writing an add-on/plugin library.
 
 <!-- omit in toc -->
 #### How Do I Submit a Good Enhancement Suggestion?
 
-Enhancement suggestions are tracked as [GitHub issues](https://github.com/reubeno/brush/issues).
+Enhancement suggestions are tracked as [GitHub issues](https://github.com/BryanHeBY/BrushX/issues).
 
 - Use a **clear and descriptive title** for the issue to identify the suggestion.
 - Provide a **step-by-step description of the suggested enhancement** in as many details as possible.
 - **Describe the current behavior** and **explain which behavior you expected to see instead** and why. At this point you can also tell which alternatives do not work for you.
-- **Explain why this enhancement would be useful** to most brush users. You may also want to point out the other projects that solved it better and which could serve as inspiration.
+- **Explain why this enhancement would be useful** to most BrushX users. You may also want to point out the other projects that solved it better and which could serve as inspiration.
 
 ### Your First Code Contribution
 We're excited to see your first contribution! We don't bite, so we'd much rather you publish something  than not. If you submit your PR as a draft we're happy to give it a quick scan and provide some early input. Once the PR is marked "ready for review" we'll look through it more carefully.
 
 ### Development Setup and Checks
-Building brush needs nothing but [rustup](https://rustup.rs/). `rust-toolchain.toml`
+Building BrushX needs nothing but [rustup](https://rustup.rs/). `rust-toolchain.toml`
 pins the exact toolchain, along with the `rustfmt` and `clippy` components, and
 rustup installs it automatically the first time you run `cargo` in the repository,
 so a fresh clone is ready to go after `cargo build`; there is no submodule to
-initialize. The Reedline fork is the in-tree `brush-reedline` package, excluded
+initialize. The Reedline fork is the in-tree `brushx-reedline` package, excluded
 from the workspace so it can be published independently. The pin keeps formatting and
 lint results identical between your machine and CI; Dependabot bumps it as new
 Rust releases ship.

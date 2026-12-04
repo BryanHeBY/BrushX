@@ -23,11 +23,11 @@ env:
   #
   # NIGHTLY PIN (temporary): this is nightly-2026-10-31 (rustc 92b5b8c87,
   # 2026-10-29) rather than floating `nightly`. The next nightly,
-  # nightly-2026-11-01 (rustc f9ceb4a4d), fails to compile brush-core with
+  # nightly-2026-11-01 (rustc f9ceb4a4d), fails to compile brushx-core with
   # "error[E0391]: cycle detected when computing when `ArithmeticTarget` needs
   # async drop": a rustc regression on mutually recursive enums held across an
   # `.await`, likely from rust-lang/rust#164987 (stable and beta are
-  # unaffected). Once a nightly compiles brush again, set this back to
+  # unaffected). Once a nightly compiles brushx again, set this back to
   # `nightly`. analyze-public-api doesn't use it and stays on floating
   # `nightly`: rustdoc doesn't hit the regression.
   NIGHTLY_TOOLCHAIN: nightly-2026-10-31
@@ -57,7 +57,7 @@ jobs:
             cross_tool_to_install: "cross"
             os: "linux-musl"
             arch: "x86_64"
-            binary_name: "brush"
+            binary_name: "brushx"
             extra_build_args: ""
           # Build for aarch64/macos target on native host.
           - host: "macos-latest"
@@ -67,7 +67,7 @@ jobs:
             os: "macos"
             arch: "aarch64"
             required_tools: ""
-            binary_name: "brush"
+            binary_name: "brushx"
             extra_build_args: ""
           # Build for aarch64/linux target on x86_64/Linux host.
           - host: "ubuntu-26.04"
@@ -77,7 +77,7 @@ jobs:
             os: "linux"
             arch: "aarch64"
             required_tools: "gcc-aarch64-linux-gnu"
-            binary_name: "brush"
+            binary_name: "brushx"
             extra_build_args: ""
           # Build for wasm32 target on x86_64/linux host.
           - host: "ubuntu-26.04"
@@ -87,7 +87,7 @@ jobs:
             os: "unknown"
             arch: "wasm32"
             required_tools: ""
-            binary_name: "brush.wasm"
+            binary_name: "brushx.wasm"
             extra_build_args: ""
           # Build for WASI-0.3 target on x86_64/linux host. wasm32-wasip3 first
           # ships prebuilt std in Rust 1.100; until rust-toolchain.toml is at
@@ -99,7 +99,7 @@ jobs:
             os: "wasi-0.3"
             arch: "wasm32"
             required_tools: ""
-            binary_name: "brush.wasm"
+            binary_name: "brushx.wasm"
             extra_build_args: ""
             toolchain: "nightly"
           # Build for x86_64/windows target on x86_64/linux host, with the host's
@@ -112,7 +112,7 @@ jobs:
             os: "windows"
             arch: "x86_64"
             required_tools: "gcc-mingw-w64-x86-64"
-            binary_name: "brush.exe"
+            binary_name: "brushx.exe"
             extra_build_args: ""
           # Build for x86_64/android target on x86_64/linux host.
           - host: "ubuntu-26.04"
@@ -122,7 +122,7 @@ jobs:
             os: "android"
             arch: "x86_64"
             required_tools: ""
-            binary_name: "brush"
+            binary_name: "brushx"
             extra_build_args: ""
           # x86_64/FreeBSD target on x86_64/linux host, via cross. Compile-check
           # only (check_only): cross's curated sysroot omits some base-system
@@ -137,7 +137,7 @@ jobs:
             os: "freebsd"
             arch: "x86_64"
             required_tools: ""
-            binary_name: "brush"
+            binary_name: "brushx"
             extra_build_args: ""
             check_only: true
           # x86_64/NetBSD target on x86_64/linux host, via cross. Compile-check
@@ -149,7 +149,7 @@ jobs:
             os: "netbsd"
             arch: "x86_64"
             required_tools: ""
-            binary_name: "brush"
+            binary_name: "brushx"
             extra_build_args: ""
             check_only: true
           # OpenBSD is tier-3 with no prebuilt std, so even compile-checking it
@@ -166,7 +166,7 @@ jobs:
             os: "openbsd"
             arch: "x86_64"
             required_tools: ""
-            binary_name: "brush"
+            binary_name: "brushx"
             extra_build_args: "-Zbuild-std=std,panic_abort"
             toolchain: "nightly"
             components: "rust-src"
@@ -283,7 +283,7 @@ jobs:
             check_only: false
             os: linux
             arch: x86_64
-            binary_name: brush
+            binary_name: brushx
             extra_build_args: ""
     steps: *build-steps
 
@@ -697,7 +697,7 @@ jobs:
           persist-credentials: false
           submodules: true
 
-      - name: Download prebuilt brush binaries
+      - name: Download prebuilt brushx binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: "binaries-x86_64-linux"
@@ -720,7 +720,7 @@ jobs:
       - name: Set up Docker buildx for layer caching
         # The default docker driver can't export cache, so give buildx a container driver of
         # its own. `--bootstrap` fails here rather than on the first adapter build.
-        run: docker buildx create --name brush-e2e --driver docker-container --use --bootstrap
+        run: docker buildx create --name brushx-e2e --driver docker-container --use --bootstrap
 
       - name: Run e2e suites
         shell: bash
@@ -731,7 +731,7 @@ jobs:
           if [[ "${SUITE}" == bash-completion ]]; then
             adapters+=(bash-completion)
           fi
-          cargo xtask test --brush-path "${GITHUB_WORKSPACE}/binaries/brush" \
+          cargo xtask test --brushx-path "${GITHUB_WORKSPACE}/binaries/brushx" \
               e2e "${adapters[@]}" --timeout 600 --docker-cache \
               --results-dir e2e-results --summary-output e2e-results/dashboard.md
 
@@ -860,7 +860,7 @@ jobs:
           echo "BASH_COMPLETION_PATH=$(nix path-info 'nixpkgs#bash-completion')/share/bash-completion/bash_completion">>"$GITHUB_ENV"
 
           # Forcibly add system paths
-          echo "BRUSH_TEST_PATH_VAR=$PATH">>"$GITHUB_ENV"
+          echo "BRUSHX_TEST_PATH_VAR=$PATH">>"$GITHUB_ENV"
 
       # Checkout sources for YAML-based test cases
       - name: Checkout
@@ -869,7 +869,7 @@ jobs:
           persist-credentials: false
           path: sources
 
-      - name: Download prebuilt brush binaries
+      - name: Download prebuilt brushx binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: binaries-x86_64-linux
@@ -886,21 +886,21 @@ jobs:
           # N.B. Can't use -o pipefail because it's not supported on Debian.
           set -eux
           chmod +x binaries/*
-          ls -l -R sources/brush-shell/tests
+          ls -l -R sources/brushx-shell/tests
           ls -l binaries
 
       - name: Run tests
         shell: bash
         run: |
-          export BRUSH_PATH=$PWD/binaries/brush
-          export BRUSH_VERBOSE=true
+          export BRUSHX_PATH=$PWD/binaries/brushx
+          export BRUSHX_VERBOSE=true
 
           result=0
           for test_name in binaries/*tests*; do
             if [[ ${test_name} == *compat* ]]; then
-              export BRUSH_TEST_CASES=$PWD/sources/brush-shell/tests/cases/compat
+              export BRUSHX_TEST_CASES=$PWD/sources/brushx-shell/tests/cases/compat
             elif [[ ${test_name} == *integration* ]]; then
-              export BRUSH_TEST_CASES=$PWD/sources/brush-shell/tests/cases/brush
+              export BRUSHX_TEST_CASES=$PWD/sources/brushx-shell/tests/cases/brushx
             elif [[ ${test_name} == *interactive* || ${test_name} == *version* ]]; then
               # TODO(tests): Re-enable these tests.
               echo "WARNING: skipping test: ${test_name}"

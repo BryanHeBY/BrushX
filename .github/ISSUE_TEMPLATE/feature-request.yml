@@ -1,13 +1,13 @@
 name: Feature Request
-description: Suggest a new feature or enhancement for brush
+description: Suggest a new feature or enhancement for BrushX
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to suggest an improvement to brush! We welcome and appreciate all input and feedback. While we can't commit to prioritizing or implementing all such requests, we'd rather you make the suggestion than not.
+        Thanks for suggesting an improvement to BrushX.
 
-        Our only requests: (1) please ensure you follow our project's [Code of Conduct](https://github.com/reubeno/brush#coc-ov-file), and (2) before submitting, please [search existing issues](https://github.com/reubeno/brush/issues) to check if a similar request already exists. If it does, feel free to add a comment to the existing issue instead.
+        Follow the [Code of Conduct](https://github.com/BryanHeBY/BrushX/blob/main/CODE_OF_CONDUCT.md) and [search existing issues](https://github.com/BryanHeBY/BrushX/issues) before opening a new request.
 
   - type: textarea
     id: description

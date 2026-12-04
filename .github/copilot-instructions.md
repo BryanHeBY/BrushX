@@ -1,10 +1,10 @@
-# GitHub Copilot Coding Agent Instructions for brush
+# GitHub Copilot Coding Agent Instructions for BrushX
 
 ## Project Overview
 
-**brush** (Bourne Rusty Shell) is a POSIX- and bash-compatible shell implemented in Rust. It's a multi-crate workspace (~60K lines of Rust code) targeting Linux, macOS, and WSL, with experimental Windows and WASM support. The project emphasizes compatibility testing against bash as an oracle.
+**BrushX** is a Bash-compatible shell written in Rust and forked from [Brush](https://github.com/reubeno/brush). It targets Linux, macOS, and WSL, with experimental Windows and WebAssembly support. Compatibility tests use Bash as a behavioral oracle.
 
-**Key Stats:** Rust 2024 edition, 5 main crates, 1500+ compatibility test cases, published to crates.io. The workspace MSRV is the `rust-version` under `[workspace.package]` in the root `Cargo.toml`; the application-tier crates (brush, brush-shell, brush-interactive, brush-fuzz) declare a higher one in their own manifests. See `docs/reference/msrv-policy.md`.
+The workspace uses Rust 2024. Its minimum supported Rust version is set by `[workspace.package]` in the root `Cargo.toml`. The application crates (`brushx`, `brushx-shell`, `brushx-interactive`, and `brushx-fuzz`) declare their own requirements. See the [MSRV policy](../docs/reference/msrv-policy.md).
 
 ## Critical: Read AGENTS.md First
 
@@ -22,10 +22,10 @@ When reviewing PRs, verify:
 - [ ] **Forbidden patterns**: No `panic`, `unwrap_in_result`, `expect_used`, or `todo` (all denied by clippy)
 - [ ] **Error handling**: Uses `thiserror` for crate errors; `anyhow` only in tests
 - [ ] **Logging**: Uses `tracing::debug!(target: trace_categories::CATEGORY, "msg")` pattern
-- [ ] **Testing**: Compatibility fixes include YAML test cases in `brush-shell/tests/cases/`
-- [ ] **Testing**: Builtin changes have tests in `brush-shell/tests/cases/builtin/`
+- [ ] **Testing**: Compatibility fixes include YAML test cases in `brushx-shell/tests/cases/`
+- [ ] **Testing**: Builtin changes have tests in `brushx-shell/tests/cases/builtin/`
 - [ ] **Testing**: Unit tests expected for new public APIs (when feasible) (see AGENTS.md section 2)
-- [ ] **Platform code**: Platform-specific code is in `brush-core/src/sys/` modules
+- [ ] **Platform code**: Platform-specific code is in `brushx-core/src/sys/` modules
 - [ ] **Breaking changes**: Public API changes are clearly highlighted and documented
 - [ ] **Builder pattern**: Configuration uses builder pattern (see `Shell::builder()`)
 - [ ] **Code quality**: Passes `cargo fmt --check` and `cargo clippy` without warnings
@@ -36,18 +36,18 @@ When reviewing PRs, verify:
 ## Workspace Structure
 
 ```
-brush/
-├── brush-shell/        # CLI application & main entry point
-├── brush-interactive/  # Interactive shell (readline, completion)
-├── brush-core/         # Core shell runtime & builtins
-├── brush-builtins/     # Shell builtin implementations
-├── brush-parser/       # AST generation & parsing
+BrushX/
+├── brushx-shell/        # CLI application & main entry point
+├── brushx-interactive/  # Interactive shell (readline, completion)
+├── brushx-core/         # Core shell runtime & builtins
+├── brushx-builtins/     # Shell builtin implementations
+├── brushx-parser/       # AST generation & parsing
 ├── xtask/             # Build automation tasks
 └── docs/              # Diátaxis-structured documentation
 ```
 
-**Dependency flow:** brush-shell → brush-interactive → brush-core → brush-parser
-                                  ↘ brush-builtins ↗
+**Dependency flow:** brushx-shell → brushx-interactive → brushx-core → brushx-parser
+                                  ↘ brushx-builtins ↗
 
 ## Build & Validation Commands
 
@@ -126,7 +126,7 @@ For finer-grained control or when xtask isn't available:
 cargo check --workspace
 
 # Package-specific checking (even faster)
-cargo check --package brush-core
+cargo check --package brushx-core
 
 # Format code (ALWAYS run before committing)
 cargo fmt --all
@@ -135,8 +135,8 @@ cargo fmt --all
 cargo clippy --workspace --all-features --all-targets
 
 # Run package-specific tests (fast iteration)
-cargo test --package brush-parser
-cargo test --package brush-core
+cargo test --package brushx-parser
+cargo test --package brushx-core
 ```
 
 ### Comprehensive Testing Workflow
@@ -151,10 +151,10 @@ Follow this **exact order** for efficient testing:
 
 2. **Compatibility tests** (critical for shell behavior):
    ```bash
-   cargo test --test brush-compat-tests
+   cargo test --test brushx-compat-tests
 
    # Run specific test case:
-   cargo test --test brush-compat-tests -- 'builtin/echo'
+   cargo test --test brushx-compat-tests -- 'builtin/echo'
    ```
 
 3. **Full workspace tests** (before considering work complete):
@@ -204,7 +204,7 @@ cargo xtask ci full
 **Manual approach:**
 
 ```bash
-cargo test --test brush-compat-tests
+cargo test --test brushx-compat-tests
 cargo clippy --workspace --all-features --all-targets
 cargo fmt --check --all
 cargo test --workspace
@@ -228,15 +228,15 @@ cargo check --all-features --all-targets
 
 ## Testing Philosophy
 
-**Test-driven approach:** When fixing bugs or adding features, write test cases in `brush-shell/tests/cases/*.yaml` BEFORE implementation. Use these to validate your changes.
+**Test-driven approach:** When fixing bugs or adding features, write test cases in `brushx-shell/tests/cases/*.yaml` BEFORE implementation. Use these to validate your changes.
 
 **Integration test structure:** Tests are YAML-based, run shell commands, compare stdout/stderr/exit codes against bash oracle. See `docs/reference/integration-testing.md` and AGENTS.md section 2 for detailed testing strategy.
 
 **Test categories:**
 - Unit tests: In-file with `#[cfg(test)]`
-- Integration tests: `brush-shell/tests/` directory
-- Compatibility tests: YAML cases in `brush-shell/tests/cases/`
-- Benchmarks: `brush-shell/benches/` and crate-level `benches/`
+- Integration tests: `brushx-shell/tests/` directory
+- Compatibility tests: YAML cases in `brushx-shell/tests/cases/`
+- Benchmarks: `brushx-shell/benches/` and crate-level `benches/`
 
 ## Common Pitfalls & Solutions
 
@@ -252,10 +252,10 @@ cargo check --all-features --all-targets
 - Target specific packages/tests during development
 - Run fmt/clippy before every commit
 - Follow builder pattern for configuration (see `Shell::builder()`)
-- Keep platform-specific code in `brush-core/src/sys/`
+- Keep platform-specific code in `brushx-core/src/sys/`
 - Document all exported APIs with rustdoc
 - Use `tracing::debug!(target: trace_categories::CATEGORY, "msg")` for logging
-- Add test cases to `brush-shell/tests/cases/` for compatibility changes
+- Add test cases to `brushx-shell/tests/cases/` for compatibility changes
 
 ## Error Handling & Logging
 
@@ -291,7 +291,7 @@ The project uses **extremely strict** linting (workspace-level in `Cargo.toml`):
 
 - Primary targets: Linux (x86_64, aarch64), macOS (aarch64)
 - Secondary: Windows (x86_64), WASM (wasm32-unknown-unknown, wasm32-wasip3)
-- Platform-specific code goes in `brush-core/src/sys/` modules
+- Platform-specific code goes in `brushx-core/src/sys/` modules
 - Use `cfg(unix)`, `cfg(windows)`, `cfg(target_family = "wasm")` appropriately
 - See `.cargo/config.toml` for target-specific configurations
 
@@ -315,19 +315,19 @@ GitHub Actions runs these checks (from `.github/workflows/`):
 ## Making Changes
 
 ### Editing Core Shell Behavior
-1. Check `brush-core/src/shell.rs` for `Shell` struct
+1. Check `brushx-core/src/shell.rs` for `Shell` struct
 2. Use `Shell::builder()` for construction
-3. Update `brush-shell/src/main.rs` if CLI changes needed
+3. Update `brushx-shell/src/main.rs` if CLI changes needed
 
 ### Adding/Modifying Builtins
-1. Edit files in `brush-builtins/src/`
-2. Register in `brush-builtins/src/factory.rs`
-3. Add test cases in `brush-shell/tests/cases/builtin/`
+1. Edit files in `brushx-builtins/src/`
+2. Register in `brushx-builtins/src/factory.rs`
+3. Add test cases in `brushx-shell/tests/cases/builtin/`
 
 ### Parser Changes
-1. Modify `brush-parser/src/`
+1. Modify `brushx-parser/src/`
 2. Update AST definitions
-3. Test with `cargo test --package brush-parser`
+3. Test with `cargo test --package brushx-parser`
 
 ### Breaking Changes Policy
 - Avoid breaking public APIs (all crate exports are public)

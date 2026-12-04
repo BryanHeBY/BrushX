@@ -7,23 +7,23 @@ git_release_enable = false
 publish = true
 
 [[package]]
-name = "brush"
-version_group = "brush-shell-group" # Version-locked to brush-shell
+name = "brushx"
+version_group = "brushx-shell-group" # Version-locked to brushx-shell
 
 [[package]]
-name = "brush-shell"
-version_group = "brush-shell-group"
+name = "brushx-shell"
+version_group = "brushx-shell-group"
 changelog_update = true
 changelog_path = "./CHANGELOG.md"
 changelog_include = [
-    "brush-core",
-    "brush-interactive-shell",
-    "brush-parser",
+    "brushx-core",
+    "brushx-interactive",
+    "brushx-parser",
 ]
 git_release_latest = true
 git_release_draft = true
 git_release_enable = true
-git_release_name = "brush v{{ version }}"
+git_release_name = "BrushX v{{ version }}"
 git_release_body = """
 {{ changelog }}
 {% if remote.contributors %}

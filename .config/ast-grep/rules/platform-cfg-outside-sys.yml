@@ -1,4 +1,4 @@
-# Platform-specific code lives in brush_core::sys, so the rest of brush-core
+# Platform-specific code lives in brushx_core::sys, so the rest of brushx-core
 # stays platform-neutral. Outside sys, platform code can only exist behind a
 # target cfg -- otherwise some cross-compiled CI target fails to build -- so
 # flagging those cfgs is enough to keep it out.
@@ -10,10 +10,10 @@
 id: platform-cfg-outside-sys
 language: rust
 severity: error
-message: Platform-specific code belongs in brush_core::sys.
-note: Move it behind an API in brush_core::sys.
-files: ["brush-core/src/**/*.rs"]
-ignores: ["brush-core/src/sys.rs", "brush-core/src/sys/**"]
+message: Platform-specific code belongs in brushx_core::sys.
+note: Move it behind an API in brushx_core::sys.
+files: ["brushx-core/src/**/*.rs"]
+ignores: ["brushx-core/src/sys.rs", "brushx-core/src/sys/**"]
 utils:
   platform-predicate:
     kind: token_tree
@@ -26,12 +26,12 @@ rule:
     # #[cfg(...)], #![cfg(...)], #[cfg_attr(...)]
     - kind: attribute
       all:
-        - has: { kind: identifier, regex: ^cfg(_attr)?$ }
+        - has: { kind: identifier, regex: '^cfg(_attr)?$' }
         - has: { matches: platform-predicate }
     # cfg!(...), cfg_select! { ... }
     - kind: macro_invocation
       all:
-        - has: { field: macro, regex: (^|::)(cfg|cfg_select)$ }
+        - has: { field: macro, regex: '(^|::)(cfg|cfg_select)$' }
         - has: { matches: platform-predicate }
     # #[cfg(...)] inside a macro body (cfg_if!, macro_rules!, ...), where it's
     # unparsed tokens rather than an attribute

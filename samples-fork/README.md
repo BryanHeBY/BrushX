@@ -40,8 +40,8 @@ in Herdr through terminal integration.
 To try it for one session, run this from the repository root.
 
 ```bash
-brush --config samples-fork/config.toml
+brushx --config samples-fork/config.toml
 ```
 
 For persistent use on Linux or macOS, merge the settings into
-`${XDG_CONFIG_HOME:-$HOME/.config}/brush/config.toml`.
+`${XDG_CONFIG_HOME:-$HOME/.config}/brushx/config.toml`.

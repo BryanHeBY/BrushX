@@ -378,20 +378,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "brush"
+name = "brushx"
 version = "0.5.0"
 dependencies = [
- "brush-shell",
+ "brushx-shell",
 ]
 
 [[package]]
-name = "brush-builtins"
+name = "brushx-builtins"
 version = "0.3.0"
 dependencies = [
  "anyhow",
- "brush-core",
- "brush-parser",
- "brush-winnow-args-adapter",
+ "brushx-core",
+ "brushx-parser",
+ "brushx-winnow-args-adapter",
  "cfg-if",
  "fancy-regex 0.20.2",
  "itertools 0.15.0",
@@ -409,34 +409,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "brush-bundled-tests"
+name = "brushx-bundled-tests"
 version = "0.1.0"
 dependencies = [
  "assert_cmd",
- "brush-shell",
+ "brushx-shell",
  "tempfile",
 ]
 
 [[package]]
-name = "brush-clap-adapter"
+name = "brushx-clap-adapter"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "brush-core",
+ "brushx-core",
  "clap",
  "thiserror 2.0.21",
  "tokio",
 ]
 
 [[package]]
-name = "brush-core"
+name = "brushx-core"
 version = "0.6.0"
 dependencies = [
  "anyhow",
  "async-recursion",
  "async-trait",
  "bon",
- "brush-parser",
+ "brushx-parser",
  "cached",
  "cfg-if",
  "check_elevation",
@@ -473,7 +473,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "brush-coreutils-builtins"
+name = "brushx-coreutils-builtins"
 version = "0.2.0"
 dependencies = [
  "uu_arch",
@@ -562,36 +562,36 @@ dependencies = [
 ]
 
 [[package]]
-name = "brush-experimental-builtins"
+name = "brushx-experimental-builtins"
 version = "0.2.0"
 dependencies = [
- "brush-core",
- "brush-winnow-args-adapter",
+ "brushx-core",
+ "brushx-winnow-args-adapter",
  "serde_json",
  "winnow-args",
 ]
 
 [[package]]
-name = "brush-fuzz"
+name = "brushx-fuzz"
 version = "0.2.2"
 dependencies = [
  "anyhow",
  "assert_cmd",
- "brush-core",
- "brush-interactive",
- "brush-parser",
+ "brushx-core",
+ "brushx-interactive",
+ "brushx-parser",
  "libfuzzer-sys",
  "tokio",
 ]
 
 [[package]]
-name = "brush-interactive"
+name = "brushx-interactive"
 version = "0.5.0"
 dependencies = [
  "bon",
- "brush-core",
- "brush-parser",
- "brush-reedline",
+ "brushx-core",
+ "brushx-parser",
+ "brushx-reedline",
  "crossterm",
  "indexmap",
  "libc",
@@ -608,7 +608,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "brush-parser"
+name = "brushx-parser"
 version = "0.5.0"
 dependencies = [
  "anyhow",
@@ -633,7 +633,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "brush-reedline"
+name = "brushx-reedline"
 version = "0.53.0"
 dependencies = [
  "crossterm",
@@ -649,20 +649,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "brush-shell"
+name = "brushx-shell"
 version = "0.5.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
  "assert_fs",
- "brush-builtins",
- "brush-core",
- "brush-coreutils-builtins",
- "brush-experimental-builtins",
- "brush-interactive",
- "brush-parser",
- "brush-test-harness",
- "brush-winnow-args-adapter",
+ "brushx-builtins",
+ "brushx-core",
+ "brushx-coreutils-builtins",
+ "brushx-experimental-builtins",
+ "brushx-interactive",
+ "brushx-parser",
+ "brushx-test-harness",
+ "brushx-winnow-args-adapter",
  "clap",
  "color-print",
  "colored",
@@ -706,7 +706,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "brush-test-harness"
+name = "brushx-test-harness"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -734,10 +734,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "brush-winnow-args-adapter"
+name = "brushx-winnow-args-adapter"
 version = "0.1.0"
 dependencies = [
- "brush-core",
+ "brushx-core",
  "winnow-args",
 ]
 

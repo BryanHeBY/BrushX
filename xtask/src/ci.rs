@@ -92,7 +92,7 @@ pub fn run(cmd: &CiCommand, verbose: bool) -> Result<()> {
 fn make_unit_test_command() -> TestCommand {
     TestCommand {
         binary_args: BinaryArgs {
-            brush_path: None,
+            brushx_path: None,
             profile: crate::common::BuildProfile::Debug,
             debug: false,
             release: false,
@@ -105,7 +105,7 @@ fn make_unit_test_command() -> TestCommand {
 fn make_integration_test_command() -> TestCommand {
     TestCommand {
         binary_args: BinaryArgs {
-            brush_path: None,
+            brushx_path: None,
             profile: crate::common::BuildProfile::Debug,
             debug: false,
             release: false,
