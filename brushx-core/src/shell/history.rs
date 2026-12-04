@@ -10,8 +10,8 @@ use crate::{
     error,
     history::{History, HistoryControl, HistoryWriteMode},
     history_file::{
-        OwnAppend, ReadPosition, complete_record_end, lock_history_file, tail_checksum,
-        trim_history_bytes, write_startup_trim,
+        OwnAppend, ReadPosition, complete_record_end, history_line_ends, lock_history_file,
+        tail_checksum, trim_history_bytes, write_startup_trim,
     },
     openfiles, patterns,
     sys::fs::{HistoryFileIdentity, history_file_metadata},
@@ -402,10 +402,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
     /// Reads history from `path` (or the shell's history file) into the current session.
     ///
-    /// `new_only` reads from the position reached by the last read or save, so a shared file
-    /// can contribute the entries another session wrote without re-importing the whole file.
-    /// A file shorter than the recorded position was truncated or replaced; it is read from the
-    /// beginning.
+    /// `new_only` reads entries past the last consumed position. When a read switches between
+    /// alternate files, it skips the number of lines reached in the previous alternate file.
+    /// The configured history file keeps its own cursor, including for automatic sharing.
+    /// A replacement of the same file is read from the beginning, with overlap against the
+    /// in-memory history removed.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "only the checksum prefix length, at most 256 bytes, is converted to usize"
@@ -419,19 +420,31 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         path: Option<&Path>,
         new_only: bool,
     ) -> Result<(), error::Error> {
+        let configured_path = self.history_file_path();
         let Some(path) = path
             .map(|path| self.absolute_path(path))
-            .or_else(|| self.history_file_path())
+            .or_else(|| configured_path.clone())
         else {
             return Ok(());
         };
 
-        let mut file = std::fs::File::open(&path)?;
+        let alternate = configured_path.as_ref() != Some(&path);
+        let mut file = std::fs::File::open(&path).inspect_err(|_| {
+            if alternate {
+                self.history_file_state.alternate_read_lines = 0;
+                self.history_file_state.alternate_read_position = None;
+            }
+        })?;
         let (metadata, file_id) = history_file_metadata(&file)?;
         let length = metadata.len();
 
+        let read_position = if alternate {
+            &self.history_file_state.alternate_read_position
+        } else {
+            &self.history_file_state.read_position
+        };
         let stored = if new_only {
-            self.history_file_state.read_position.clone()
+            read_position.clone()
         } else {
             None
         };
@@ -463,13 +476,36 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
         let new_bytes = &bytes[prefix_len..];
         let complete_end = complete_record_end(new_bytes);
+        let complete_bytes = &new_bytes[..complete_end];
+        let mut skip_bytes = 0;
+        if alternate {
+            let lines_read = self.history_file_state.alternate_read_lines;
+            let mut line_ends = history_line_ends(complete_bytes);
+            // Carry the line position between named files independently of the
+            // byte cursor used to synchronize the configured history file.
+            let switched_files = stored
+                .as_ref()
+                .is_some_and(|position| position.path != path);
+            let mut skipped = 0;
+            if switched_files {
+                for end in line_ends.by_ref().take(lines_read) {
+                    skip_bytes = end;
+                    skipped += 1;
+                }
+            }
+            let previous = if offset == 0 { 0 } else { lines_read };
+            self.history_file_state.alternate_read_lines = previous + skipped + line_ends.count();
+        }
         if complete_end == 0 {
-            self.history_file_state.read_position = Some(ReadPosition {
-                path,
-                offset,
-                identity: file_id,
-                checksum: tail_checksum(&bytes[..prefix_len]),
-            });
+            self.record_history_read(
+                ReadPosition {
+                    path,
+                    offset,
+                    identity: file_id,
+                    checksum: tail_checksum(&bytes[..prefix_len]),
+                },
+                alternate,
+            );
             return Ok(());
         }
 
@@ -510,7 +546,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
             imported.iter().skip(skip).cloned().collect()
         } else {
-            crate::history::History::import(&new_bytes[..complete_end])?
+            History::import(&complete_bytes[skip_bytes..])?
                 .iter()
                 .cloned()
                 .collect()
@@ -539,14 +575,25 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             history.retain_last_preserving_retry(limit);
         }
         self.history_file_state.own_appends = own_appends;
-        self.history_file_state.read_position = Some(ReadPosition {
-            path,
-            offset: offset + complete_end as u64,
-            identity: file_id,
-            checksum: tail_checksum(&bytes[..prefix_len + complete_end]),
-        });
+        self.record_history_read(
+            ReadPosition {
+                path,
+                offset: offset + complete_end as u64,
+                identity: file_id,
+                checksum: tail_checksum(&bytes[..prefix_len + complete_end]),
+            },
+            alternate,
+        );
 
         Ok(())
+    }
+
+    fn record_history_read(&mut self, position: ReadPosition, alternate: bool) {
+        if alternate {
+            self.history_file_state.alternate_read_position = Some(position);
+        } else {
+            self.history_file_state.read_position = Some(position);
+        }
     }
 
     /// Records that the complete history file was just written through `offset`.

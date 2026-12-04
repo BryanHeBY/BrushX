@@ -1408,6 +1408,17 @@ fn history_n_starts_after_startup_import() -> anyhow::Result<()> {
         "{other_seen:?}"
     );
 
+    // Reading the alternate file must not reset the configured history file's cursor.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&history_path)?
+        .write_all(b"#1700000005\nafter-file-switch\n")?;
+    session.send_line("history -n")?;
+    session.expect_prompt()?;
+    let back_on_default = snapshot(&mut session, "default-again.txt")?;
+    assert_eq!(back_on_default.matches("after-file-switch").count(), 1);
+    assert_eq!(back_on_default.matches("next-body").count(), 1);
+
     Ok(())
 }
 

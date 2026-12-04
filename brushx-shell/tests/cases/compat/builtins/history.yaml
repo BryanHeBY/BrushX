@@ -233,6 +233,41 @@ cases:
       history
       unset HISTFILE # leave the appended file as both shells wrote it
 
+  - name: "history -n carries the read position to another file"
+    args: ["-o", "history", "-c", "history -n first.hist; history -n second.hist; history"]
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "first.hist"
+        contents: |
+          first-one
+          first-two
+      - path: "second.hist"
+        contents: |
+          second-one
+          second-two
+          second-three
+
+  - name: "history -n uses the length of a shorter file for the next read"
+    args: ["-o", "history", "-c", "history -r first.hist; history -c; history -n short.hist; history -n last.hist; history"]
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "first.hist"
+        contents: |
+          first-one
+
+          first-three
+      - path: "short.hist"
+        contents: |
+          short-one
+      - path: "last.hist"
+        contents: |
+          last-one
+          last-two
+          last-three
+          last-four
+
   - name: "history -w with explicit file"
     args: ["-o", "history"]
     env:

@@ -26,8 +26,12 @@ pub(crate) struct ReadPosition {
 /// File-format and cursor state owned by one shell session.
 #[derive(Clone, Default)]
 pub(crate) struct State {
-    /// Byte cursor into the history file.
+    /// Byte cursor into the configured history file.
     pub read_position: Option<ReadPosition>,
+    /// Cursor into the last alternate file named by a history read.
+    pub alternate_read_position: Option<ReadPosition>,
+    /// Number of lines reached in the last alternate file, excluding timestamp markers.
+    pub alternate_read_lines: usize,
     /// Records this session appended immediately and may need filtering on later reads.
     pub own_appends: Vec<OwnAppend>,
 }
@@ -56,6 +60,17 @@ pub(crate) fn tail_checksum(bytes: &[u8]) -> u64 {
 /// digit. The remaining bytes do not affect the record boundary.
 pub(crate) const fn is_timestamp_marker(line: &[u8]) -> bool {
     matches!(line, [b'#', b'0'..=b'9', ..])
+}
+
+/// Iterates over complete file lines other than timestamp markers, with their end offsets.
+pub(crate) fn history_line_ends(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    bytes
+        .split_inclusive(|&byte| byte == b'\n')
+        .scan(0, |offset, line| {
+            *offset += line.len();
+            Some((line, *offset))
+        })
+        .filter_map(|(line, end)| (!is_timestamp_marker(line)).then_some(end))
 }
 
 /// Returns the end of the last complete history record in `bytes`.
