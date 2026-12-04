@@ -1532,9 +1532,20 @@ impl Execute for ast::FunctionDefinition {
     async fn execute(
         &self,
         shell: &mut Shell<impl extensions::ShellExtensions>,
-        _params: &ExecutionParameters,
+        params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let func_name = self.fname.value.clone();
+
+        if shell
+            .funcs()
+            .get(&func_name)
+            .is_some_and(crate::functions::Registration::is_readonly)
+        {
+            writeln!(params.stderr(shell), "{func_name}: readonly function")?;
+            let result = ExecutionResult::general_error();
+            shell.set_last_exit_status(result.exit_code.into());
+            return Ok(result);
+        }
 
         // In POSIX mode, function names can't shadow special builtins.
         if shell.options().posix_mode

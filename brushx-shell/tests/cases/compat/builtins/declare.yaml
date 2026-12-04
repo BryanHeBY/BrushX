@@ -1395,12 +1395,18 @@ cases:
       count_exported
 
   - name: "declare -F -x lists only exported functions"
-    known_failure: true # TODO(declare): brushx lists every function
     stdin: |
       f() { :; }
       g() { :; }
       declare -fx g
       declare -F -x
+      declare -F -x +x
+      declare -F +x -x
+      declare -F +x
+      declare -F g
+      declare -pF g
+      declare -pf g
+      declare -fi g 2>/dev/null; echo "invalid option: $?"
 
   - name: "declare -f with attribute flags doesn't display the function"
     stdin: |
@@ -1414,11 +1420,23 @@ cases:
       declare -fx nosuchfn 2>&1; echo "rc=$?"
 
   - name: "declare -ft records the trace attribute"
-    known_failure: true # TODO(declare): brushx accepts -t on functions but doesn't track it
     stdin: |
       f() { :; }
-      declare -ft f
+      declare -ftx f
       declare -F
+      f() { echo updated; }
+      declare -pF f
+      declare +t -f f
+      declare -pF f
+
+  - name: "declare -ft makes a function inherit DEBUG for its body"
+    stdin: |
+      f() { echo body; }
+      trap 'case $BASH_COMMAND in "echo body") echo debug;; esac' DEBUG
+      declare -ft f
+      f
+      declare +t -f f
+      f
 
   - name: "Declaration builtins quote an invalid operand in full"
     stdin: |
@@ -1550,23 +1568,13 @@ cases:
       declare r[other]=w
       declare -p m
 
-  #
-  # Every one of `declare`'s options has a `+X` form, including the four that select a mode rather
-  # than an attribute. For those four `+X` means "off", which is already the default, so they are
-  # accepted and (except for `+p`) do nothing: `+f` and `+F` drop the function restriction, `+g`
-  # drops global creation, and `+p` prints just as `-p` does. brushx models those four as plain
-  # boolean flags with no plus form, so the word is rejected outright and the command exits 2.
-  # This also takes down any combined form that includes one of them, such as `+ft`.
-  #
   - name: "declare +f drops the function restriction"
-    known_failure: true # TODO(declare): -f/-F/-g/-p have no `+X` form
     stdin: |
       strip() { sed -E 's/^[^ ]*: line [0-9]+: //'; }
       f() { :; }
       { declare +fp f; echo "status: $?"; } 2>&1 | strip
 
   - name: "declare +F drops names-only display and declares a variable instead"
-    known_failure: true # TODO(declare): -f/-F/-g/-p have no `+X` form
     stdin: |
       f() { :; }
       declare -F f
@@ -1575,15 +1583,41 @@ cases:
       declare -p f
 
   - name: "declare +g declares locally inside a function"
-    known_failure: true # TODO(declare): -f/-F/-g/-p have no `+X` form
     stdin: |
       g=outer
       f() { declare +g g=inner; echo "inside: $g"; }
       f
       echo "outside: $g"
 
+  - name: "Global mode wins when both signs are given and also works for local"
+    stdin: |
+      zzfirst=global
+      f() {
+        local zzfirst=shadow
+        declare +g -g zzfirst=first
+        declare -g +g zzsecond=second
+        local -g zzthird=third
+        declare -p zzfirst
+      }
+      f
+      declare -p zzfirst zzsecond zzthird
+
+  - name: "Inherit mode accepts either sign"
+    stdin: |
+      zzvalue=outer
+      f() { local +I zzvalue; declare -p zzvalue; }
+      f
+
+  - name: "local function options without names list the current local variables"
+    stdin: |
+      f() {
+        local zzvalue=inner
+        local -f
+        local -F
+      }
+      f
+
   - name: "declare +p displays just as -p does"
-    known_failure: true # TODO(declare): -f/-F/-g/-p have no `+X` form
     stdin: |
       x=1
       declare -p x
@@ -1591,7 +1625,6 @@ cases:
       echo "status: $?"
 
   - name: "declare +ft combines a mode option and an attribute option"
-    known_failure: true # TODO(declare): -f/-F/-g/-p have no `+X` form
     stdin: |
       f() { :; }
       declare -ft f

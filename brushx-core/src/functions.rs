@@ -69,6 +69,12 @@ pub struct Registration {
     source_info: crate::SourceInfo,
     /// Whether or not this function definition should be exported to children.
     exported: bool,
+    /// Whether shell commands can replace or unset this definition.
+    #[cfg_attr(feature = "serde", serde(default))]
+    readonly: bool,
+    /// Whether this function inherits the DEBUG and RETURN traps.
+    #[cfg_attr(feature = "serde", serde(default))]
+    traced: bool,
 }
 
 impl From<brushx_parser::ast::FunctionDefinition> for Registration {
@@ -77,6 +83,8 @@ impl From<brushx_parser::ast::FunctionDefinition> for Registration {
             definition: Arc::new(definition),
             source_info: crate::SourceInfo::default(),
             exported: false,
+            readonly: false,
+            traced: false,
         }
     }
 }
@@ -96,6 +104,8 @@ impl Registration {
             definition: Arc::new(definition),
             source_info: source_info.clone(),
             exported: false,
+            readonly: false,
+            traced: false,
         }
     }
 
@@ -122,5 +132,39 @@ impl Registration {
     /// Returns whether this function is exported.
     pub const fn is_exported(&self) -> bool {
         self.exported
+    }
+
+    /// Marks the function as readonly for shell commands.
+    pub const fn set_readonly(&mut self) {
+        self.readonly = true;
+    }
+
+    /// Returns whether the function was marked readonly.
+    pub const fn is_readonly(&self) -> bool {
+        self.readonly
+    }
+
+    /// Controls whether this function inherits the DEBUG and RETURN traps.
+    pub const fn set_traced(&mut self, traced: bool) {
+        self.traced = traced;
+    }
+
+    /// Returns whether this function inherits the DEBUG and RETURN traps.
+    pub const fn is_traced(&self) -> bool {
+        self.traced
+    }
+
+    /// Returns the function's attribute letters for declaration output.
+    pub const fn attribute_flags(&self) -> &'static str {
+        match (self.readonly, self.traced, self.exported) {
+            (true, true, true) => "rtx",
+            (true, true, false) => "rt",
+            (true, false, true) => "rx",
+            (true, false, false) => "r",
+            (false, true, true) => "tx",
+            (false, true, false) => "t",
+            (false, false, true) => "x",
+            (false, false, false) => "",
+        }
     }
 }

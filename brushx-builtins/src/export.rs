@@ -46,8 +46,21 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for ExportCommand {
         mut context: brushx_core::ExecutionContext<'_, SE>,
     ) -> Result<brushx_core::ExecutionResult, Self::Error> {
         if self.declarations.is_empty() {
-            // With `-f`, `-a` selects functions that are indexed arrays: none.
-            if !(self.make_indexed_array && self.names_are_functions) {
+            if self.names_are_functions {
+                if !self.make_indexed_array {
+                    for (name, function) in context
+                        .shell
+                        .funcs()
+                        .iter()
+                        .filter(|(_, function)| function.is_exported())
+                        .sorted_by_key(|(name, _)| *name)
+                    {
+                        crate::declare::write_function_declaration(
+                            &context, name, function, false, true,
+                        )?;
+                    }
+                }
+            } else {
                 display_all_exported_vars(&context, self.make_indexed_array)?;
             }
             return Ok(ExecutionResult::success());

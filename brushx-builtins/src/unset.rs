@@ -64,8 +64,8 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
 
         let unspecified = self.name_interpretation.unspecified();
         let mut failure = None;
+        let mut rejected_readonly_function = false;
 
-        #[expect(clippy::needless_continue)]
         for name in &self.names {
             if unspecified || self.name_interpretation.shell_variables {
                 // Try to parse the name as a parameter. If we can't, don't bail; it may not be a
@@ -104,15 +104,32 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
                 }
             }
 
-            // TODO(unset): Deal with readonly functions
             if unspecified || self.name_interpretation.shell_functions {
-                if context.shell.undefine_func(name) {
-                    continue;
+                if context
+                    .shell
+                    .funcs()
+                    .get(name)
+                    .is_some_and(brushx_core::functions::Registration::is_readonly)
+                {
+                    writeln!(
+                        context.stderr(),
+                        "{}: {name}: cannot unset: readonly function",
+                        context.command_name
+                    )?;
+                    rejected_readonly_function = true;
+                } else {
+                    context.shell.undefine_func(name);
                 }
             }
         }
 
-        failure.map_or(Ok(ExecutionResult::success()), Err)
+        if let Some(failure) = failure {
+            Err(failure)
+        } else if rejected_readonly_function {
+            Ok(ExecutionResult::general_error())
+        } else {
+            Ok(ExecutionResult::success())
+        }
     }
 }
 

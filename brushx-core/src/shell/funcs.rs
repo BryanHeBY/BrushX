@@ -40,8 +40,18 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         definition: brushx_parser::ast::FunctionDefinition,
         source_info: &crate::SourceInfo,
     ) {
-        let reg = functions::Registration::new(definition, source_info);
-        self.funcs.update(name.into(), reg);
+        let name = name.into();
+        let mut reg = functions::Registration::new(definition, source_info);
+        if let Some(previous) = self.funcs.get(&name) {
+            if previous.is_readonly() {
+                reg.set_readonly();
+            }
+            if previous.is_exported() {
+                reg.export();
+            }
+            reg.set_traced(previous.is_traced());
+        }
+        self.funcs.update(name, reg);
     }
 
     /// Tries to return a mutable reference to the registration for a named function.

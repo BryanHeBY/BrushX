@@ -22,25 +22,25 @@ use brushx_core::{
 )]
 pub(crate) struct DeclareCommand {
     /// Constrain to function names or definitions.
-    #[arg(short = 'f')]
-    function_names_or_defs_only: bool,
+    #[arg(short = 'f', plus = 'f')]
+    function_options: Vec<bool>,
 
     /// Constrain to function names only.
-    #[arg(short = 'F')]
-    function_names_only: bool,
+    #[arg(short = 'F', plus = 'F')]
+    function_name_options: Vec<bool>,
 
     /// Create global variable, if applicable.
-    #[arg(short = 'g')]
-    create_global: bool,
+    #[arg(short = 'g', plus = 'g')]
+    global_options: Vec<bool>,
 
     /// When creating a local variable that shadows another variable of the same name,
     /// then initialize it with the contents and attributes of the variable being shadowed.
-    #[arg(short = 'I')]
-    locals_inherit_from_prev_scope: bool,
+    #[arg(short = 'I', plus = 'I')]
+    inherit_options: Vec<bool>,
 
     /// Display each item's attributes and values.
-    #[arg(short = 'p')]
-    print: bool,
+    #[arg(short = 'p', plus = 'p')]
+    print_options: Vec<bool>,
 
     /// Make the variable an indexed array.
     #[arg(short = 'a', plus = 'a')]
@@ -132,30 +132,33 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for DeclareCommand 
         let mut result = ExecutionResult::success();
         if !self.declarations.is_empty() {
             for declaration in &self.declarations {
-                if self.print && !matches!(verb, DeclareVerb::Readonly) {
-                    if !self.try_display_declaration(&context, declaration, verb)? {
-                        result = ExecutionResult::general_error();
-                    }
+                let succeeded = if self.print_attributes() && !matches!(verb, DeclareVerb::Readonly)
+                {
+                    self.try_display_declaration(&context, declaration, verb)?
+                } else if self.functions_only() {
+                    self.process_function_declaration(&mut context, declaration, verb)?
                 } else {
-                    if !self.process_declaration(&mut context, declaration, verb)? {
-                        result = ExecutionResult::general_error();
-                    }
+                    self.process_declaration(&mut context, declaration, verb)?
+                };
+                if !succeeded {
+                    result = ExecutionResult::general_error();
                 }
             }
         } else {
             let attributes = self.requested_attributes();
             // Display matching declarations from the variable environment.
-            if !self.function_names_only && !self.function_names_or_defs_only {
+            if !self.functions_only() || matches!(verb, DeclareVerb::Local) {
                 self.display_matching_env_declarations(&context, verb, &attributes)?;
             }
 
             // Do the same for functions.
-            if !matches!(verb, DeclareVerb::Local | DeclareVerb::Readonly)
-                && (self.function_names_only
-                    || self.function_names_or_defs_only
-                    || (!self.print && attributes.is_empty()))
+            if !matches!(verb, DeclareVerb::Local)
+                && (self.functions_only()
+                    || (matches!(verb, DeclareVerb::Declare)
+                        && !self.print_attributes()
+                        && attributes.is_empty()))
             {
-                self.display_matching_functions(&context)?;
+                self.display_matching_functions(&context, verb, &attributes)?;
             }
         }
 
@@ -164,6 +167,19 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for DeclareCommand 
 }
 
 impl DeclareCommand {
+    fn functions_only(&self) -> bool {
+        self.function_options.contains(&true) || self.function_names_only()
+    }
+
+    fn function_names_only(&self) -> bool {
+        self.function_name_options.contains(&true)
+    }
+
+    const fn print_attributes(&self) -> bool {
+        // Both -p and +p request the declaration form.
+        !self.print_options.is_empty()
+    }
+
     fn try_display_declaration(
         &self,
         context: &brushx_core::ExecutionContext<'_, impl brushx_core::ShellExtensions>,
@@ -188,16 +204,18 @@ impl DeclareCommand {
             EnvironmentLookup::Anywhere
         };
 
-        if self.function_names_only || self.function_names_or_defs_only {
+        if self.functions_only() {
             if let Some(func_registration) = context.shell.funcs().get(name) {
-                if self.function_names_only {
-                    if self.print {
-                        writeln!(context.stdout(), "declare -f {name}")?;
-                    } else {
-                        writeln!(context.stdout(), "{name}")?;
-                    }
+                if self.function_names_only() && !self.print_attributes() {
+                    writeln!(context.stdout(), "{name}")?;
                 } else {
-                    writeln!(context.stdout(), "{}", func_registration.definition())?;
+                    write_function_declaration(
+                        context,
+                        name,
+                        func_registration,
+                        self.function_names_only(),
+                        self.print_attributes(),
+                    )?;
                 }
                 Ok(true)
             } else {
@@ -219,22 +237,50 @@ impl DeclareCommand {
         }
     }
 
-    /// `declare -f` with attribute flags applies them to the named function rather than
-    /// displaying it (e.g. `declare -ft name`, `declare -fx name`).
+    /// With named functions, attribute options can update the registration
+    /// and suppress definition output unless -p was given.
     fn apply_function_attributes(
         &self,
         context: &mut brushx_core::ExecutionContext<'_, impl brushx_core::ShellExtensions>,
         declaration: &brushx_core::CommandArg,
-    ) -> bool {
-        let func = match declaration {
-            brushx_core::CommandArg::String(name) => context.shell.func_mut(name),
-            brushx_core::CommandArg::Assignment(_) => None,
+        verb: DeclareVerb,
+    ) -> Result<bool, brushx_core::Error> {
+        for (flag, options) in self.attribute_options() {
+            if !matches!(flag, 'r' | 't' | 'x') && options.contains(&true) {
+                writeln!(
+                    context.stderr(),
+                    "{}: -{flag}: invalid option",
+                    context.command_name
+                )?;
+                return Ok(false);
+            }
+        }
+        let name = declaration.to_string();
+        let readonly = matches!(verb, DeclareVerb::Readonly);
+
+        let Some(func) = context.shell.func_mut(&name) else {
+            if readonly {
+                writeln!(
+                    context.stderr(),
+                    "{}: {name}: not a function",
+                    context.command_name
+                )?;
+            }
+            return Ok(false);
         };
 
-        // As with display, bash reports failure without printing an error message here.
-        let Some(func) = func else {
-            return false;
-        };
+        let readonly_change = change(&self.make_readonly);
+        if readonly_change == Some(false) && func.is_readonly() {
+            writeln!(
+                context.stderr(),
+                "{}: {name}: readonly function",
+                context.command_name
+            )?;
+            return Ok(false);
+        }
+        if readonly || readonly_change == Some(true) {
+            func.set_readonly();
+        }
 
         match change(&self.make_exported) {
             Some(true) => func.export(),
@@ -242,8 +288,32 @@ impl DeclareCommand {
             None => (),
         }
 
-        // TODO(declare): function tracing (-t) isn't tracked; it's accepted silently.
-        true
+        if let Some(traced) = change(&self.make_traced) {
+            func.set_traced(traced);
+        }
+
+        Ok(true)
+    }
+
+    fn process_function_declaration(
+        &self,
+        context: &mut brushx_core::ExecutionContext<'_, impl brushx_core::ShellExtensions>,
+        declaration: &brushx_core::CommandArg,
+        verb: DeclareVerb,
+    ) -> Result<bool, brushx_core::Error> {
+        let has_attribute_options = self
+            .attribute_options()
+            .iter()
+            .any(|(_, options)| !options.is_empty());
+        if matches!(verb, DeclareVerb::Readonly)
+            || has_attribute_options
+            || self.function_options.contains(&false)
+            || self.function_name_options.contains(&false)
+        {
+            self.apply_function_attributes(context, declaration, verb)
+        } else {
+            self.try_display_declaration(context, declaration, verb)
+        }
     }
 
     fn process_declaration(
@@ -252,20 +322,10 @@ impl DeclareCommand {
         declaration: &brushx_core::CommandArg,
         verb: DeclareVerb,
     ) -> Result<bool, brushx_core::Error> {
-        let create_var_local = matches!(verb, DeclareVerb::Local)
-            || (matches!(verb, DeclareVerb::Declare)
-                && context.shell.has_local_variable_scope()
-                && !self.create_global);
-
-        if (self.function_names_or_defs_only || self.function_names_only)
-            && (change(&self.make_traced).is_some() || change(&self.make_exported).is_some())
-        {
-            return Ok(self.apply_function_attributes(context, declaration));
-        }
-
-        if self.function_names_or_defs_only || self.function_names_only {
-            return self.try_display_declaration(context, declaration, verb);
-        }
+        let create_var_local = !self.global_options.contains(&true)
+            && (matches!(verb, DeclareVerb::Local)
+                || (matches!(verb, DeclareVerb::Declare)
+                    && context.shell.has_local_variable_scope()));
 
         // Extract the variable name and the initial value being assigned (if any).
         let (name, assigned_index, initial_value, name_is_array, append) =
@@ -290,7 +350,11 @@ impl DeclareCommand {
         }
 
         // Figure out where we should look.
-        let lookup = if create_var_local {
+        // Bash treats explicitly subscripted operands as array assignments in
+        // the visible scope even when the declaration specifies -g.
+        let lookup = if self.global_options.contains(&true) && assigned_index.is_none() {
+            EnvironmentLookup::OnlyInGlobal
+        } else if create_var_local {
             EnvironmentLookup::OnlyInCurrent(EnvironmentScope::Local)
         } else {
             EnvironmentLookup::Anywhere
@@ -301,7 +365,7 @@ impl DeclareCommand {
         // enclosing scope instead of starting unset; `+=` appends to the
         // inherited value. With no same-name variable anywhere, fall through
         // to ordinary creation.
-        if self.locals_inherit_from_prev_scope && create_var_local {
+        if !self.inherit_options.is_empty() && create_var_local {
             let inherited = context
                 .shell
                 .env()
@@ -491,9 +555,7 @@ impl DeclareCommand {
         Ok((name, assigned_index, initial_value, name_is_array, append))
     }
 
-    fn requested_attributes(&self) -> String {
-        // Only a minus option selects an attribute for display. The plus form
-        // can still clear that same attribute when names are supplied.
+    fn attribute_options(&self) -> [(char, &[bool]); 10] {
         [
             ('a', &self.make_indexed_array),
             ('A', &self.make_associative_array),
@@ -506,9 +568,15 @@ impl DeclareCommand {
             ('u', &self.uppercase_value_on_assignment),
             ('x', &self.make_exported),
         ]
-        .into_iter()
-        .filter_map(|(flag, options)| options.contains(&true).then_some(flag))
-        .collect()
+    }
+
+    fn requested_attributes(&self) -> String {
+        // Only a minus option selects an attribute for display. The plus form
+        // can still clear that same attribute when names are supplied.
+        self.attribute_options()
+            .into_iter()
+            .filter_map(|(flag, options)| options.contains(&true).then_some(flag))
+            .collect()
     }
 
     fn matches_attributes(requested: &str, actual: &str) -> bool {
@@ -541,7 +609,8 @@ impl DeclareCommand {
         } else {
             EnvironmentLookup::Anywhere
         };
-        let print_declarations = self.print || !attributes.is_empty() || local || readonly;
+        let print_declarations =
+            self.print_attributes() || !attributes.is_empty() || local || readonly;
 
         for (name, variable) in context
             .shell
@@ -558,7 +627,10 @@ impl DeclareCommand {
             };
             if print_declarations {
                 let flags = variable.attribute_flags_for_value(&value);
-                if local || Self::matches_attributes(attributes, &flags) {
+                if local && self.function_names_only() {
+                    let flags = if flags.is_empty() { "-" } else { &flags };
+                    writeln!(context.stdout(), "declare -{flags} {name}")?;
+                } else if local || Self::matches_attributes(attributes, &flags) {
                     Self::write_variable_declaration(context, name, &flags, &value, verb)?;
                 }
             } else if value.is_set() {
@@ -607,12 +679,26 @@ impl DeclareCommand {
     fn display_matching_functions(
         &self,
         context: &brushx_core::ExecutionContext<'_, impl brushx_core::ShellExtensions>,
+        verb: DeclareVerb,
+        attributes: &str,
     ) -> Result<(), brushx_core::Error> {
         for (name, registration) in context.shell.funcs().iter().sorted_by_key(|v| v.0) {
-            if self.function_names_only {
-                writeln!(context.stdout(), "declare -f {name}")?;
+            let readonly = matches!(verb, DeclareVerb::Readonly);
+            if (readonly && !registration.is_readonly())
+                || !Self::matches_attributes(attributes, registration.attribute_flags())
+            {
+                continue;
+            }
+            if readonly && context.shell.options().posix_mode {
+                writeln!(context.stdout(), "readonly -f {name}")?;
             } else {
-                writeln!(context.stdout(), "{}", registration.definition())?;
+                write_function_declaration(
+                    context,
+                    name,
+                    registration,
+                    self.function_names_only(),
+                    self.functions_only(),
+                )?;
             }
         }
 
@@ -703,4 +789,22 @@ impl DeclareCommand {
 
         Ok(())
     }
+}
+
+/// Print a function declaration and any attribute line that follows it.
+pub(crate) fn write_function_declaration(
+    context: &brushx_core::ExecutionContext<'_, impl brushx_core::ShellExtensions>,
+    name: &str,
+    registration: &brushx_core::functions::Registration,
+    names_only: bool,
+    print_attributes: bool,
+) -> Result<(), brushx_core::Error> {
+    let flags = registration.attribute_flags();
+    if !names_only {
+        writeln!(context.stdout(), "{}", registration.definition())?;
+    }
+    if names_only || (print_attributes && !flags.is_empty()) {
+        writeln!(context.stdout(), "declare -f{flags} {name}")?;
+    }
+    Ok(())
 }
