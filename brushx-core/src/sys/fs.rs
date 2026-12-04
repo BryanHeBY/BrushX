@@ -82,6 +82,9 @@ pub trait PathExt {
 /// A volume or device identifier paired with an open file's identity.
 pub(crate) type HistoryFileIdentity = (u64, u128);
 
+#[cfg(test)]
+pub(crate) const SUPPORTS_HISTORY_FILE_IDENTITY: bool = cfg!(any(unix, windows));
+
 /// Identifies the history file at `path` without opening it for data reads.
 #[cfg(unix)]
 pub(crate) fn history_file_identity_at_path(path: &std::path::Path) -> Option<HistoryFileIdentity> {

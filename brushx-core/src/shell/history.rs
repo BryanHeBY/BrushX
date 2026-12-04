@@ -952,9 +952,11 @@ mod tests {
             .collect()
     }
 
-    #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn linked_history_file_uses_the_configured_read_cursor() -> Result<(), error::Error> {
+        if !crate::sys::fs::SUPPORTS_HISTORY_FILE_IDENTITY {
+            return Ok(());
+        }
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("history");
         let alias = dir.path().join("alias");
