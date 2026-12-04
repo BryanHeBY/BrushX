@@ -59,6 +59,56 @@ fn default_backend_interactive_flag_starts_promptly() -> anyhow::Result<()> {
     expect_responsive_shell(session, /* expect_prompt */ true)
 }
 
+#[test]
+fn ps2_expands_only_when_the_shell_needs_another_line() -> anyhow::Result<()> {
+    for backend in [
+        #[cfg(feature = "minimal")]
+        "minimal",
+        #[cfg(feature = "reedline")]
+        "reedline",
+        #[cfg(feature = "vt")]
+        "vt",
+        #[cfg(feature = "basic")]
+        "basic",
+    ] {
+        let directory = tempfile::tempdir()?;
+        let log = directory.path().join("ps2-count");
+        let mut cmd = brush_command(&["--input-backend", backend]);
+        cmd.current_dir(directory.path());
+        cmd.env(
+            "PS2",
+            "$(printf x >>ps2-count; wc -c <ps2-count)continuation> ",
+        );
+        cmd.env_remove("PROMPT_COMMAND");
+        let mut session = spawn_shell(cmd)?;
+
+        expect_answering_queries(&mut session, DEFAULT_PROMPT)?;
+        session.send_line("echo marker $((6*7))")?;
+        expect_answering_queries(&mut session, "marker 42")?;
+        expect_answering_queries(&mut session, DEFAULT_PROMPT)?;
+        assert!(!log.exists(), "{backend} expanded PS2 for a complete line");
+
+        session.send_line("if true; then")?;
+        expect_answering_queries(&mut session, "1continuation> ")?;
+        if backend == "reedline" {
+            session.send("\x0c")?;
+            expect_answering_queries(&mut session, "1continuation> ")?;
+        }
+        assert_eq!(std::fs::read(&log)?, b"x", "{backend}");
+
+        session.send_line("echo result $((20+1))")?;
+        expect_answering_queries(&mut session, "2continuation> ")?;
+        session.send_line("fi")?;
+        expect_answering_queries(&mut session, "result 21")?;
+        expect_answering_queries(&mut session, DEFAULT_PROMPT)?;
+        assert_eq!(std::fs::read(&log)?, b"xx", "{backend}");
+
+        session.send_line("exit")?;
+        session.expect(expectrl::Eof)?;
+    }
+    Ok(())
+}
+
 /// The shell invoked with an explicit `-l`, as terminal emulators configured to start
 /// login shells do. This is a distinct code path from argv0-based login detection, which
 /// `login_shell_via_argv0_shows_prompt` in `interactive_tests.rs` covers.

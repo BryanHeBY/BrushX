@@ -1,13 +1,16 @@
+use std::sync::PoisonError;
+
 use nu_ansi_term::Style;
 use reedline::MenuBuilder;
 
-use super::{completer, edit_mode, highlighter, history, validator};
+use super::{completer, edit_mode, highlighter, history, prompt, validator};
 use crate::{InputBackend, ReadResult, ShellError, input_backend::InteractivePrompt, refs};
 
 /// Represents an interactive shell capable of taking commands from standard input
 /// and reporting results to standard output and standard error streams.
 pub struct ReedlineInputBackend {
     reedline: Option<reedline::Reedline>,
+    continuation: prompt::SharedContinuation,
 }
 
 const COMPLETION_MENU_NAME: &str = "completion_menu";
@@ -55,8 +58,10 @@ impl ReedlineInputBackend {
         let completer = completer::ReedlineCompleter {
             shell: shell_ref.clone(),
         };
+        let continuation = prompt::SharedContinuation::default();
         let validator = validator::ReedlineValidator {
             shell: shell_ref.clone(),
+            continuation: continuation.clone(),
         };
         let syntax_highlighter = highlighter::ReedlineHighlighter {
             shell: shell_ref.clone(),
@@ -126,7 +131,46 @@ impl ReedlineInputBackend {
 
         Ok(Self {
             reedline: Some(reedline),
+            continuation,
         })
+    }
+
+    fn read(
+        &mut self,
+        prompt: &InteractivePrompt,
+        expand_ps2: bool,
+    ) -> Result<ReadResult, ShellError> {
+        let Some(reedline) = &mut self.reedline else {
+            return Ok(ReadResult::Eof);
+        };
+        {
+            let mut continuation = self
+                .continuation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            continuation.expand_ps2 = expand_ps2;
+            if !expand_ps2 {
+                continuation.text = None;
+            }
+        }
+        let result = reedline.read_line(&prompt::ReadlinePrompt {
+            prompt,
+            continuation: &self.continuation,
+        });
+        if !matches!(result, Ok(reedline::Signal::HostCommand(_))) {
+            self.continuation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .text = None;
+        }
+        match result {
+            Ok(reedline::Signal::Success(s)) => Ok(ReadResult::Input(s)),
+            Ok(reedline::Signal::CtrlC(_)) => Ok(ReadResult::Interrupted),
+            Ok(reedline::Signal::CtrlD) => Ok(ReadResult::Eof),
+            Ok(reedline::Signal::HostCommand(cmd)) => Ok(ReadResult::BoundCommand(cmd)),
+            Ok(_) => Err(ShellError::UnexpectedInputFailure),
+            Err(err) => Err(ShellError::InputError(err)),
+        }
     }
 }
 
@@ -162,18 +206,19 @@ impl InputBackend for ReedlineInputBackend {
         _shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
         prompt: InteractivePrompt,
     ) -> Result<ReadResult, ShellError> {
-        let Some(reedline) = &mut self.reedline else {
-            return Ok(ReadResult::Eof);
-        };
+        self.read(&prompt, false)
+    }
 
-        match reedline.read_line(&prompt) {
-            Ok(reedline::Signal::Success(s)) => Ok(ReadResult::Input(s)),
-            Ok(reedline::Signal::CtrlC(_)) => Ok(ReadResult::Interrupted),
-            Ok(reedline::Signal::CtrlD) => Ok(ReadResult::Eof),
-            Ok(reedline::Signal::HostCommand(cmd)) => Ok(ReadResult::BoundCommand(cmd)),
-            Ok(_) => Err(ShellError::UnexpectedInputFailure),
-            Err(err) => Err(ShellError::InputError(err)),
-        }
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "reedline does the terminal read synchronously"
+    )]
+    async fn read_line_with_shell_prompt(
+        &mut self,
+        _shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+    ) -> Result<ReadResult, ShellError> {
+        self.read(&prompt, true)
     }
 
     fn get_read_buffer(&self) -> Option<(String, usize)> {

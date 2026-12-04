@@ -41,6 +41,8 @@ pub(crate) struct LineReader {
     /// The lines of a program entered before a bound key was pressed, to go on
     /// with once its command has run.
     unfinished_program: String,
+    /// The expanded prompt of the line interrupted by a bound command.
+    unfinished_prompt: Option<String>,
     /// Whether the line was erased for a bound command, to be drawn again in its
     /// place once the command has run.
     redraw_in_place: bool,
@@ -71,13 +73,17 @@ impl LineReader {
         prompt: &InteractivePrompt,
         terminal: &mut impl Terminal,
         out: &mut (impl Write + Send),
+        expand_ps2: bool,
     ) -> Result<ReadResult, ShellError> {
         // A program that a bound command interrupted goes on where it left off.
         let mut program = std::mem::take(&mut self.unfinished_program);
+        let mut continuation = self.unfinished_prompt.take();
         let mut prompt_text = if program.is_empty() {
             prompt.prompt.as_str()
         } else {
-            prompt.continuation_prompt.as_str()
+            continuation
+                .as_deref()
+                .unwrap_or(&prompt.continuation_prompt)
         };
 
         loop {
@@ -91,13 +97,20 @@ impl LineReader {
                     if !completeness::needs_more_input(shell, &program) {
                         return Ok(ReadResult::Input(program));
                     }
-                    prompt_text = prompt.continuation_prompt.as_str();
+                    if expand_ps2 {
+                        continuation =
+                            Some(crate::input_backend::shell_continuation_prompt(shell).await?);
+                    }
+                    prompt_text = continuation
+                        .as_deref()
+                        .unwrap_or(&prompt.continuation_prompt);
                 }
                 LineResult::Eof if program.is_empty() => return Ok(ReadResult::Eof),
                 LineResult::Eof => return Ok(ReadResult::Input(program)),
                 LineResult::Interrupted => return Ok(ReadResult::Interrupted),
                 LineResult::Bound(command) => {
                     self.unfinished_program = program;
+                    self.unfinished_prompt = continuation;
                     return Ok(ReadResult::BoundCommand(command));
                 }
             }
@@ -479,7 +492,7 @@ mod tests {
         let mut terminal = FakeTerminal::new(chunks);
         let mut out = vec![];
         let result = reader
-            .read_program(shell, &prompt, &mut terminal, &mut out)
+            .read_program(shell, &prompt, &mut terminal, &mut out, false)
             .await
             .unwrap();
         (result.into(), String::from_utf8(out).unwrap())

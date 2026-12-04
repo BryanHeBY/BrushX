@@ -1,4 +1,74 @@
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex, PoisonError},
+};
+
 use crate::input_backend::InteractivePrompt;
+
+pub(super) type SharedContinuation = Arc<Mutex<Continuation>>;
+
+#[derive(Default)]
+pub(super) struct Continuation {
+    pub expand_ps2: bool,
+    pub text: Option<String>,
+}
+
+pub(super) struct ReadlinePrompt<'a> {
+    pub prompt: &'a InteractivePrompt,
+    pub continuation: &'a SharedContinuation,
+}
+
+impl reedline::Prompt for ReadlinePrompt<'_> {
+    fn render_prompt_left(&self) -> Cow<'_, str> {
+        self.prompt.render_prompt_left()
+    }
+
+    fn render_prompt_right(&self) -> Cow<'_, str> {
+        self.prompt.render_prompt_right()
+    }
+
+    fn render_prompt_indicator(&self, mode: reedline::PromptEditMode) -> Cow<'_, str> {
+        self.prompt.render_prompt_indicator(mode)
+    }
+
+    fn render_prompt_multiline_indicator(&self) -> Cow<'_, str> {
+        let continuation = self
+            .continuation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        continuation.text.clone().map_or_else(
+            || self.prompt.render_prompt_multiline_indicator(),
+            Cow::Owned,
+        )
+    }
+
+    fn render_prompt_history_search_indicator(
+        &self,
+        search: reedline::PromptHistorySearch,
+    ) -> Cow<'_, str> {
+        self.prompt.render_prompt_history_search_indicator(search)
+    }
+
+    fn get_prompt_color(&self) -> reedline::Color {
+        self.prompt.get_prompt_color()
+    }
+
+    fn get_prompt_multiline_color(&self) -> nu_ansi_term::Color {
+        self.prompt.get_prompt_multiline_color()
+    }
+
+    fn get_indicator_color(&self) -> reedline::Color {
+        self.prompt.get_indicator_color()
+    }
+
+    fn get_prompt_right_color(&self) -> reedline::Color {
+        self.prompt.get_prompt_right_color()
+    }
+
+    fn right_prompt_on_last_line(&self) -> bool {
+        self.prompt.right_prompt_on_last_line()
+    }
+}
 
 impl reedline::Prompt for InteractivePrompt {
     fn render_prompt_left(&self) -> std::borrow::Cow<'_, str> {

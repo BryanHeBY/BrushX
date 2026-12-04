@@ -211,7 +211,11 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         drop(shell);
 
         // Read input.
-        match self.input.read_line(&self.shell, prompt).await? {
+        match self
+            .input
+            .read_line_with_shell_prompt(&self.shell, prompt)
+            .await?
+        {
             ReadResult::Input(read_result) => {
                 // We got a line of input -- execute it.
                 self.execute_line(read_result, true /* user input */).await
@@ -245,7 +249,7 @@ impl<'a, IB: InputBackend, SE: brush_core::ShellExtensions> InteractiveShell<'a,
         let mut prompt = InteractivePrompt {
             prompt: shell.compose_prompt().await?,
             alt_side_prompt: shell.compose_alt_side_prompt().await?,
-            continuation_prompt: shell.compose_continuation_prompt().await?,
+            continuation_prompt: String::new(),
         };
 
         prompt.prompt = terminal_integration.decorate_prompt(prompt.prompt, shell.working_dir());

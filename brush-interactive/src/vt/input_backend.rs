@@ -83,6 +83,43 @@ impl<T: Terminal> VtInputBackend<T> {
     ) {
         shell.set_key_bindings(Some(self.reader.bindings.clone()));
     }
+
+    async fn read(
+        &mut self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+        expand_ps2: bool,
+    ) -> Result<ReadResult, ShellError> {
+        self.reader.bound_line = None;
+
+        // Without a terminal, there's nothing to edit on; just read lines.
+        if !self.terminal.is_terminal() {
+            return if expand_ps2 {
+                crate::MinimalInputBackend
+                    .read_line_with_shell_prompt(shell, prompt)
+                    .await
+            } else {
+                crate::MinimalInputBackend.read_line(shell, prompt).await
+            };
+        }
+
+        let mut terminal = RawMode::enable(&mut self.terminal)?;
+        let result = self
+            .reader
+            .read_program(
+                shell,
+                &prompt,
+                &mut *terminal,
+                &mut std::io::stderr(),
+                expand_ps2,
+            )
+            .await;
+        let restored = terminal.restore();
+
+        let result = result?;
+        restored?;
+        Ok(result)
+    }
 }
 
 impl<T: Terminal> InputBackend for VtInputBackend<T> {
@@ -91,23 +128,15 @@ impl<T: Terminal> InputBackend for VtInputBackend<T> {
         shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
         prompt: InteractivePrompt,
     ) -> Result<ReadResult, ShellError> {
-        self.reader.bound_line = None;
+        self.read(shell, prompt, false).await
+    }
 
-        // Without a terminal, there's nothing to edit on; just read lines.
-        if !self.terminal.is_terminal() {
-            return crate::MinimalInputBackend.read_line(shell, prompt).await;
-        }
-
-        let mut terminal = RawMode::enable(&mut self.terminal)?;
-        let result = self
-            .reader
-            .read_program(shell, &prompt, &mut *terminal, &mut std::io::stderr())
-            .await;
-        let restored = terminal.restore();
-
-        let result = result?;
-        restored?;
-        Ok(result)
+    async fn read_line_with_shell_prompt(
+        &mut self,
+        shell: &crate::ShellRef<impl brush_core::ShellExtensions>,
+        prompt: InteractivePrompt,
+    ) -> Result<ReadResult, ShellError> {
+        self.read(shell, prompt, true).await
     }
 
     fn get_read_buffer(&self) -> Option<(String, usize)> {
