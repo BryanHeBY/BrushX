@@ -378,6 +378,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
     }
 
+    /// Returns the history list, creating it for an explicit history operation if needed.
+    /// This does not enable automatic recording of commands.
+    pub fn history_mut_or_init(&mut self) -> &mut crate::history::History {
+        self.history.get_or_insert_with(|| {
+            let mut history = crate::history::History::default();
+            history.set_write_mode(self.history_write_mode);
+            history
+        })
+    }
+
     /// Returns the path to the history file used by the shell, if one is set.
     pub fn history_file_path(&self) -> Option<PathBuf> {
         self.env_str("HISTFILE")
@@ -770,9 +780,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
         let size_limit = self.history_size_limit();
 
-        let Some(history) = &mut self.history else {
-            return Ok(());
-        };
+        let history = self.history_mut_or_init();
 
         if controls.contains(&HistoryControl::IgnoreSpace) && command.starts_with(' ') {
             return Ok(());

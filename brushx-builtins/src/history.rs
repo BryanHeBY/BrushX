@@ -5,14 +5,8 @@ use std::{
 };
 
 /// Query or manipulate the shell's command history.
-// TODO(history): Evaluate which of the options conflict with each other.
 #[derive(winnow_args::Args)]
-#[arg(
-    group("anrw", message = "cannot use more than one of -anrw"),
-    disable_help_short,
-    disable_version_flag,
-    disable_help_subcommand
-)]
+#[arg(disable_help_short, disable_version_flag, disable_help_subcommand)]
 pub(crate) struct HistoryCommand {
     /// Clears all history.
     #[arg(short = 'c')]
@@ -25,22 +19,22 @@ pub(crate) struct HistoryCommand {
 
     /// Appends the history from the current session to the history file. The
     /// first argument names the file, if given.
-    #[arg(short = 'a', group = "anrw")]
+    #[arg(short = 'a')]
     append_session_to_file: bool,
 
     /// Appends any remaining history from the history file to the current session. The
     /// first argument names the file, if given.
-    #[arg(short = 'n', group = "anrw")]
+    #[arg(short = 'n')]
     append_rest_of_file_to_session: bool,
 
     /// Appends the history from the history file to the current session. The first
     /// argument names the file, if given.
-    #[arg(short = 'r', group = "anrw")]
+    #[arg(short = 'r')]
     append_file_to_session: bool,
 
     /// Replaces the history file with the current session history. The first
     /// argument names the file, if given.
-    #[arg(short = 'w', group = "anrw")]
+    #[arg(short = 'w')]
     write_session_to_file: bool,
 
     /// History-expands positional arguments and displays them.
@@ -70,35 +64,66 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand 
         self,
         context: brushx_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
-        // Retrieve the shell's history config while we still can.
-        let config = HistoryConfig {
-            file_path: if self.append_session_to_file || self.write_session_to_file {
-                self.file_operand()
-                    .map(|path| context.shell.absolute_path(path))
-                    .or_else(|| context.shell.history_file_path())
-            } else {
-                None
-            },
-            time_format: context.shell.history_time_format(),
+        let stdout = context.stdout();
+        let mut stderr = context.stderr();
+        let file_operations = [
+            self.append_session_to_file,
+            self.append_rest_of_file_to_session,
+            self.append_file_to_session,
+            self.write_session_to_file,
+        ];
+        let file_operation_count = file_operations
+            .into_iter()
+            .filter(|enabled| *enabled)
+            .count();
+        if file_operation_count > 1 {
+            writeln!(stderr, "history: cannot use more than one of -anrw")?;
+            return Ok(ExecutionResult::general_error());
+        }
+
+        let file_path = if file_operation_count == 1 {
+            let (path, diagnostic) = match self.file_operand() {
+                Some(path) if path.as_os_str().is_empty() => (None, "empty filename"),
+                Some(path) => (Some(context.shell.absolute_path(path)), ""),
+                None => (
+                    context.shell.history_file_path(),
+                    "HISTFILE: parameter null or not set",
+                ),
+            };
+            let Some(path) = path else {
+                writeln!(stderr, "history: {diagnostic}")?;
+                return Ok(if context.shell.options().interactive {
+                    ExecutionResult::success()
+                } else {
+                    ExecutionResult::general_error()
+                });
+            };
+            Some(path)
+        } else {
+            None
         };
 
-        let stdout = context.stdout();
-        let stderr = context.stderr();
-
         if self.append_rest_of_file_to_session || self.append_file_to_session {
-            let path = self.file_operand();
             let new_only = self.append_rest_of_file_to_session;
-            return context
+            let history = context.shell.history_mut_or_init();
+            if self.clear_history {
+                history.clear()?;
+            }
+            return match context
                 .shell
-                .read_history_file(path, new_only)
-                .map(|()| ExecutionResult::success());
+                .read_history_file(file_path.as_deref(), new_only)
+            {
+                Ok(()) => Ok(ExecutionResult::success()),
+                Err(err) if err.as_io_error().is_some() => Ok(ExecutionResult::general_error()),
+                Err(err) => Err(err),
+            };
         }
 
-        if let Some(history) = context.shell.history_mut() {
-            self.execute_with_history(history, &config, stdout, stderr)
-        } else {
-            Err(brushx_core::ErrorKind::HistoryNotEnabled.into())
-        }
+        let config = HistoryConfig {
+            file_path,
+            time_format: context.shell.history_time_format(),
+        };
+        self.execute_with_history(context.shell.history_mut_or_init(), &config, stdout, stderr)
     }
 }
 

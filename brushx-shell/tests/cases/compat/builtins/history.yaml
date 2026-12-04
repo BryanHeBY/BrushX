@@ -1,5 +1,39 @@
 name: "Builtins: history"
 cases:
+  - name: "explicit history reads work without automatic recording"
+    test_files:
+      - path: "commands.hist"
+        contents: |
+          : alpha
+          : beta
+    stdin: |
+      set +o history
+      history -r commands.hist
+      printf ': gamma\n' >> commands.hist
+      history -n commands.hist
+      history -n commands.hist
+      history 3
+
+  - name: "history reports missing HISTFILE with the shell mode's status"
+    stdin: |
+      unset HISTFILE
+      for flag in -a -n -r -w; do
+        history "$flag" 2>diagnostic
+        echo "$flag: $?"
+        grep -q 'HISTFILE: parameter null or not set' diagnostic || exit 9
+      done
+      rm diagnostic
+
+  - name: "interactive history reports an empty filename and succeeds"
+    min_oracle_version: "5.3"
+    args: ["-i", "-c", "history -r '' 2>diagnostic; echo $?; grep -q 'empty filename' diagnostic && rm diagnostic"]
+    ignore_stderr: true
+
+  - name: "history rejects multiple file operations with status one"
+    stdin: |
+      history -nr 2>diagnostic
+      echo "$?"
+      grep -q 'cannot use more than one of -anrw' diagnostic && rm diagnostic
   - name: "basic history saving"
     args: ["-o", "history"]
     env:
@@ -1329,7 +1363,6 @@ cases:
       unset HISTFILE
 
   - name: "history rejects more than one of -anrw with status 1"
-    known_failure: true # brushx reports the conflict as a usage error, with status 2
     args: ["-o", "history"]
     ignore_stderr: true
     env:
