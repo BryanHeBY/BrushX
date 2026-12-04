@@ -643,3 +643,20 @@ cases:
     incompatible_platforms: ["wasi", "windows"] # spawns a child shell; fd 3 is a Unix notion
     stdin: |
       "$BASH" -c 'echo via3 >&3' 3>&1
+
+  - name: "Syntax error after a complete command in a script file"
+    ignore_stderr: true
+    test_files:
+      - path: "bad-script.sh"
+        contents: |
+          echo before
+          fi
+    args: ["bad-script.sh"]
+
+  - name: "Syntax error after a complete command in a multiline -c string"
+    ignore_stderr: true
+    args:
+      - "-c"
+      - |
+        echo before
+        fi

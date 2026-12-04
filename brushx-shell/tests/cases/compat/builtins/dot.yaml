@@ -202,3 +202,44 @@ cases:
       PATH=missing
       . source.sh
       echo after
+
+  - name: "set -v starts echoing input inside a sourced file"
+    test_files:
+      - path: "verbose-source.sh"
+        contents: |
+          set -v
+          echo visible
+          set +v
+          echo quiet
+          return 4
+          echo unreachable
+    args: ["-c", '. ./verbose-source.sh; echo source-status=$?']
+
+  - name: "A syntax error after a complete sourced command returns to the caller"
+    ignore_stderr: true
+    test_files:
+      - path: "bad-source.sh"
+        contents: |
+          echo from-source
+          fi
+    args: ["-c", '. ./bad-source.sh; echo source-status=$?; echo caller']
+
+  - name: "An empty source file succeeds after a failing command"
+    test_files:
+      - path: "empty.sh"
+        contents: "# no commands"
+    args: ["-c", 'false; . ./empty.sh; echo source-status=$?']
+
+  - name: "A later syntax error in a sourced file returns to a POSIX caller"
+    args:
+      - "--posix"
+      - "-c"
+      - |
+        . ./partial.sh
+        printf 'source:%s\n' "$?"
+    ignore_stderr: true
+    test_files:
+      - path: "partial.sh"
+        contents: |
+          printf 'first\n'
+          echo )

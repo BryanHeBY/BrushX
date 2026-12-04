@@ -178,14 +178,6 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         call_type: callstack::ScriptCallType,
     ) -> Result<ExecutionResult, error::Error> {
         let source_info = crate::SourceInfo::from(path.to_owned());
-        if matches!(call_type, callstack::ScriptCallType::Source)
-            && !self.options().print_shell_input_lines
-        {
-            let parsed = self.parse(opened_file);
-            return self
-                .run_in_script_frame(call_type, &source_info, args, parsed, params)
-                .await;
-        }
         let mut shell = self.enter_script(call_type, &source_info, args.map(Into::into));
         let result = shell
             .run_input_units(
@@ -330,8 +322,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         mode: InputMode,
     ) -> Result<ExecutionResult, error::Error> {
         let mut input = String::new();
-        let mut result = ExecutionResult::new(self.last_exit_status());
+        let mut result = if matches!(mode, InputMode::Source) {
+            ExecutionResult::success()
+        } else {
+            ExecutionResult::new(self.last_exit_status())
+        };
         let mut lines = 0;
+        let mut ran_command = false;
         loop {
             let offset = input.len();
             let eof = reader.read_line(&mut input)? == 0;
@@ -363,12 +360,21 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                         location
                     },
                 );
-                let startup_syntax_error = matches!(mode, InputMode::Startup) && parsed.is_err();
+                let sourced_syntax_error =
+                    matches!(mode, InputMode::Source | InputMode::Startup) && parsed.is_err();
                 result = self.run_parsed_result(parsed, &location, params).await?;
-                if startup_syntax_error {
-                    result.next_control_flow = ExecutionControlFlow::Normal;
+                if sourced_syntax_error {
+                    // POSIX mode can exit on a syntax error in the first command of a
+                    // sourced file. Once it has run a command, return the status instead.
+                    if !matches!(mode, InputMode::Source)
+                        || !self.options().posix_mode
+                        || ran_command
+                    {
+                        result.next_control_flow = ExecutionControlFlow::Normal;
+                    }
                     break;
                 }
+                ran_command = true;
             }
             if !result.is_normal_flow()
                 || eof
