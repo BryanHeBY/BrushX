@@ -954,7 +954,6 @@ cases:
       declare -p arr
 
   - name: "Cannot remove indexed array attribute with +a"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -a arr=(1 2)
       declare +a arr 2>/dev/null
@@ -1102,16 +1101,15 @@ cases:
   # Regression coverage: `+a`/`+A` report why they refuse to remove an array attribute.
   #
   - name: "Removing array attribute reports an error"
-    known_failure: true # TODO: declare improvements required
-    ignore_stderr: true
     stdin: |
       declare -a arr=(1 2)
-      declare +a arr
+      result=$(declare +a arr 2>&1); echo "status: $?"
+      printf '%s\n' "$result" | sed -E 's/^[^ ]*: line [0-9]+: //'
+      declare +a arr=changed scalar=ok 2>/dev/null
       echo "status: $?"
-      declare -p arr
+      declare -p arr scalar
 
   - name: "Removing array attribute from a declared but unset array fails"
-    known_failure: true # TODO: declare improvements required
     ignore_stderr: true
     stdin: |
       declare -a arr
@@ -1120,13 +1118,24 @@ cases:
       declare -p arr
 
   - name: "Removing associative array attribute fails"
-    known_failure: true # TODO: declare improvements required
     ignore_stderr: true
     stdin: |
       declare -A map=([k]=v)
       declare +A map
       echo "status: $?"
       declare -p map
+
+  - name: "Removing an array attribute preserves an unquoted compound assignment"
+    stdin: |
+      declare -a arr=(old)
+      convert=old
+      declare +a arr=(new) 2>/dev/null; echo "update: $?"
+      declare +a fresh=(value) 2>/dev/null; echo "create: $?"
+      declare +a convert=(array) 2>/dev/null; echo "convert: $?"
+      declare +a empty[0]=ignored 2>/dev/null; echo "element: $?"
+      declare +A plain=scalar
+      declare +a missing
+      declare -p arr fresh convert empty plain missing
 
   #
   # Regression coverage: subscript expansion for operands that arrive already expanded.
@@ -1309,25 +1318,24 @@ cases:
       declare -p -i +x | grep -E '^declare -[^ ]+ zz'
 
   - name: "Combining -a and -A is rejected"
-    # A shell treats `-a` and `-A` together as an invalid option combination. brushx accepts it and
-    # lets `-A` win, which lands on the same variable type but without the diagnostic or status.
-    known_failure: true
-    ignore_stderr: true
     stdin: |
-      declare -aA both=(x)
+      result=$(declare -aA both=x 2>&1)
       echo "status: $?"
-      declare -p both 2>&1
+      printf '%s\n' "$result" | sed -E 's/^[^ ]*: line [0-9]+: //'
+      declare -a +a indexed=miss 2>/dev/null; echo "indexed: $?"
+      declare +A -A associative=miss 2>/dev/null; echo "associative: $?"
+      declare -p indexed associative 2>/dev/null; echo "declared: $?"
 
   - name: "Combining -a and -A with a compound operand still creates the variable"
-    # bash reports the invalid option combination and still creates the variable from the
-    # compound operand, as an associative array. brushx creates nothing.
-    known_failure: true
+    # The compound assignment goes through before option validation, without
+    # the unrelated export attribute or scalar assignment.
     ignore_stderr: true
     stdin: |
-      declare -aA both=(x)
+      declare -aAx both=(x) untouched=miss
       echo "status: $?"
       declare -p both 2>/dev/null
       echo "declare_status: $?"
+      declare -p untouched 2>/dev/null; echo "untouched: $?"
 
   - name: "Display diagnostics name the builtin as invoked"
     stdin: |

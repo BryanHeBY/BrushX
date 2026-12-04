@@ -131,6 +131,12 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for DeclareCommand 
 
         let mut result = ExecutionResult::success();
         if !self.declarations.is_empty() {
+            if !self.functions_only()
+                && !self.print_attributes()
+                && let Some(flag) = self.conflicting_array_flag()
+            {
+                return self.reject_conflicting_array_flags(&mut context, verb, flag);
+            }
             for declaration in &self.declarations {
                 let succeeded = if self.print_attributes() && !matches!(verb, DeclareVerb::Readonly)
                 {
@@ -178,6 +184,48 @@ impl DeclareCommand {
     const fn print_attributes(&self) -> bool {
         // Both -p and +p request the declaration form.
         !self.print_options.is_empty()
+    }
+
+    fn conflicting_array_flag(&self) -> Option<char> {
+        let indexed = self.make_indexed_array.contains(&true);
+        let associative = self.make_associative_array.contains(&true);
+        if indexed && (associative || self.make_indexed_array.contains(&false)) {
+            Some('a')
+        } else if associative && self.make_associative_array.contains(&false) {
+            Some('A')
+        } else {
+            None
+        }
+    }
+
+    fn reject_conflicting_array_flags(
+        &self,
+        context: &mut brushx_core::ExecutionContext<'_, impl brushx_core::ShellExtensions>,
+        verb: DeclareVerb,
+        flag: char,
+    ) -> Result<ExecutionResult, brushx_core::Error> {
+        // Bash has already assigned unquoted compound arrays when the builtin
+        // reports this option conflict. Other operands and attributes are untouched.
+        let associative = self.make_associative_array.contains(&true);
+        let compound = Self {
+            global_options: self.global_options.clone(),
+            make_associative_array: if associative { vec![true] } else { vec![] },
+            make_indexed_array: if associative { vec![] } else { vec![true] },
+            ..Self::default()
+        };
+        for declaration in self.declarations.iter().filter(|declaration| {
+            matches!(declaration, brushx_core::CommandArg::Assignment(assignment)
+                if matches!(assignment.value, ast::AssignmentValue::Array(_)))
+        }) {
+            compound.process_declaration(context, declaration, verb)?;
+        }
+
+        writeln!(
+            context.stderr(),
+            "{}: -{flag}: invalid option",
+            context.command_name
+        )?;
+        Ok(brushx_core::ExecutionExitCode::InvalidUsage.into())
     }
 
     fn try_display_declaration(
@@ -349,7 +397,6 @@ impl DeclareCommand {
             return Ok(false);
         }
 
-        // Figure out where we should look.
         // Bash treats explicitly subscripted operands as array assignments in
         // the visible scope even when the declaration specifies -g.
         let lookup = if self.global_options.contains(&true) && assigned_index.is_none() {
@@ -365,34 +412,22 @@ impl DeclareCommand {
         // enclosing scope instead of starting unset; `+=` appends to the
         // inherited value. With no same-name variable anywhere, fall through
         // to ordinary creation.
-        if !self.inherit_options.is_empty() && create_var_local {
-            let inherited = context
+        if !self.inherit_options.is_empty()
+            && create_var_local
+            && let Some(mut var) = context.shell.env().get(&name).map(|(_, var)| var.clone())
+        {
+            self.initialize_variable(
+                &mut var,
+                initial_value,
+                append || assigned_index.is_some(),
+                context.shell.options().export_variables_on_modification,
+                verb,
+            )?;
+            context
                 .shell
-                .env()
-                .get_using_policy(name.as_str(), EnvironmentLookup::Anywhere)
-                .cloned();
-
-            if let Some(mut var) = inherited {
-                self.apply_attributes_before_update(&mut var)?;
-
-                if let Some(initial_value) = initial_value {
-                    var.assign(initial_value, append || assigned_index.is_some())?;
-                }
-
-                if context.shell.options().export_variables_on_modification
-                    && !var.value().is_array()
-                {
-                    var.export();
-                }
-
-                self.apply_attributes_after_update(&mut var, verb)?;
-
-                context
-                    .shell
-                    .env_mut()
-                    .add(name, var, EnvironmentScope::Local)?;
-                return Ok(true);
-            }
+                .env_mut()
+                .add(name, var, EnvironmentScope::Local)?;
+            return Ok(true);
         }
 
         // Look up the variable.
@@ -401,60 +436,120 @@ impl DeclareCommand {
             .env_mut()
             .get_mut_using_policy(name.as_str(), lookup)
         {
-            // A bare `readonly -a name` doesn't retype an existing variable.
-            if !matches!(verb, DeclareVerb::Readonly) || initial_value.is_some() {
-                if change(&self.make_associative_array).is_some() {
-                    var.convert_to_associative_array()?;
+            let compound = assigned_index.is_none()
+                && matches!(initial_value, Some(ShellValueLiteral::Array(_)));
+            let compound_creates_indexed =
+                compound && !var.value().is_array() && !self.make_associative_array.contains(&true);
+            if self.removes_array_type(var.value())
+                || (compound_creates_indexed && self.make_indexed_array.contains(&false))
+            {
+                // An unquoted compound assignment happens before Bash tries to
+                // remove the attribute. Scalar and element assignments do not.
+                if compound && let Some(value) = initial_value {
+                    var.assign(value, append)?;
                 }
-                if change(&self.make_indexed_array).is_some() {
-                    var.convert_to_indexed_array()?;
-                }
+                return Self::array_removal_error(context, &name);
             }
-
-            self.apply_attributes_before_update(var)?;
-
-            if let Some(initial_value) = initial_value {
-                // We append for `name+=value`, or if the declaration included
-                // an explicit index.
-                var.assign(initial_value, append || assigned_index.is_some())?;
-            }
-
-            self.apply_attributes_after_update(var, verb)?;
+            self.update_existing_variable(
+                var,
+                initial_value,
+                append || assigned_index.is_some(),
+                verb,
+            )?;
         } else {
-            let unset_type = if change(&self.make_indexed_array).is_some() {
-                ShellValueUnsetType::IndexedArray
-            } else if change(&self.make_associative_array).is_some() {
-                ShellValueUnsetType::AssociativeArray
-            } else if name_is_array {
-                ShellValueUnsetType::IndexedArray
-            } else {
-                ShellValueUnsetType::Untyped
-            };
-
-            let mut var = ShellVariable::new(ShellValue::Unset(unset_type));
-
-            self.apply_attributes_before_update(&mut var)?;
-
-            if let Some(initial_value) = initial_value {
-                var.assign(initial_value, append)?;
-            }
-
-            if context.shell.options().export_variables_on_modification && !var.value().is_array() {
-                var.export();
-            }
-
-            self.apply_attributes_after_update(&mut var, verb)?;
-
+            let mut var = ShellVariable::new(ShellValue::Unset(self.unset_type(name_is_array)));
             let scope = if create_var_local {
                 EnvironmentScope::Local
             } else {
                 EnvironmentScope::Global
             };
-
+            if self.removes_array_type(var.value()) {
+                if let Some(value) = initial_value {
+                    let value = if assigned_index.is_some() {
+                        ShellValueLiteral::Array(ArrayLiteral::new(Vec::new()))
+                    } else {
+                        value
+                    };
+                    var.assign(value, append)?;
+                }
+                context.shell.env_mut().add(&name, var, scope)?;
+                return Self::array_removal_error(context, &name);
+            }
+            self.initialize_variable(
+                &mut var,
+                initial_value,
+                append,
+                context.shell.options().export_variables_on_modification,
+                verb,
+            )?;
             context.shell.env_mut().add(name, var, scope)?;
         }
 
         Ok(true)
+    }
+
+    fn unset_type(&self, name_is_array: bool) -> ShellValueUnsetType {
+        if self.make_associative_array.contains(&true) {
+            ShellValueUnsetType::AssociativeArray
+        } else if self.make_indexed_array.contains(&true) || name_is_array {
+            ShellValueUnsetType::IndexedArray
+        } else {
+            ShellValueUnsetType::Untyped
+        }
+    }
+
+    fn update_existing_variable(
+        &self,
+        variable: &mut ShellVariable,
+        initial_value: Option<ShellValueLiteral>,
+        append: bool,
+        verb: DeclareVerb,
+    ) -> Result<(), brushx_core::Error> {
+        // A bare `readonly -a name` doesn't retype an existing variable.
+        if !matches!(verb, DeclareVerb::Readonly) || initial_value.is_some() {
+            if self.make_associative_array.contains(&true) {
+                variable.convert_to_associative_array()?;
+            }
+            if self.make_indexed_array.contains(&true) {
+                variable.convert_to_indexed_array()?;
+            }
+        }
+        self.initialize_variable(variable, initial_value, append, false, verb)
+    }
+
+    fn initialize_variable(
+        &self,
+        variable: &mut ShellVariable,
+        initial_value: Option<ShellValueLiteral>,
+        append: bool,
+        allexport: bool,
+        verb: DeclareVerb,
+    ) -> Result<(), brushx_core::Error> {
+        self.apply_attributes_before_update(variable)?;
+        if let Some(value) = initial_value {
+            variable.assign(value, append)?;
+        }
+        if allexport && !variable.value().is_array() {
+            variable.export();
+        }
+        self.apply_attributes_after_update(variable, verb)
+    }
+
+    fn removes_array_type(&self, value: &ShellValue) -> bool {
+        (value.is_indexed_array() && self.make_indexed_array.contains(&false))
+            || (value.is_associative_array() && self.make_associative_array.contains(&false))
+    }
+
+    fn array_removal_error(
+        context: &brushx_core::ExecutionContext<'_, impl brushx_core::ShellExtensions>,
+        name: &str,
+    ) -> Result<bool, brushx_core::Error> {
+        writeln!(
+            context.stderr(),
+            "{}: {name}: cannot destroy array variables in this way",
+            context.command_name
+        )?;
+        Ok(false)
     }
 
     #[expect(clippy::type_complexity)]
