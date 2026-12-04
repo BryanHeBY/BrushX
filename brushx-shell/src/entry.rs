@@ -413,6 +413,7 @@ async fn run_with_editor(
         let mut input = TerminalInput {
             editor,
             tried_inputrc: false,
+            last_read_edited: false,
         };
         return run_in_shell(shell, args, &mut input, ui_options).await;
     }
@@ -424,6 +425,7 @@ async fn run_with_editor(
 struct TerminalInput<'a, B> {
     editor: &'a mut B,
     tried_inputrc: bool,
+    last_read_edited: bool,
 }
 
 #[cfg(all(minimal_backend, any(reedline_backend, vt_backend, basic_backend)))]
@@ -457,6 +459,7 @@ impl<B: brushx_interactive::InputBackend> brushx_interactive::InputBackend
             brushx_builtins::load_default_inputrc(&mut *state).await;
         }
         drop(state);
+        self.last_read_edited = editing;
         if editing {
             self.editor
                 .read_line_with_continuation(shell, prompt, lazy_continuation)
@@ -465,6 +468,20 @@ impl<B: brushx_interactive::InputBackend> brushx_interactive::InputBackend
             brushx_interactive::MinimalInputBackend
                 .read_line_with_continuation(shell, prompt, lazy_continuation)
                 .await
+        }
+    }
+
+    fn get_read_buffer(&self) -> Option<(String, usize)> {
+        if self.last_read_edited {
+            self.editor.get_read_buffer()
+        } else {
+            None
+        }
+    }
+
+    fn set_read_buffer(&mut self, buffer: String, cursor: usize) {
+        if self.last_read_edited {
+            self.editor.set_read_buffer(buffer, cursor);
         }
     }
 }

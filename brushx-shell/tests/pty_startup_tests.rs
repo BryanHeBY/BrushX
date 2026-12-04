@@ -85,13 +85,36 @@ fn noediting_can_enable_and_disable_emacs_mode_at_runtime() -> anyhow::Result<()
     assert!(!captures.before().windows(5).any(|part| part == b"OLD\r\n"));
     expect_answering_queries(&mut session, DEFAULT_PROMPT)?;
 
-    session.send_line("set +o emacs")?;
+    // Repainting the command also draws the prompt. Wait for its output before
+    // checking the next prompt or sending input to the unedited reader.
+    session.send_line("set +o emacs; printf 'mode:%d\\n' 42")?;
+    session.expect("mode:42\r\n")?;
     let captures = session.expect(expectrl::Any::boxed(vec![
         Box::new(DEFAULT_PROMPT),
         Box::new("\x1b[6n"),
     ]))?;
     assert_eq!(captures.get(0), Some(DEFAULT_PROMPT.as_bytes()));
     expect_responsive_shell(session, false)
+}
+
+#[cfg(all(reedline_backend, minimal_backend))]
+#[test]
+fn default_editor_round_trips_a_bound_commands_buffer() -> anyhow::Result<()> {
+    let mut session = spawn_shell(brushx_command(&[]))?;
+    expect_answering_queries(&mut session, DEFAULT_PROMPT)?;
+    session.send_line(
+        r#"widget() { READLINE_LINE="${READLINE_LINE}4"; READLINE_POINT=${#READLINE_LINE}; }; bind -x '"\C-g": widget'; printf 'bound:%d\n' 42"#,
+    )?;
+    expect_answering_queries(&mut session, "bound:42\r\n")?;
+    expect_answering_queries(&mut session, DEFAULT_PROMPT)?;
+    session.send("echo result:\x07")?;
+    expect_answering_queries(&mut session, "echo result:4")?;
+    session.send("2\r")?;
+    expect_answering_queries(&mut session, "\r\nresult:42\r\n")?;
+    expect_answering_queries(&mut session, DEFAULT_PROMPT)?;
+    session.send_line("exit")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
 }
 
 #[cfg(minimal_backend)]
