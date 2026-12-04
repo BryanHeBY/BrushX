@@ -8,6 +8,9 @@ use crate::{
     arithmetic::Evaluatable as _, callstack, error, interp::Execute as _, openfiles,
 };
 
+const MIN_SOURCE_LOOKAHEAD: usize = 8 * 1024;
+const MAX_SOURCE_LOOKAHEAD: usize = 1024 * 1024;
+
 #[derive(Clone, Copy)]
 enum InputMode {
     CommandString,
@@ -178,10 +181,28 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         call_type: callstack::ScriptCallType,
     ) -> Result<ExecutionResult, error::Error> {
         let source_info = crate::SourceInfo::from(path.to_owned());
+        let lookahead = match (&opened_file, call_type) {
+            (openfiles::OpenFile::File(file), callstack::ScriptCallType::Source)
+                if !self.options().print_shell_input_lines =>
+            {
+                file.metadata()
+                    .ok()
+                    .filter(std::fs::Metadata::is_file)
+                    .and_then(|metadata| usize::try_from(metadata.len()).ok())
+                    .filter(|&bytes| bytes >= MIN_SOURCE_LOOKAHEAD)
+                    .map(|bytes| bytes.min(MAX_SOURCE_LOOKAHEAD))
+            }
+            _ => None,
+        };
+        let reader = if let Some(capacity) = lookahead {
+            BufReader::with_capacity(capacity, opened_file)
+        } else {
+            BufReader::new(opened_file)
+        };
         let mut shell = self.enter_script(call_type, &source_info, args.map(Into::into));
         let result = shell
             .run_input_units(
-                BufReader::new(opened_file),
+                reader,
                 &source_info,
                 params,
                 match call_type {
@@ -321,6 +342,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         params: &ExecutionParameters,
         mode: InputMode,
     ) -> Result<ExecutionResult, error::Error> {
+        let mut buffered_unit =
+            if matches!(mode, InputMode::Source) && !self.options().print_shell_input_lines {
+                self.read_buffered_source_unit(&mut reader)?
+            } else {
+                None
+            };
         let mut input = String::new();
         let mut result = if matches!(mode, InputMode::Source) {
             ExecutionResult::success()
@@ -330,21 +357,27 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let mut lines = 0;
         let mut ran_command = false;
         loop {
-            let offset = input.len();
-            let eof = reader.read_line(&mut input)? == 0;
-            if eof && input.is_empty() {
-                break;
-            }
-            if !eof {
-                self.echo_shell_input(input.get(offset..).unwrap_or_default(), params)?;
-                lines += 1;
-            }
-            let Some(parsed) = (if eof {
-                Some(self.parse_string(input.as_str()))
+            let (parsed, eof) = if let Some((program, line_count)) = buffered_unit.take() {
+                lines = line_count;
+                (Ok(program), false)
             } else {
-                self.parse_input_unit(&input)
-            }) else {
-                continue;
+                let offset = input.len();
+                let eof = reader.read_line(&mut input)? == 0;
+                if eof && input.is_empty() {
+                    break;
+                }
+                if !eof {
+                    self.echo_shell_input(input.get(offset..).unwrap_or_default(), params)?;
+                    lines += 1;
+                }
+                let parsed = if eof {
+                    self.parse_string(input.as_str())
+                } else if let Some(parsed) = self.parse_input_unit(&input) {
+                    parsed
+                } else {
+                    continue;
+                };
+                (parsed, eof)
             };
 
             // A blank line is an input unit for -t but does not change $?'s value.
@@ -387,6 +420,38 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             lines = 0;
         }
         Ok(result)
+    }
+
+    /// Avoid reparsing each prefix when a sourced file starts with a large compound command.
+    /// Only consume a complete unit that ends on the last buffered line, so later lines are
+    /// read under whatever options the command leaves in effect.
+    fn read_buffered_source_unit(
+        &self,
+        reader: &mut impl BufRead,
+    ) -> std::io::Result<Option<(brushx_parser::ast::Program, usize)>> {
+        use brushx_parser::ast::SourceLocation as _;
+
+        let bytes = reader.fill_buf()?;
+        if bytes.len() < MIN_SOURCE_LOOKAHEAD || !bytes.ends_with(b"\n") {
+            return Ok(None);
+        }
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return Ok(None);
+        };
+        let Some(Ok(program)) = self.parse_input_unit(text) else {
+            return Ok(None);
+        };
+        let lines = text.lines().count();
+        if let [command] = program.complete_commands.as_slice()
+            && command
+                .location()
+                .is_some_and(|span| span.end.line == lines)
+        {
+            let consumed = bytes.len();
+            reader.consume(consumed);
+            return Ok(Some((program, lines)));
+        }
+        Ok(None)
     }
 
     /// Executes the given string as a shell program, returning the resulting exit status.
@@ -655,4 +720,29 @@ const fn finish_script_result(mut result: ExecutionResult) -> ExecutionResult {
         result.next_control_flow = ExecutionControlFlow::Normal;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn buffered_source_requires_one_complete_unit() -> std::io::Result<()> {
+        let shell: crate::Shell = crate::Shell::default();
+        let comment = "ignored".repeat(MIN_SOURCE_LOOKAHEAD);
+        let source = format!("{{\n  # {comment}\n  :\n}}\n");
+
+        let mut reader = std::io::Cursor::new(&source);
+        let unit = shell.read_buffered_source_unit(&mut reader)?;
+        assert_eq!(unit.map(|(_, lines)| lines), Some(4));
+        assert_eq!(reader.position(), source.len() as u64);
+
+        for tail in ["# later input\n", ": second command\n", "if\n"] {
+            let mut reader = std::io::Cursor::new(format!("{source}{tail}"));
+            assert!(shell.read_buffered_source_unit(&mut reader)?.is_none());
+            assert_eq!(reader.position(), 0);
+        }
+        Ok(())
+    }
 }
