@@ -476,6 +476,8 @@ async fn read_line_with_reader(
 
             InputEvent::Char(ch) => {
                 if ch == NUL_DELIMITER && config.delimiter != Some(NUL_DELIMITER) {
+                    // A discarded NUL still consumes a preceding escape.
+                    pending_backslash = false;
                     continue;
                 }
                 // Handle backslash escape processing (when enabled).
@@ -596,6 +598,11 @@ impl ReadCommand {
         &self,
         file: &brushx_core::openfiles::OpenFile,
     ) -> Result<Option<brushx_core::terminal::AutoModeGuard>, brushx_core::Error> {
+        // The terminal settings stubs can create a guard for any file.
+        if !file.is_terminal() {
+            return Ok(None);
+        }
+
         let mode = brushx_core::terminal::AutoModeGuard::new(file.to_owned()).ok();
         if let Some(mode) = &mode {
             let config = brushx_core::terminal::Settings::builder()
