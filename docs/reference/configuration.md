@@ -92,11 +92,11 @@ no suggestion.
 
 With suggestion navigation off, Reedline Up/Down use prefix history when not
 moving between input lines. The explicit `history-search-backward` and
-`history-search-forward` bindings share this behavior. Editing text starts
-a new search. The first
-backward search starts at the newest match for the text before the cursor.
-Moving only the cursor keeps the current search. Moving forward past the
-newest match restores the original draft and cursor. Readline settings for
+`history-search-forward` bindings also match the text before the cursor.
+Editing text starts a new search at the newest match. Moving only the cursor
+keeps the current search. An explicit forward search stops at the newest match.
+The default Down arrow restores the original draft and cursor after the last
+match. Readline settings for
 marking or reverting edits to recalled commands keep their existing history
 behavior.
 

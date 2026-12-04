@@ -1252,6 +1252,46 @@ fn readline_history_navigation_duplicate_policies() -> anyhow::Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn sourced_history_search_stays_on_the_latest_prefix_match() -> anyhow::Result<()> {
+    let bindings = tempfile::NamedTempFile::new()?;
+    std::fs::write(
+        bindings.path(),
+        r#"
+bind '"\C-g":history-search-backward' || return
+bind '"\C-o":history-search-forward' || return
+bind -x '"\C-t":printf "history-state:[%s]:%s\n" "$READLINE_LINE" "$READLINE_POINT"' || return
+history -c
+history -s 'echo key-a'
+history -s 'echo other'
+history -s 'echo key-b'
+"#,
+    )?;
+    let path =
+        brushx_core::escape::single_quote(bindings.path().to_str().context("bindings path")?);
+    for_readline_shell("", |shell| {
+        shell.run_and_expect(
+            &format!(". {path}; printf 'source-status:%s\\n' \"$?\""),
+            "source-status:0",
+        )?;
+        shell.session.send("echo keZZ\x1b[D\x1b[D")?;
+        for (key, line) in [
+            ("\x0f", "echo keZZ"),
+            ("\x07", "echo key-b"),
+            ("\x07", "echo key-a"),
+            ("\x0f", "echo key-b"),
+            ("\x0f", "echo key-b"),
+            ("\x07", "echo key-a"),
+        ] {
+            shell.session.send(format!("{key}\x14"))?;
+            shell.expect(&format!("history-state:[{line}]:7\r\n"))?;
+            shell.resume_host_callback()?;
+        }
+        shell.clear_line()
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn readline_prefix_history_edits_restart_at_the_latest_match() -> anyhow::Result<()> {
     const UP: &str = "\x1b[A";
     const DOWN: &str = "\x1b[B";
@@ -1282,7 +1322,8 @@ fn readline_prefix_history_edits_restart_at_the_latest_match() -> anyhow::Result
                 }
                 // Explicit search keeps its prefix point. Reposition the
                 // default arrows there only for the tests that edit that prefix.
-                let to_prefix = if inputrc.contains("history-search-backward") {
+                let explicit_search = inputrc.contains("history-search-backward");
+                let to_prefix = if explicit_search {
                     String::new()
                 } else {
                     LEFT.repeat("nch-new".len())
@@ -1310,7 +1351,11 @@ fn readline_prefix_history_edits_restart_at_the_latest_match() -> anyhow::Result
                         format!("{UP}{to_prefix}{DELETE}{DELETE}X{UP}{DELETE}{UP}"),
                         "bzero-latest",
                     ),
-                    ('g', format!("{UP}{UP}{DOWN}{DOWN}"), "bra"),
+                    (
+                        'g',
+                        format!("{UP}{UP}{DOWN}{DOWN}"),
+                        if explicit_search { "branch-new" } else { "bra" },
+                    ),
                     ('h', format!("{UP}{UP}{to_prefix}X{UNDO}{UP}"), "branch-new"),
                     (
                         'j',
@@ -1328,11 +1373,15 @@ fn readline_prefix_history_edits_restart_at_the_latest_match() -> anyhow::Result
                         &format!("check-{key}-{expected}"),
                     )?;
                 }
-                // A draft can contain more than the prefix: restore both its
-                // right-hand text and the point before it.
+                // Default arrows restore the draft, including text after the cursor.
+                // Explicit search keeps the matched line and the prefix's cursor.
                 shell.run_and_expect(
                     &format!("echo check-i-braTAIL{}{UP}{DOWN}Z", LEFT.repeat(4)),
-                    "check-i-braZTAIL",
+                    if explicit_search {
+                        "check-i-braZnch-new"
+                    } else {
+                        "check-i-braZTAIL"
+                    },
                 )
             },
         )?;

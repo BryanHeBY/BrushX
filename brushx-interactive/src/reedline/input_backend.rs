@@ -474,6 +474,11 @@ impl ReedlineInputBackend {
             style_prompt: reedline.effective_ansi_coloring(),
         };
         let signal = reedline.read_line(&prompt);
+        if !matches!(signal, Ok(reedline::Signal::HostCommand(_))) {
+            // A shell key binding can inspect the buffer mid-search. A text
+            // change from a binding is detected by the editor's text revision.
+            self.readline_session.lock().end_history_search();
+        }
         if self.hosted {
             if let Some(extensions) = &self.extensions {
                 extensions.clear_editor_frame();

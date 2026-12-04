@@ -411,7 +411,6 @@ impl ReadlineSession {
     }
 
     pub(super) fn begin(&mut self, options: ReadlineOptions, utf8_locale: bool) {
-        self.history = None;
         self.navigation.begin();
         self.suggestion = None;
         self.suggestion_after_accept = None;
@@ -421,6 +420,10 @@ impl ReadlineSession {
         self.options = options;
         self.utf8_locale = utf8_locale;
         self.listing.cancel();
+    }
+
+    pub(super) fn end_history_search(&mut self) {
+        self.history = None;
     }
 
     pub(super) fn remember_hint_acceptance(&mut self, event: &ReedlineEvent) {
@@ -739,6 +742,11 @@ impl ReadlineSession {
             search.prefix_search != plain
                 && search.revision == revision
                 && search.last.text == current.text
+                && history
+                    .get_by_id(search.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|item| item.command_line == current.text)
         });
         let draft_prefix = if plain {
             ""
@@ -818,7 +826,9 @@ impl ReadlineSession {
             return Some(next);
         }
 
-        if !backward {
+        // A forward prefix-search key stays on the last match. The default
+        // arrows and next-history still advance to the original draft.
+        if !backward && !matches!(action, Action::HistoryForward) {
             return previous.map(|search| search.draft);
         }
         self.history = previous;
