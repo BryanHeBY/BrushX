@@ -98,6 +98,9 @@ schema = ["dep:schemars"]
 [lints]
 workspace = true
 
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [dependencies]
 brushx-core = { version = "^0.1.0", path = "../brushx-core" }
 brushx-winnow-args-adapter = { version = "^0.1.0", path = "../brushx-winnow-args-adapter" }

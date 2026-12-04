@@ -3,13 +3,20 @@
 //! `minimal_backend`. A backend's feature can be enabled for any target; it's
 //! offered only where it works.
 
-fn main() {
+fn main() -> Result<(), embed_resource::CompilationResult> {
     println!("cargo::rerun-if-changed=build.rs");
 
     let families = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
     let unix = families.split(',').any(|family| family == "unix");
     let windows = families.split(',').any(|family| family == "windows");
     let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some();
+
+    if windows {
+        println!("cargo::rerun-if-changed=resources/brushx.rc");
+        println!("cargo::rerun-if-changed=resources/brushx.ico");
+        embed_resource::compile_for("resources/brushx.rc", ["brushx"], embed_resource::NONE)
+            .manifest_required()?;
+    }
 
     let backends = [
         // reedline draws through crossterm, which builds only for Unix and Windows
@@ -30,4 +37,5 @@ fn main() {
             println!("cargo::rustc-cfg={cfg}");
         }
     }
+    Ok(())
 }

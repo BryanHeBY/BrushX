@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>BrushX</title>
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#07543C" stroke="#FFFFFF" stroke-opacity=".22" stroke-width="2"/>
+  <path fill="#FFFFFF" fill-rule="evenodd" d="
+    M33 25h14v29c5-5 12-8 20-8h3c16 0 28 12 28 28v5c0 17-12 29-28 29H61c-17 0-28-11-28-28V25z
+    M56.5 60h18L67 69.5q-1.5 2-3 0z
+    M49.5 66.5l7.8 9.5q1 1 0 2l-7.8 9.5Q47 84 47 79v-5q0-4.5 2.5-7.5z
+    M81.5 66.5Q84 69.5 84 74v5q0 5-2.5 8.5L73.7 78q-1-1 0-2z
+    M56.5 94l7.5-9.5q1.5-2 3 0l7.5 9.5z
+  "/>
+</svg>
