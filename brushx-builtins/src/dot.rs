@@ -1,13 +1,15 @@
-use std::path::Path;
-
 use brushx_core::builtins;
 
 /// Evaluate the provided script in the current shell environment.
 #[derive(winnow_args::Args)]
 #[arg(disable_help_short, disable_version_flag, disable_help_subcommand)]
 pub(crate) struct DotCommand {
+    /// Search this path instead of PATH.
+    #[arg(short = 'p', value_name = "PATH")]
+    search_path: Option<String>,
+
     /// Path to the script to evaluate.
-    #[arg(positional, double_dash = "automatic")]
+    #[arg(positional, double_dash = "automatic", stop_flags)]
     script_path: String,
 
     /// Any arguments to be passed as positional parameters to the script.
@@ -27,8 +29,9 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for DotCommand {
         // TODO(dot): Handle trap inheritance.
         context
             .shell
-            .source_script(
-                Path::new(&self.script_path),
+            .source_script_by_name(
+                &self.script_path,
+                self.search_path.as_deref(),
                 self.script_args.iter(),
                 &context.params,
             )

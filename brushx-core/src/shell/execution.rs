@@ -56,6 +56,39 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         .await
     }
 
+    /// Sources a file using the lookup rules of the `.` builtin.
+    ///
+    /// `search_path` overrides `PATH` and suppresses the working-directory fallback.
+    /// Names containing a path separator are always opened directly.
+    pub async fn source_script_by_name<S: Into<String>, I: Iterator<Item = S>>(
+        &mut self,
+        name: &str,
+        search_path: Option<&str>,
+        args: I,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let operand = Path::new(name);
+        let default_path = self.env_str("PATH");
+        let lookup = (!name.is_empty() && !crate::sys::fs::contains_path_separator(name))
+            .then_some(())
+            .and_then(|()| search_path.or(default_path.as_deref()));
+        let searched = lookup
+            .filter(|_| search_path.is_some() || self.options().source_builtin_searches_path)
+            .and_then(|path| self.open_script_in_search_path(operand, path, params));
+        let opened = if let Some(found) = searched {
+            Ok(found)
+        } else if lookup.is_none() || (search_path.is_none() && !self.options().posix_mode) {
+            self.open_script_file(operand, params)
+                .map(|file| (operand.to_owned(), file))
+        } else {
+            Err(IoErrorKind::NotFound.into())
+        };
+        let (path, file) =
+            opened.map_err(|err| error::ErrorKind::FailedSourcingFile(operand.to_owned(), err))?;
+        self.execute_opened_script(&path, file, args, params, callstack::ScriptCallType::Source)
+            .await
+    }
+
     /// Source an already parsed program, as [`Self::source_script`] sources a file: in a
     /// script's call frame, with `args` as its positional parameters. A library sourced by
     /// many scripts then needs parsing only once.
@@ -113,7 +146,18 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let opened_file = self
             .open_script_file(path, params)
             .map_err(|err| error::ErrorKind::FailedSourcingFile(path.to_owned(), err))?;
+        self.execute_opened_script(path, opened_file, args, params, call_type)
+            .await
+    }
 
+    async fn execute_opened_script<S: Into<String>, I: Iterator<Item = S>>(
+        &mut self,
+        path: &Path,
+        opened_file: openfiles::OpenFile,
+        args: I,
+        params: &ExecutionParameters,
+        call_type: callstack::ScriptCallType,
+    ) -> Result<ExecutionResult, error::Error> {
         let source_info = crate::SourceInfo::from(path.to_owned());
         if matches!(call_type, callstack::ScriptCallType::Source)
             && !self.options().print_shell_input_lines
@@ -186,15 +230,27 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             Err(err) => return Err(err),
         }
 
-        if let Some(path) = self.env_str("PATH") {
-            for dir in crate::sys::fs::split_paths(path.as_ref()) {
-                let candidate = dir.join(operand);
-                if let Ok(file) = self.open_script_file(&candidate, params) {
-                    return Ok((candidate, file));
-                }
-            }
-        }
-        Err(IoErrorKind::NotFound.into())
+        self.env_str("PATH")
+            .and_then(|path| self.open_script_in_search_path(operand, &path, params))
+            .ok_or_else(|| IoErrorKind::NotFound.into())
+    }
+
+    fn open_script_in_search_path(
+        &self,
+        operand: &Path,
+        path: &str,
+        params: &ExecutionParameters,
+    ) -> Option<(PathBuf, openfiles::OpenFile)> {
+        crate::sys::fs::split_paths(path).find_map(|dir| {
+            let base = if dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                &dir
+            };
+            let candidate = base.join(operand);
+            let file = self.open_script_file(&candidate, params).ok()?;
+            Some((candidate, file))
+        })
     }
 
     /// Runs a script's program in a new call frame for the script, as every way of running

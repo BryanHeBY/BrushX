@@ -174,3 +174,31 @@ cases:
   - name: ". --help prints what help . prints"
     stdin: |
       [[ "$(. --help; echo .)" == "$(help .; echo .)" ]] && echo "same"
+
+  - name: "source searches PATH for readable files before falling back to the current directory"
+    test_files:
+      - path: "lookup/source.sh"
+        contents: |
+          printf 'searched %s %s\n' "${BASH_SOURCE[0]}" "$1"
+      - path: "source.sh"
+        contents: |
+          printf 'local %s %s\n' "$1" "$2"
+    stdin: |
+      PATH=lookup:$PATH
+      source source.sh first
+      source ./source.sh -p second
+      shopt -u sourcepath
+      . source.sh third
+      . -p lookup source.sh fourth
+
+  - name: "source in POSIX mode skips the working directory fallback"
+    ignore_stderr: true
+    test_files:
+      - path: "source.sh"
+        contents: |
+          echo fallback
+    stdin: |
+      set -o posix
+      PATH=missing
+      . source.sh
+      echo after
