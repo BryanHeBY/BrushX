@@ -110,10 +110,11 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand 
 
         if self.append_rest_of_file_to_session || self.append_file_to_session {
             let new_only = self.append_rest_of_file_to_session;
-            return match context
-                .shell
-                .read_history_file(file_path.as_deref(), new_only)
-            {
+            return match context.shell.read_history_file_in_context(
+                file_path.as_deref(),
+                new_only,
+                &context.params,
+            ) {
                 Ok(()) => Ok(ExecutionResult::success()),
                 Err(err) if err.as_io_error().is_some() => Ok(ExecutionResult::general_error()),
                 Err(err) => Err(err),

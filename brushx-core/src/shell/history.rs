@@ -2,19 +2,22 @@
 
 use std::{
     collections::BTreeSet,
-    io::{Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
 use crate::{
-    error,
+    ExecutionParameters, error,
     history::{History, HistoryControl, HistoryWriteMode},
     history_file::{
-        ReadPosition, complete_record_end, history_line_ends, lock_history_file, tail_checksum,
-        trim_history_bytes, write_startup_trim,
+        ImportFormat, ReadPosition, complete_record_end, history_line_ends, is_timestamp_marker,
+        lock_history_file, tail_checksum, trim_history_bytes, write_startup_trim,
     },
     openfiles, patterns,
-    sys::fs::{HistoryFileIdentity, history_file_identity_at_path, history_file_metadata},
+    sys::{
+        fd::{open_regular_file, read_file_from},
+        fs::{HistoryFileIdentity, history_file_identity_at_path, history_file_metadata},
+    },
 };
 
 /// Joins the lines of a multi-line command the way bash's `cmdhist` does.
@@ -156,7 +159,7 @@ const MAX_FILE_SIZE_FOR_HISTORY_IMPORT: u64 = 1024 * 1024 * 1024; // 1 GiB
 
 /// Reads the tail and its checksum prefix, with the same size limit as startup imports.
 fn read_history_tail(
-    file: &mut std::fs::File,
+    file: &std::fs::File,
     start: u64,
     length: u64,
 ) -> Result<Vec<u8>, error::Error> {
@@ -164,8 +167,8 @@ fn read_history_tail(
         return Err(error::ErrorKind::HistoryFileTooLargeToImport.into());
     }
     let mut bytes = Vec::new();
-    file.seek(SeekFrom::Start(start))?;
-    file.take(MAX_FILE_SIZE_FOR_HISTORY_IMPORT + 1)
+    read_file_from(file, start)?
+        .take(MAX_FILE_SIZE_FOR_HISTORY_IMPORT + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FILE_SIZE_FOR_HISTORY_IMPORT {
         return Err(error::ErrorKind::HistoryFileTooLargeToImport.into());
@@ -282,7 +285,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ) -> Result<(), error::Error> {
         let original_len = snapshot.bytes.len();
         let complete_end = complete_record_end(&snapshot.bytes);
+        // Automatic history loading preserves saved multiline entries across sessions.
         let mut history = History::import(&snapshot.bytes[..complete_end])?;
+        self.history_file_state.multiline_reads |=
+            self.env.is_set("HISTTIMEFORMAT") && is_timestamp_marker(&snapshot.bytes);
         if let Some(limit) = self.history_size_limit() {
             history.retain_last(limit);
         }
@@ -432,6 +438,29 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         path: Option<&Path>,
         new_only: bool,
     ) -> Result<(), error::Error> {
+        self.read_history_file_impl(path, new_only, None)
+    }
+
+    /// Imports a history file for `history -r` or `history -n`.
+    ///
+    /// Descriptor paths use this command's redirections, and timestamped entries follow
+    /// the session's Bash history-file reading rules. Incremental reads share the cursors
+    /// used by [`Shell::read_history_file`](crate::Shell::read_history_file).
+    pub fn read_history_file_in_context(
+        &mut self,
+        path: Option<&Path>,
+        new_only: bool,
+        params: &ExecutionParameters,
+    ) -> Result<(), error::Error> {
+        self.read_history_file_impl(path, new_only, Some(params))
+    }
+
+    fn read_history_file_impl(
+        &mut self,
+        path: Option<&Path>,
+        new_only: bool,
+        params: Option<&ExecutionParameters>,
+    ) -> Result<(), error::Error> {
         let configured_path = self.history_file_path();
         let Some(mut path) = path
             .map(|path| self.absolute_path(path))
@@ -441,8 +470,20 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         };
 
         let mut alternate = configured_path.as_ref() != Some(&path);
-        let result = (|| {
-            let file = std::fs::File::open(&path)?;
+        let result: Result<(), error::Error> = (|| {
+            let file = if let Some(params) = params
+                && let Some(fd) = super::fs::shell_fd_path_to_fd(&path)
+            {
+                let file = params
+                    .try_fd(self, fd)
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+                open_regular_file(&file)?
+            } else {
+                if params.is_some() && !path.metadata()?.is_file() {
+                    return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+                }
+                std::fs::File::open(&path)?
+            };
             let (metadata, file_id) = history_file_metadata(&file)?;
             if alternate
                 && let Some(configured) = configured_path
@@ -453,7 +494,27 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 alternate = false;
                 path = configured;
             }
-            self.read_open_history_file(file, path, metadata.len(), file_id, alternate, new_only)
+            let format = if params.is_some() {
+                self.explicit_history_import_format(&file)?
+            } else {
+                ImportFormat::Stream
+            };
+            let position = ReadPosition {
+                path,
+                offset: 0,
+                identity: file_id,
+                checksum: 0,
+            };
+            self.read_open_history_file(
+                &file,
+                position,
+                metadata.len(),
+                alternate,
+                new_only,
+                format,
+            )?;
+            self.history_file_state.multiline_reads |= matches!(format, ImportFormat::Multiline);
+            Ok(())
         })();
         if alternate
             && result
@@ -466,6 +527,31 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         result
     }
 
+    fn explicit_history_import_format(
+        &self,
+        file: &std::fs::File,
+    ) -> Result<ImportFormat, error::Error> {
+        let mut first_bytes = [0; 2];
+        match read_file_from(file, 0)?.read_exact(&mut first_bytes) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => (),
+            Err(error) => return Err(error.into()),
+        }
+        Ok(self.history_import_format(&first_bytes))
+    }
+
+    fn history_import_format(&self, bytes: &[u8]) -> ImportFormat {
+        let starts_with_timestamp = is_timestamp_marker(bytes);
+        let time_format_set = self.env.is_set("HISTTIMEFORMAT");
+        if self.history_file_state.multiline_reads || (starts_with_timestamp && time_format_set) {
+            ImportFormat::Multiline
+        } else if starts_with_timestamp || time_format_set {
+            ImportFormat::Timestamped
+        } else {
+            ImportFormat::Plain
+        }
+    }
+
     #[expect(
         clippy::cast_possible_truncation,
         reason = "only the checksum prefix length, at most 256 bytes, is converted to usize"
@@ -476,12 +562,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     )]
     fn read_open_history_file(
         &mut self,
-        mut file: std::fs::File,
-        path: PathBuf,
+        file: &std::fs::File,
+        mut position: ReadPosition,
         length: u64,
-        file_id: Option<HistoryFileIdentity>,
         alternate: bool,
         new_only: bool,
+        format: ImportFormat,
     ) -> Result<(), error::Error> {
         let read_position = if alternate {
             &self.history_file_state.alternate_read_position
@@ -493,15 +579,15 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         } else {
             None
         };
-        let candidate = stored.as_ref().and_then(|position| {
-            (position.offset <= length
-                && position.identity == file_id
-                && (file_id.is_some() || position.path == path))
-                .then_some(position.offset)
+        let candidate = stored.as_ref().and_then(|stored| {
+            (stored.offset <= length
+                && stored.identity == position.identity
+                && (position.identity.is_some() || stored.path == position.path))
+                .then_some(stored.offset)
         });
 
         let read_from = candidate.map_or(0, |position| position.saturating_sub(256));
-        let mut bytes = read_history_tail(&mut file, read_from, length)?;
+        let mut bytes = read_history_tail(file, read_from, length)?;
 
         let mut offset = candidate.unwrap_or(0);
         let mut prefix_len = (offset - read_from) as usize;
@@ -514,16 +600,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         {
             offset = 0;
             prefix_len = 0;
-            bytes = read_history_tail(&mut file, 0, length)?;
+            bytes = read_history_tail(file, 0, length)?;
         }
 
         let new_bytes = &bytes[prefix_len..];
-        let complete_end = complete_record_end(new_bytes);
+        let complete_end = format.complete_end(new_bytes);
         let complete_bytes = &new_bytes[..complete_end];
         let mut skip_bytes = 0;
         if alternate {
             let lines_read = self.history_file_state.alternate_read_lines;
-            let mut line_ends = history_line_ends(complete_bytes);
+            let mut line_ends = history_line_ends(complete_bytes, format);
             // A different or shortened named file still starts at the previous
             // line position. The configured file has its own recovery cursor.
             let mut skipped = 0;
@@ -536,35 +622,27 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             let previous = if offset == 0 { 0 } else { lines_read };
             self.history_file_state.alternate_read_lines = previous + skipped + line_ends.count();
         }
+        position.offset = offset;
         if complete_end == 0 {
-            self.record_history_read(
-                ReadPosition {
-                    path,
-                    offset,
-                    identity: file_id,
-                    checksum: tail_checksum(&bytes[..prefix_len]),
-                },
-                alternate,
-                length,
-            );
+            position.checksum = tail_checksum(&bytes[..prefix_len]);
+            self.record_history_read(position, alternate, length);
             return Ok(());
         }
 
         let cursor_reset = !alternate
             && new_only
-            && stored.as_ref().is_some_and(|position| {
-                position.path == path && position.offset > 0 && offset == 0
+            && stored.as_ref().is_some_and(|stored| {
+                stored.path == position.path && stored.offset > 0 && offset == 0
             });
         let imported = if new_only {
             self.history_file_state.import_new_history(
-                &path,
-                file_id,
-                offset,
+                &position,
                 complete_bytes,
                 skip_bytes,
+                format,
             )?
         } else {
-            History::import(complete_bytes)?
+            History::import_with_format(complete_bytes, format)?
         };
         let size_limit = self.history_size_limit();
         let Some(history) = &mut self.history else {
@@ -604,16 +682,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         if let Some(limit) = size_limit {
             history.retain_last_preserving_retry(limit);
         }
-        self.record_history_read(
-            ReadPosition {
-                path,
-                offset: offset + complete_end as u64,
-                identity: file_id,
-                checksum: tail_checksum(&bytes[..prefix_len + complete_end]),
-            },
-            alternate,
-            length,
-        );
+        position.offset += complete_end as u64;
+        position.checksum = tail_checksum(&bytes[..prefix_len + complete_end]);
+        self.record_history_read(position, alternate, length);
 
         Ok(())
     }

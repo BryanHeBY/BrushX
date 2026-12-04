@@ -73,7 +73,7 @@ cases:
     ignore_stdout: true # Prompts and other don't quite line up
     stdin: |
       #expect-prompt
-      history >history-output.txt
+      unset HISTFILE; history >history-output.txt
       #send:Enter
       #expect-prompt
       #send:Ctrl+D
@@ -88,10 +88,14 @@ cases:
         contents: |
           #1750000000
           a b c
+          continuation
           #1750000001
           1 2 3
     ignore_stdout: true # Prompts and other don't quite line up
     stdin: |
+      #expect-prompt
+      unset HISTFILE; history >history-output.txt
+      #send:Enter
       #expect-prompt
       #send:Ctrl+D
 
@@ -225,6 +229,125 @@ cases:
     test_files:
       - path: "records"
         contents: "first\n\n \n# a command comment\nlast-complete\npartial"
+
+  - name: "history -r selects timestamp and multiline rules from the file and session"
+    args:
+      - "-c"
+      - |
+        unset HISTTIMEFORMAT
+        history -r mixed
+        history
+        history -cr stamped
+        history
+        HISTTIMEFORMAT='%s '
+        history -cr stamped
+        history
+        unset HISTTIMEFORMAT
+        history -cr mixed
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "mixed"
+        contents: |
+          first
+          second
+          #1700000000
+          third
+          fourth
+      - path: "stamped"
+        contents: |
+          #1700000000
+          for item in a b; do
+            printf '%s\n' "$item"
+
+          done
+          #1750000000
+          last-entry
+
+  - name: "history -r and -n see redirected standard input"
+    incompatible_platforms: ["windows", "wasi", "wasm"]
+    args:
+      - "-c"
+      - |
+        history -r /dev/stdin <records
+        printf '%s\n' 'new-on-disk' >>records
+        history -n /dev/stdin <records
+        history -n /dev/stdin <records
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: |
+          first-on-disk
+          last-on-disk
+
+  - name: "history -r reads a numbered descriptor without moving its offset"
+    # The Linux oracle opens /dev/fd/3 as an independent file description.
+    incompatible_platforms: ["windows", "macos", "freebsd", "openbsd", "netbsd", "wasi", "wasm"]
+    args:
+      - "-c"
+      - |
+        exec 3<records
+        IFS= read -r before <&3
+        history -r /dev/fd/3
+        history
+        IFS= read -r after <&3
+        printf 'descriptor read: [%s] [%s]\n' "$before" "$after"
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: |
+          first-on-disk
+          last-on-disk
+
+  - name: "history -r rejects a process substitution pipe"
+    incompatible_platforms: ["windows", "wasi", "wasm"]
+    args: ["-c", "history -r <(:); printf 'status=%s\n' \"$?\"; history"]
+    env:
+      HISTFILE: ""
+
+  - name: "history -n skips this session's appends when timestamp formatting changes"
+    args:
+      - "-c"
+      - |
+        HISTFILE=records
+        history -s first
+        history -a
+        HISTTIMEFORMAT=''
+        history -s second
+        history -a
+        history -n
+        history
+        printf '%s\n' '#1700000000' third fourth >>records
+        history -n
+        history -n
+        history
+        rm records
+    env:
+      HISTFILE: ""
+
+  - name: "history -n groups timestamped continuations after a multiline read"
+    args:
+      - "-c"
+      - |
+        HISTTIMEFORMAT='%s '
+        history -r records
+        history -c
+        printf '%s\n' '#1750000000' 'new entry' 'continuation' >>records
+        history -n records
+        history -n records
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: |
+          #1700000000
+          old entry
+          continuation
 
   - name: "history -n reads only entries appended since the last read"
     args: ["-o", "history"]

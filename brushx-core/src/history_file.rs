@@ -33,8 +33,40 @@ pub(crate) struct State {
     pub alternate_read_position: Option<ReadPosition>,
     /// Number of lines reached in the last alternate file, excluding timestamp markers.
     pub alternate_read_lines: usize,
+    /// A timestamped read with HISTTIMEFORMAT set enables grouping for later reads.
+    pub multiline_reads: bool,
     /// Writes from this session that the read cursor has not passed yet.
     pub own_appends: Vec<OwnAppend>,
+}
+
+/// How to recognize timestamp markers and group command lines on import.
+#[derive(Clone, Copy)]
+pub(crate) enum ImportFormat {
+    /// Group the lines following each timestamp, as in BrushX's shared history.
+    Stream,
+    /// Each nonempty line is a command, including lines beginning with a marker.
+    Plain,
+    /// Each nonempty line is a command. A marker supplies the next command's timestamp.
+    Timestamped,
+    /// Each marker begins a command that can span multiple lines.
+    Multiline,
+}
+
+impl ImportFormat {
+    pub(crate) const fn is_marker(self, line: &[u8]) -> bool {
+        !matches!(self, Self::Plain) && is_timestamp_marker(line)
+    }
+
+    pub(crate) fn complete_end(self, bytes: &[u8]) -> usize {
+        if matches!(self, Self::Plain) {
+            bytes
+                .iter()
+                .rposition(|&byte| byte == b'\n')
+                .map_or(0, |i| i + 1)
+        } else {
+            complete_record_end(bytes)
+        }
+    }
 }
 
 /// A batch this session appended, identified by its exact bytes and location.
@@ -66,20 +98,19 @@ impl State {
     /// Imports the unread prefix, leaving out precisely the bytes this session wrote.
     pub fn import_new_history(
         &self,
-        path: &Path,
-        identity: Option<HistoryFileIdentity>,
-        offset: u64,
+        position: &ReadPosition,
         bytes: &[u8],
         skip: usize,
+        format: ImportFormat,
     ) -> Result<History, error::Error> {
         let mut own_ranges: Vec<_> = self
             .own_appends
             .iter()
-            .filter(|append| append.belongs_to(path, identity))
-            .filter_map(|append| append.range_in(bytes, offset))
+            .filter(|append| append.belongs_to(&position.path, position.identity))
+            .filter_map(|append| append.range_in(bytes, position.offset))
             .collect();
         if own_ranges.is_empty() {
-            return History::import(&bytes[skip..]);
+            return History::import_with_format(&bytes[skip..], format);
         }
 
         own_ranges.sort_unstable_by_key(|range| range.start);
@@ -87,13 +118,13 @@ impl State {
         let mut start = skip;
         for range in own_ranges {
             if start < range.start {
-                history.append_from(&bytes[start..range.start])?;
+                history.append_with_format(&bytes[start..range.start], format)?;
             }
             start = start.max(range.end);
         }
         // Parse foreign chunks independently so removing a local timestamped entry
         // cannot merge text from the next entry into the previous one.
-        history.append_from(&bytes[start..])?;
+        history.append_with_format(&bytes[start..], format)?;
         Ok(history)
     }
 
@@ -128,14 +159,17 @@ pub(crate) const fn is_timestamp_marker(line: &[u8]) -> bool {
 }
 
 /// Iterates over complete file lines other than timestamp markers, with their end offsets.
-pub(crate) fn history_line_ends(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn history_line_ends(
+    bytes: &[u8],
+    format: ImportFormat,
+) -> impl Iterator<Item = usize> + '_ {
     bytes
         .split_inclusive(|&byte| byte == b'\n')
         .scan(0, |offset, line| {
             *offset += line.len();
             Some((line, *offset))
         })
-        .filter_map(|(line, end)| (!is_timestamp_marker(line)).then_some(end))
+        .filter_map(move |(line, end)| (!format.is_marker(line)).then_some(end))
 }
 
 /// Returns the end of the last complete history record in `bytes`.

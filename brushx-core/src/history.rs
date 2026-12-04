@@ -9,7 +9,7 @@ use std::{
 use crate::{
     error,
     history_file::{
-        OwnAppend, atomic_write, is_timestamp_marker, lock_history_file, open_append_file,
+        ImportFormat, OwnAppend, atomic_write, lock_history_file, open_append_file,
         replace_contents, trim_history_bytes, trim_history_file, write_in_place,
     },
     sys::fs::history_file_metadata,
@@ -186,12 +186,21 @@ impl History {
     ///
     /// * `reader` - The readable stream to import history from.
     pub fn import(reader: impl Read) -> Result<Self, error::Error> {
+        Self::import_with_format(reader, ImportFormat::Stream)
+    }
+
+    pub(crate) fn import_with_format(
+        reader: impl Read,
+        format: ImportFormat,
+    ) -> Result<Self, error::Error> {
         let mut history = Self::default();
         let read_time = ItemTimestamp::now();
 
         let mut reader = std::io::BufReader::new(reader);
         let mut line = Vec::new();
-        let mut pending: Option<(Option<ItemTimestamp>, Vec<String>)> = None;
+        let mut command_lines = Vec::new();
+        let mut timestamp = None;
+        let mut multiline = matches!(format, ImportFormat::Multiline);
         loop {
             line.clear();
             match reader.read_until(b'\n', &mut line) {
@@ -203,11 +212,10 @@ impl History {
                 }
                 Err(err) => return Err(err.into()),
             }
-            if is_timestamp_marker(&line) {
-                if let Some((timestamp, mut command_lines)) = pending.take() {
-                    add_imported(&mut history, timestamp, &mut command_lines, read_time)?;
-                }
-                pending = Some((timestamp_from_marker(&line), Vec::new()));
+            if format.is_marker(&line) {
+                add_imported(&mut history, timestamp, &mut command_lines, read_time)?;
+                timestamp = timestamp_from_marker(&line);
+                multiline |= matches!(format, ImportFormat::Stream);
                 continue;
             }
             let body = line.strip_suffix(b"\n").map_or(line.as_slice(), |body| {
@@ -220,28 +228,38 @@ impl History {
                     continue;
                 }
             };
-            // Untimestamped lines before the first marker are separate entries.
-            if let Some((_, command_lines)) = &mut pending {
-                command_lines.push(body.to_owned());
+            if multiline {
+                if !body.is_empty()
+                    || !command_lines.is_empty()
+                    || matches!(format, ImportFormat::Stream)
+                {
+                    command_lines.push(body.to_owned());
+                }
             } else if !body.is_empty() {
                 history.add(Item {
                     id: history.next_id,
                     command_line: body.to_owned(),
-                    timestamp: Some(read_time),
+                    timestamp: Some(timestamp.take().unwrap_or(read_time)),
                     dirty: false,
                 })?;
             }
         }
-        if let Some((timestamp, mut command_lines)) = pending {
-            add_imported(&mut history, timestamp, &mut command_lines, read_time)?;
-        }
+        add_imported(&mut history, timestamp, &mut command_lines, read_time)?;
         Ok(history)
     }
 
     /// Appends the entries from `reader` to this history, preserving their timestamps. Imported
     /// entries are already on disk, so they are not marked for saving again.
     pub fn append_from(&mut self, reader: impl Read) -> Result<(), error::Error> {
-        let imported = Self::import(reader)?;
+        self.append_with_format(reader, ImportFormat::Stream)
+    }
+
+    pub(crate) fn append_with_format(
+        &mut self,
+        reader: impl Read,
+        format: ImportFormat,
+    ) -> Result<(), error::Error> {
+        let imported = Self::import_with_format(reader, format)?;
         for item in imported.items.iter().cloned() {
             self.add(item)?;
         }
@@ -1069,6 +1087,7 @@ fn add_imported(
     read_time: ItemTimestamp,
 ) -> Result<(), error::Error> {
     if command_lines.iter().all(String::is_empty) {
+        command_lines.clear();
         return Ok(());
     }
     let command_line = command_lines.join("\n");

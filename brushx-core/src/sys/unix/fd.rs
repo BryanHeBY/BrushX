@@ -1,6 +1,10 @@
 //! File descriptor utilities.
 
-use std::os::fd::RawFd;
+use std::{
+    fs::File,
+    io,
+    os::{fd::RawFd, unix::fs::FileExt as _},
+};
 
 use crate::{ShellFd, error, openfiles};
 
@@ -84,4 +88,46 @@ unsafe fn open_file_by_fd(fd: RawFd) -> Result<openfiles::OpenFile, error::Error
     let borrowed_fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
     let owned_fd = borrowed_fd.try_clone_to_owned()?;
     Ok(std::fs::File::from(owned_fd).into())
+}
+
+/// Opens a file referred to by a shell descriptor for an independent read.
+pub(crate) fn open_regular_file(file: &openfiles::OpenFile) -> io::Result<File> {
+    let fd = file.try_borrow_as_fd().map_err(io::Error::other)?;
+    let file = File::from(fd.try_clone_to_owned()?);
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+
+    // Procfs also lets us read an inode whose original descriptor is write-only.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd as _;
+        if let Ok(reader) =
+            File::open(std::path::Path::new(FD_DIR_PATH).join(fd.as_raw_fd().to_string()))
+        {
+            return Ok(reader);
+        }
+    }
+
+    Ok(file)
+}
+
+/// Reads a file region without moving the descriptor's offset.
+#[allow(clippy::unnecessary_wraps, reason = "shares the stub interface")]
+pub(crate) fn read_file_from(file: &File, offset: u64) -> io::Result<impl io::Read> {
+    // In particular a duplicated descriptor on BSD shares its offset with the caller.
+    Ok(PositionedReader { file, offset })
+}
+
+struct PositionedReader<'a> {
+    file: &'a File,
+    offset: u64,
+}
+
+impl io::Read for PositionedReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let count = self.file.read_at(buf, self.offset)?;
+        self.offset += count as u64;
+        Ok(count)
+    }
 }
