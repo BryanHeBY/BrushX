@@ -143,29 +143,31 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
             })
             .collect();
         let signals: Vec<_> = handlers.iter().map(|&(signal, _)| signal).collect();
-        let mut interruption = sys::signal::WaitSignals::new(
-            !self.is_subshell() && !params.host_owns_terminal(),
-            &signals,
-        )?;
         let terminate = force || !self.options.enable_job_control;
         let last_id = self.wait_state.last_asynchronous;
         let waited_id = match target {
             WaitFor::One(id) => Some(id),
             _ => None,
         };
-        let outcome = wait_or_signal(
-            wait_for_children(
-                &mut self.jobs.jobs,
-                &mut self.wait_state,
-                target,
-                terminate,
-                last_id,
-            ),
-            &mut interruption,
-            &handlers,
-        )
-        .await?;
-        drop(interruption);
+        // Restore the wait's signal registrations before running any traps.
+        let outcome = {
+            let mut interruption = sys::signal::WaitSignals::new(
+                !self.is_subshell() && !params.host_owns_terminal(),
+                &signals,
+            )?;
+            wait_or_signal(
+                wait_for_children(
+                    &mut self.jobs.jobs,
+                    &mut self.wait_state,
+                    target,
+                    terminate,
+                    last_id,
+                ),
+                &mut interruption,
+                &handlers,
+            )
+            .await?
+        };
         let completed = self.sweep_waited_jobs();
         match outcome {
             ControlFlow::Continue(status) => {
