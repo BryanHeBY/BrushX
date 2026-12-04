@@ -158,7 +158,7 @@ pub(crate) fn complete_record_end(bytes: &[u8]) -> usize {
                 trailing_timestamp = Some(offset);
                 has_command = false;
             }
-        } else {
+        } else if !line.strip_suffix(b"\r").unwrap_or(line).is_empty() {
             has_command = true;
         }
         offset += line.len() + 1;

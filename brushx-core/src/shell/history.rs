@@ -154,6 +154,25 @@ struct StartupHistorySnapshot {
 
 const MAX_FILE_SIZE_FOR_HISTORY_IMPORT: u64 = 1024 * 1024 * 1024; // 1 GiB
 
+/// Reads the tail and its checksum prefix, with the same size limit as startup imports.
+fn read_history_tail(
+    file: &mut std::fs::File,
+    start: u64,
+    length: u64,
+) -> Result<Vec<u8>, error::Error> {
+    if length - start > MAX_FILE_SIZE_FOR_HISTORY_IMPORT {
+        return Err(error::ErrorKind::HistoryFileTooLargeToImport.into());
+    }
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(start))?;
+    file.take(MAX_FILE_SIZE_FOR_HISTORY_IMPORT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_SIZE_FOR_HISTORY_IMPORT {
+        return Err(error::ErrorKind::HistoryFileTooLargeToImport.into());
+    }
+    Ok(bytes)
+}
+
 impl StartupHistorySnapshot {
     fn read(file: openfiles::OpenFile) -> Result<Option<Self>, error::Error> {
         Self::read_with_limit(file, MAX_FILE_SIZE_FOR_HISTORY_IMPORT)
@@ -405,16 +424,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// `new_only` reads entries past the last consumed position. When a read switches between
     /// alternate files, it skips the number of lines reached in the previous alternate file.
     /// The configured history file keeps its own cursor, including for automatic sharing.
-    /// A replacement of the same file is read from the beginning, with overlap against the
-    /// in-memory history removed.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "only the checksum prefix length, at most 256 bytes, is converted to usize"
-    )]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "a flat incremental-read state machine"
-    )]
+    /// A shorter alternate file advances the line position to its end. Replacement of the
+    /// configured file is recovered from the beginning, with overlap against the in-memory
+    /// history removed.
     pub fn read_history_file(
         &mut self,
         path: Option<&Path>,
@@ -429,12 +441,30 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         };
 
         let alternate = configured_path.as_ref() != Some(&path);
-        let mut file = std::fs::File::open(&path).inspect_err(|_| {
-            if alternate {
-                self.history_file_state.alternate_read_lines = 0;
-                self.history_file_state.alternate_read_position = None;
-            }
-        })?;
+        self.read_history_at_path(path, alternate, new_only)
+            .inspect_err(|err| {
+                if alternate && err.as_io_error().is_some() {
+                    self.history_file_state.alternate_read_lines = 0;
+                    self.history_file_state.alternate_read_position = None;
+                }
+            })
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "only the checksum prefix length, at most 256 bytes, is converted to usize"
+    )]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a flat incremental-read state machine"
+    )]
+    fn read_history_at_path(
+        &mut self,
+        path: PathBuf,
+        alternate: bool,
+        new_only: bool,
+    ) -> Result<(), error::Error> {
+        let mut file = std::fs::File::open(&path)?;
         let (metadata, file_id) = history_file_metadata(&file)?;
         let length = metadata.len();
 
@@ -454,9 +484,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         });
 
         let read_from = candidate.map_or(0, |position| position.saturating_sub(256));
-        let mut bytes = Vec::new();
-        file.seek(SeekFrom::Start(read_from))?;
-        file.read_to_end(&mut bytes)?;
+        let mut bytes = read_history_tail(&mut file, read_from, length)?;
 
         let mut offset = candidate.unwrap_or(0);
         let mut prefix_len = (offset - read_from) as usize;
@@ -469,9 +497,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         {
             offset = 0;
             prefix_len = 0;
-            file.seek(SeekFrom::Start(0))?;
-            bytes.clear();
-            file.read_to_end(&mut bytes)?;
+            bytes = read_history_tail(&mut file, 0, length)?;
         }
 
         let new_bytes = &bytes[prefix_len..];
@@ -481,13 +507,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         if alternate {
             let lines_read = self.history_file_state.alternate_read_lines;
             let mut line_ends = history_line_ends(complete_bytes);
-            // Carry the line position between named files independently of the
-            // byte cursor used to synchronize the configured history file.
-            let switched_files = stored
-                .as_ref()
-                .is_some_and(|position| position.path != path);
+            // A different or shortened named file still starts at the previous
+            // line position. The configured file has its own recovery cursor.
             let mut skipped = 0;
-            if switched_files {
+            if offset == 0 && stored.is_some() {
                 for end in line_ends.by_ref().take(lines_read) {
                     skip_bytes = end;
                     skipped += 1;
@@ -510,7 +533,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             return Ok(());
         }
 
-        let cursor_reset = new_only
+        let cursor_reset = !alternate
+            && new_only
             && stored.as_ref().is_some_and(|position| {
                 position.path == path && position.offset > 0 && offset == 0
             });
@@ -1454,6 +1478,7 @@ mod tests {
         assert_eq!(complete_record_end(b"#1700000000\nonly-one\n#1\n"), 21);
         assert_eq!(complete_record_end(b"#1\n#2\nbody\n"), 11);
         assert_eq!(complete_record_end(b"#1\n#2\n"), 0);
+        assert_eq!(complete_record_end(b"#1\n\r\n"), 0);
         assert_eq!(complete_record_end(b"#1\nbody\n#2\n#3\n"), 8);
         let prefix = b"#-5\r\n# 7\r\n";
         let pending = b"#9223372036854775808\r\n#123suffix\r\n";

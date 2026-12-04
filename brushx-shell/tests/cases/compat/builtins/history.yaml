@@ -218,6 +218,14 @@ cases:
     stdin: |
       history -c; history -r timestamp-markers.txt; HISTTIMEFORMAT='%s '; history
 
+  - name: "history -r ignores empty records and an incomplete last line"
+    args: ["-c", "history -r records; history"]
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: "first\n\n \n# a command comment\nlast-complete\npartial"
+
   - name: "history -n reads only entries appended since the last read"
     args: ["-o", "history"]
     env:
@@ -296,6 +304,57 @@ cases:
           last-two
           last-three
           last-four
+
+  - name: "history -n keeps the line position after clearing entries"
+    args:
+      - "-c"
+      - |
+        history -r records
+        history -c
+        printf '%s\n' first-new second-new >>records
+        history -n records
+        history -n records
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: "one\n\ntwo\n"
+
+  - name: "history -n updates the position when the same named file shrinks"
+    args:
+      - "-c"
+      - |
+        history -n records
+        printf '%s\n' '-complete' >>records
+        history -n records
+        printf '%s\n' shorter >records
+        history -n records
+        printf '%s\n' new-tail >>records
+        history -n records
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "records"
+        contents: "one\npartial"
+
+  - name: "history -n resets the named file position after a failed read"
+    args:
+      - "-c"
+      - |
+        history -n first
+        history -n .
+        echo "status=$?"
+        history -n last
+        history
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: "first"
+        contents: "one\ntwo\n"
+      - path: "last"
+        contents: "last-one\nlast-two\nlast-three\n"
 
   - name: "history -w with explicit file"
     args: ["-o", "history"]

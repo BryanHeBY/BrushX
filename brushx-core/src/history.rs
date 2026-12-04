@@ -223,7 +223,7 @@ impl History {
             // Untimestamped lines before the first marker are separate entries.
             if let Some((_, command_lines)) = &mut pending {
                 command_lines.push(body.to_owned());
-            } else {
+            } else if !body.is_empty() {
                 history.add(Item {
                     id: history.next_id,
                     command_line: body.to_owned(),
@@ -1068,7 +1068,7 @@ fn add_imported(
     command_lines: &mut Vec<String>,
     read_time: ItemTimestamp,
 ) -> Result<(), error::Error> {
-    if command_lines.is_empty() {
+    if command_lines.iter().all(String::is_empty) {
         return Ok(());
     }
     let command_line = command_lines.join("\n");
@@ -1675,6 +1675,18 @@ mod tests {
         assert_eq!(
             command_lines(untimed.iter()),
             ["for x in 1; do", " echo inside", "done"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn import_skips_empty_entries_and_keeps_blank_lines_inside_commands() -> Result<(), error::Error>
+    {
+        let file = b"\n \r\nplain\n#1700000000\n\r\n#1700000001\nfirst\n\nnext\n";
+        let history = History::import(&file[..])?;
+        assert_eq!(
+            command_lines(history.iter()),
+            [" ", "plain", "first\n\nnext"]
         );
         Ok(())
     }
