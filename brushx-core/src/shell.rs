@@ -105,8 +105,12 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     #[cfg_attr(feature = "serde", serde(skip))]
     jobs: jobs::JobManager,
 
-    #[cfg_attr(feature = "serde", serde(skip))]
+    #[cfg_attr(feature = "serde", serde(default))]
     wait_state: job_control::WaitState,
+
+    /// The process ID of the shell where expansion of $$ began.
+    #[cfg_attr(feature = "serde", serde(default = "crate::sys::process::id"))]
+    root_process_id: u32,
 
     /// Shell aliases.
     aliases: HashMap<String, String>,
@@ -212,6 +216,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             options: self.options.clone(),
             jobs: jobs::JobManager::new(),
             wait_state: self.wait_state.for_subshell(),
+            root_process_id: self.root_process_id,
             aliases: self.aliases.clone(),
             startup_errexit_deferred: self.startup_errexit_deferred,
             logout_started: self.logout_started,

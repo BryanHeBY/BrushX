@@ -82,6 +82,11 @@ without its front end. Keep that in mind when deciding what to export.
   statuses after jobs leave the table and tracks process substitutions separately.
   Directly launched pipelines use native PIDs. In-process shell tasks use a
   shell-local numeric identifier for `$!`, `wait`, and `wait -p`.
+- On Unix, the standard CLI can launch process substitutions as independent
+  BrushX children. The process launcher transfers the subshell state over an
+  anonymous file and inherits the substitution's descriptors. This lets a
+  consumer finish after the invoking shell has exited. Embedders can implement
+  the same launcher method or use the default runtime task.
 
 ## Embedded interactive sessions
 

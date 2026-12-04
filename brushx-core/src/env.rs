@@ -82,6 +82,17 @@ impl Default for ShellEnvironment {
 }
 
 impl ShellEnvironment {
+    #[cfg(feature = "serde")]
+    pub(crate) fn restore_dynamic_bindings(&mut self, defaults: &Self) {
+        for (_, map) in &mut self.scopes {
+            for (name, variable) in &mut map.variables {
+                if let Some((_, template)) = defaults.get(name) {
+                    variable.restore_dynamic_binding(template);
+                }
+            }
+        }
+    }
+
     /// Returns a new shell environment.
     pub fn new() -> Self {
         Self {

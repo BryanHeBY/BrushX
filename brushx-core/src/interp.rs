@@ -12,6 +12,7 @@ use std::sync::{
 use crate::arithmetic::{self, ExpandAndEvaluate};
 use crate::commands::{self, CommandArg};
 use crate::env::{EnvironmentLookup, EnvironmentScope, valid_variable_name};
+use crate::extensions::ProcessLauncher as _;
 use crate::extensions::TaskSpawner as _;
 use crate::openfiles::{OpenFile, OpenFiles};
 use crate::results::{
@@ -58,9 +59,21 @@ struct ExecutionReporting {
     inherited_stdio: Option<openfiles::OpenFiles>,
     execution_id: Option<crate::processes::ExecutionId>,
     host_owns_terminal: bool,
+    /// Latest redirection substitution and the preceding visible $! value.
+    redirection_wait: Option<(u64, Option<u64>)>,
 }
 
 impl ExecutionParameters {
+    pub(crate) fn redirection_wait(&self) -> Option<(u64, Option<u64>)> {
+        self.reporting.as_ref()?.redirection_wait
+    }
+
+    fn clear_redirection_wait(&mut self) {
+        if self.redirection_wait().is_some() {
+            self.reporting_mut().redirection_wait = None;
+        }
+    }
+
     pub(crate) const fn in_background(&self) -> bool {
         self.in_background
     }
@@ -1487,6 +1500,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         mut context: PipelineExecutionContext<'_, SE>,
         mut params: ExecutionParameters,
     ) -> Result<ExecutionSpawnResult, error::Error> {
+        params.clear_redirection_wait();
         let prefix_iter = self.prefix.as_ref().map(|s| s.0.iter()).unwrap_or_default();
         let suffix_iter = self.suffix.as_ref().map(|s| s.0.iter()).unwrap_or_default();
         let cmd_name_items = self
@@ -1518,6 +1532,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         kind,
                         subshell_command,
                     )?;
+                    params.clear_redirection_wait();
 
                     params
                         .open_files
@@ -2220,12 +2235,22 @@ pub(crate) async fn setup_redirect(
                         | ast::IoFileRedirectKind::Append
                         | ast::IoFileRedirectKind::ReadAndWrite
                         | ast::IoFileRedirectKind::Clobber => {
+                            let previous = shell.last_asynchronous_id();
                             let (substitution_fd, substitution_file) = setup_process_substitution(
                                 shell,
                                 params,
                                 substitution_kind,
                                 subshell_cmd,
                             )?;
+                            if let Some(current) = shell.last_asynchronous_id() {
+                                let visible = params
+                                    .redirection_wait()
+                                    .filter(|(previous_redirect, _)| {
+                                        Some(*previous_redirect) == previous
+                                    })
+                                    .map_or(previous, |(_, visible)| visible);
+                                params.reporting_mut().redirection_wait = Some((current, visible));
+                            }
 
                             let target_file = substitution_file.clone();
                             params.open_files.set_fd(substitution_fd, substitution_file);
@@ -2359,13 +2384,22 @@ fn setup_process_substitution(
         }
     }
 
-    let list = subshell_cmd.list.clone();
-    let task = shell.task_spawner().spawn(async move {
-        let result = list.execute(&mut subshell, &child_params).await;
-        Ok(subshell.end_subshell(result, || child_params.try_stderr(&subshell)))
-    });
+    let task = if let Some(process) = shell.process_launcher().spawn_process_substitution(
+        &mut subshell,
+        &child_params,
+        &subshell_cmd.list,
+    )? {
+        jobs::JobTask::External(process)
+    } else {
+        let list = subshell_cmd.list.clone();
+        let task = shell.task_spawner().spawn(async move {
+            let result = list.execute(&mut subshell, &child_params).await;
+            Ok(subshell.end_subshell(result, || child_params.try_stderr(&subshell)))
+        });
+        jobs::JobTask::Internal(task)
+    };
     shell.add_process_substitution(jobs::Job::new(
-        [jobs::JobTask::Internal(task)],
+        [task],
         String::new(),
         jobs::JobState::Running,
     ))?;

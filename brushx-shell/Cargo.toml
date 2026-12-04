@@ -71,11 +71,12 @@ harness = false
 [features]
 # Input backends. Each can be enabled for any target, and is offered where it
 # works (see `build.rs`), so the defaults suit every target.
-default = ["basic", "reedline", "minimal", "vt"]
+default = ["basic", "reedline", "minimal", "vt", "native-process-substitution"]
 basic = ["brushx-interactive/basic"]
 minimal = ["brushx-interactive/minimal"]
 reedline = ["brushx-interactive/reedline"]
 vt = ["brushx-interactive/vt"]
+native-process-substitution = ["brushx-core/serde", "dep:brushx-parser", "dep:nix", "dep:serde_json", "dep:tempfile"]
 experimental = [
     "experimental-builtins",
     "experimental-bundled-coreutils",
@@ -102,6 +103,7 @@ brushx-core = { version = "^0.1.0", path = "../brushx-core" }
 brushx-winnow-args-adapter = { version = "^0.1.0", path = "../brushx-winnow-args-adapter" }
 brushx-builtins = { version = "^0.1.0", path = "../brushx-builtins" }
 brushx-interactive = { version = "^0.1.0", path = "../brushx-interactive" }
+brushx-parser = { version = "^0.1.0", path = "../brushx-parser", optional = true }
 brushx-coreutils-builtins = { version = "^0.1.0", path = "../brushx-coreutils-builtins", optional = true }
 brushx-experimental-builtins = { version = "^0.1.0", path = "../brushx-experimental-builtins", optional = true }
 color-print = "0.3.7"
@@ -124,6 +126,10 @@ tokio = { version = "1.52.3", features = ["rt", "sync"] }
 [target.'cfg(any(unix, windows))'.dependencies]
 crossterm = "0.29.0"
 tokio = { version = "1.52.3", features = ["rt", "rt-multi-thread", "sync"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32.0", optional = true }
+tempfile = { version = "3.27.0", optional = true }
 
 [target.wasm32-unknown-unknown.dependencies]
 getrandom = { version = "0.4.2", features = ["wasm_js"] }

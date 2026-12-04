@@ -17,6 +17,25 @@ enum InputMode {
 }
 
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
+    /// Executes a process substitution in an isolated child using the inherited descriptors.
+    /// The shell must already contain the state cloned from the parent before launch.
+    #[cfg(feature = "serde")]
+    pub async fn run_process_substitution(
+        &mut self,
+        list: &brushx_parser::ast::CompoundList,
+    ) -> ExecutionResult {
+        let mut params = self.default_exec_params();
+        params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+        let result = async {
+            let mut defaults = Self::default();
+            crate::wellknownvars::init_well_known_vars(&mut defaults)?;
+            self.env.restore_dynamic_bindings(&defaults.env);
+            list.execute(self, &params).await
+        }
+        .await;
+        self.end_subshell(result, || params.try_stderr(self))
+    }
+
     /// Returns the default execution parameters for this shell.
     pub fn default_exec_params(&self) -> ExecutionParameters {
         let mut params = ExecutionParameters::default();

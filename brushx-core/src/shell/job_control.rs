@@ -13,9 +13,12 @@ use crate::{
 };
 
 #[derive(Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct WaitState {
     last_asynchronous: Option<u64>,
+    #[cfg_attr(feature = "serde", serde(skip))]
     completed: VecDeque<ChildStatus>,
+    #[cfg_attr(feature = "serde", serde(skip))]
     substitutions: Vec<Job>,
 }
 
@@ -63,9 +66,19 @@ impl WaitState {
 }
 
 impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
+    pub(crate) const fn root_process_id(&self) -> u32 {
+        self.root_process_id
+    }
+
     /// The identifier most recently assigned to an asynchronous command in this shell.
     pub const fn last_asynchronous_id(&self) -> Option<u64> {
         self.wait_state.last_asynchronous
+    }
+
+    pub(crate) fn forget_external_redirection_wait(&mut self, id: u64, previous: Option<u64>) {
+        if self.wait_state.last_asynchronous == Some(id) {
+            self.wait_state.last_asynchronous = previous;
+        }
     }
 
     /// Records a job resumed by `bg` as the most recent asynchronous job.

@@ -22,12 +22,18 @@ use tokio::sync::Mutex;
 use winnow_args::Args as _;
 
 pub(crate) mod argv;
+#[cfg(all(unix, feature = "native-process-substitution"))]
+mod substitution;
 
 static TRACE_EVENT_CONFIG: LazyLock<Arc<tokio::sync::Mutex<Option<events::TraceEventConfig>>>> =
     LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(None)));
 
+#[cfg(all(unix, feature = "native-process-substitution"))]
+type CliLauncher = substitution::Launcher;
+#[cfg(not(all(unix, feature = "native-process-substitution")))]
+type CliLauncher = brushx_core::extensions::DefaultProcessLauncher;
 type BrushXShellExtensions =
-    brushx_core::extensions::ShellExtensionsImpl<error_formatter::Formatter>;
+    brushx_core::extensions::ShellExtensionsImpl<error_formatter::Formatter, CliLauncher>;
 type BrushXShell = brushx_core::Shell<BrushXShellExtensions>;
 
 const DEFAULT_PRIMARY_PROMPT: &str = r"[\u@\h \W]\$ ";
@@ -156,6 +162,11 @@ pub fn run() {
     // hot path for in-binary coreutils invocations.
     //
     if let Some(code) = bundled::maybe_dispatch() {
+        std::process::exit(code);
+    }
+
+    #[cfg(all(unix, feature = "native-process-substitution"))]
+    if let Some(code) = substitution::maybe_run_worker() {
         std::process::exit(code);
     }
 

@@ -573,34 +573,44 @@ peg::parser! {
 
         rule cmd_prefix() -> ast::CommandPrefix =
             p:(
-                i:io_redirect() { ast::CommandPrefixOrSuffixItem::IoRedirect(i) } /
+                i:io_redirects() { i.map(|redirect| redirect.map(ast::CommandPrefixOrSuffixItem::IoRedirect)) } /
                 assignment_and_word:assignment_word() {
                     let (assignment, word) = assignment_and_word;
-                    ast::CommandPrefixOrSuffixItem::AssignmentWord(assignment, word)
+                    [Some(ast::CommandPrefixOrSuffixItem::AssignmentWord(assignment, word)), None]
                 }
-            )+ { ast::CommandPrefix(p) }
+            )+ { ast::CommandPrefix(p.into_iter().flatten().flatten().collect()) }
 
         rule cmd_suffix() -> ast::CommandSuffix =
             s:(
                 non_posix_extensions_enabled() sub:process_substitution() {
                     let (kind, subshell) = sub;
-                    ast::CommandPrefixOrSuffixItem::ProcessSubstitution(kind, subshell)
+                    [Some(ast::CommandPrefixOrSuffixItem::ProcessSubstitution(kind, subshell)), None]
                 } /
-                i:io_redirect() {
-                    ast::CommandPrefixOrSuffixItem::IoRedirect(i)
-                } /
+                i:io_redirects() { i.map(|redirect| redirect.map(ast::CommandPrefixOrSuffixItem::IoRedirect)) } /
                 assignment_and_word:assignment_word() {
                     let (assignment, word) = assignment_and_word;
-                    ast::CommandPrefixOrSuffixItem::AssignmentWord(assignment, word)
+                    [Some(ast::CommandPrefixOrSuffixItem::AssignmentWord(assignment, word)), None]
                 } /
                 w:word() {
-                    ast::CommandPrefixOrSuffixItem::Word(ast::Word::from(w))
+                    [Some(ast::CommandPrefixOrSuffixItem::Word(ast::Word::from(w))), None]
                 }
-            )+ { ast::CommandSuffix(s) }
+            )+ { ast::CommandSuffix(s.into_iter().flatten().flatten().collect()) }
 
         rule redirect_list() -> ast::RedirectList =
-            r:io_redirect()+ { ast::RedirectList(r) } /
+            r:io_redirects()+ { ast::RedirectList(r.into_iter().flatten().flatten().collect()) } /
             expected!("redirect list")
+
+        rule io_redirects() -> [Option<ast::IoRedirect>; 2] =
+            non_posix_extensions_enabled() op:(specific_operator("&>>") { ast::IoFileRedirectKind::Append } / specific_operator("&>") { ast::IoFileRedirectKind::Write })
+                sub:process_substitution() {
+                    use ast::{IoFileRedirectKind as Kind, IoFileRedirectTarget as Target, IoRedirect};
+                    let (kind, command) = sub;
+                    [
+                        Some(IoRedirect::File(None, op, Target::ProcessSubstitution(kind, command))),
+                        Some(IoRedirect::File(Some(2), Kind::DuplicateOutput, Target::Fd(1))),
+                    ]
+                } /
+            redirect:io_redirect() { [Some(redirect), None] }
 
         // N.B. here strings are extensions to the POSIX standard.
         rule io_redirect() -> ast::IoRedirect =

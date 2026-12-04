@@ -107,6 +107,30 @@ cases:
       wait
       echo "after wait"
 
+  - name: "Process substitution: combined output and error redirection"
+    min_oracle_version: "5.0"
+    stdin: |
+      { echo first; echo second >&2; } &> >(tr a-z A-Z > output-one)
+      wait "$!"
+      echo third &>> >(tr a-z A-Z > output-two)
+      wait "$!"
+      cat output-one output-two
+
+  - name: "Process substitution: output consumer can finish after the invoking shell exits"
+    incompatible_platforms: ["windows", "wasi"]
+    args: ["-c", "color=blue; consumer() { sleep 0.1; read -r data; printf '%s:%s\\n' \"$color\" \"$data\"; }; echo payload > >(consumer)"]
+
+  - name: "Process substitution: only arguments expose an external command's substitution PID"
+    min_oracle_version: "5.0"
+    stdin: |
+      sleep 0.1 &
+      previous=$!
+      cat < <(printf 'input\n')
+      [[ $! == "$previous" ]] && echo preserved
+      cat <(printf 'argument\n'; exit 7)
+      wait "$!"
+      echo "wait:$?"
+
   - name: "Process substitution: input"
     stdin: |
       shopt -u -o posix

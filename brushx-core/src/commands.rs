@@ -483,6 +483,13 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             return Ok(ExecutionResult::from(ExecutionExitCode::CannotExecute).into());
         }
 
+        // Redirections of external commands belong to the command's process.
+        // Only substitutions expanded as arguments update the caller's $!.
+        if let Some((redirect, previous)) = self.params.redirection_wait() {
+            self.shell
+                .forget_external_redirection_wait(redirect, previous);
+        }
+
         // We still haven't found a command to invoke. We'll need to look for an external command.
         // If we were given path directories to search, look through them for a match.
         // Otherwise, use our default search logic.

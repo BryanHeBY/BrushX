@@ -117,6 +117,17 @@ pub trait ProcessLauncher: Clone + Default + Send + Sync + 'static {
         async move { self.spawn(request) }
     }
 
+    /// Starts a process substitution in a child that can outlive the enclosing shell.
+    /// Returning `None` evaluates the substitution in a task on the current runtime.
+    fn spawn_process_substitution<SE: ShellExtensions>(
+        &self,
+        _subshell: &mut crate::Shell<SE>,
+        _params: &crate::ExecutionParameters,
+        _list: &brushx_parser::ast::CompoundList,
+    ) -> Result<Option<ChildProcess>, std::io::Error> {
+        Ok(None)
+    }
+
     /// Replaces the shell's process with a new one, for `exec`. Returns only if
     /// that fails, with the reason why.
     ///

@@ -92,6 +92,15 @@ impl ShellVariable {
         &self.value
     }
 
+    #[cfg(feature = "serde")]
+    pub(crate) fn restore_dynamic_binding(&mut self, template: &Self) {
+        if matches!(self.value, ShellValue::Dynamic { .. })
+            && matches!(template.value, ShellValue::Dynamic { .. })
+        {
+            self.value = template.value.clone();
+        }
+    }
+
     /// Returns whether or not the variable is exported to child processes.
     pub const fn is_exported(&self) -> bool {
         self.exported

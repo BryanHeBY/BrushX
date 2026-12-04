@@ -2365,7 +2365,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 Expansion::from(self.shell.options().option_flags())
             }
             brushx_parser::word::SpecialParameter::ProcessId => {
-                Expansion::from(sys::process::id().to_string())
+                Expansion::from(self.shell.root_process_id().to_string())
             }
             brushx_parser::word::SpecialParameter::LastBackgroundProcessId => Expansion::from(
                 self.shell
