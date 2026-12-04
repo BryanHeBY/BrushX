@@ -82,6 +82,32 @@ pub trait PathExt {
 /// A volume or device identifier paired with an open file's identity.
 pub(crate) type HistoryFileIdentity = (u64, u128);
 
+/// Identifies the history file at `path` without opening it for data reads.
+#[cfg(unix)]
+pub(crate) fn history_file_identity_at_path(path: &std::path::Path) -> Option<HistoryFileIdentity> {
+    let (device, inode) = path.get_device_and_inode().ok()?;
+    Some((device, u128::from(inode)))
+}
+
+#[cfg(windows)]
+pub(crate) fn history_file_identity_at_path(path: &std::path::Path) -> Option<HistoryFileIdentity> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+
+    let file = std::fs::File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .open(path)
+        .ok()?;
+    super::windows::fs::history_file_identity(&file).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) const fn history_file_identity_at_path(
+    _path: &std::path::Path,
+) -> Option<HistoryFileIdentity> {
+    None
+}
+
 /// Reads file metadata and identity from one handle, falling back to no identity where needed.
 pub(crate) fn history_file_metadata(
     file: &std::fs::File,

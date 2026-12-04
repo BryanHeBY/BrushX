@@ -14,7 +14,7 @@ use crate::{
         trim_history_bytes, write_startup_trim,
     },
     openfiles, patterns,
-    sys::fs::{HistoryFileIdentity, history_file_metadata},
+    sys::fs::{HistoryFileIdentity, history_file_identity_at_path, history_file_metadata},
 };
 
 /// Joins the lines of a multi-line command the way bash's `cmdhist` does.
@@ -433,21 +433,37 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         new_only: bool,
     ) -> Result<(), error::Error> {
         let configured_path = self.history_file_path();
-        let Some(path) = path
+        let Some(mut path) = path
             .map(|path| self.absolute_path(path))
             .or_else(|| configured_path.clone())
         else {
             return Ok(());
         };
 
-        let alternate = configured_path.as_ref() != Some(&path);
-        self.read_history_at_path(path, alternate, new_only)
-            .inspect_err(|err| {
-                if alternate && err.as_io_error().is_some() {
-                    self.history_file_state.alternate_read_lines = 0;
-                    self.history_file_state.alternate_read_position = None;
-                }
-            })
+        let mut alternate = configured_path.as_ref() != Some(&path);
+        let result = (|| {
+            let file = std::fs::File::open(&path)?;
+            let (metadata, file_id) = history_file_metadata(&file)?;
+            if alternate
+                && let Some(configured) = configured_path
+                && file_id.is_some()
+                && history_file_identity_at_path(&configured) == file_id
+            {
+                // A link to HISTFILE shares its read cursor, including with automatic reads.
+                alternate = false;
+                path = configured;
+            }
+            self.read_open_history_file(file, path, metadata.len(), file_id, alternate, new_only)
+        })();
+        if alternate
+            && result
+                .as_ref()
+                .is_err_and(|err| err.as_io_error().is_some())
+        {
+            self.history_file_state.alternate_read_lines = 0;
+            self.history_file_state.alternate_read_position = None;
+        }
+        result
     }
 
     #[expect(
@@ -458,16 +474,15 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         clippy::too_many_lines,
         reason = "a flat incremental-read state machine"
     )]
-    fn read_history_at_path(
+    fn read_open_history_file(
         &mut self,
+        mut file: std::fs::File,
         path: PathBuf,
+        length: u64,
+        file_id: Option<HistoryFileIdentity>,
         alternate: bool,
         new_only: bool,
     ) -> Result<(), error::Error> {
-        let mut file = std::fs::File::open(&path)?;
-        let (metadata, file_id) = history_file_metadata(&file)?;
-        let length = metadata.len();
-
         let read_position = if alternate {
             &self.history_file_state.alternate_read_position
         } else {
@@ -479,7 +494,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             None
         };
         let candidate = stored.as_ref().and_then(|position| {
-            (position.path == path && position.offset <= length && position.identity == file_id)
+            (position.offset <= length
+                && position.identity == file_id
+                && (file_id.is_some() || position.path == path))
                 .then_some(position.offset)
         });
 
@@ -933,6 +950,32 @@ mod tests {
             .iter()
             .map(|item| item.command_line.as_str())
             .collect()
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn linked_history_file_uses_the_configured_read_cursor() -> Result<(), error::Error> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history");
+        let alias = dir.path().join("alias");
+        std::fs::write(&path, b"startup\n")?;
+        std::fs::hard_link(&path, &alias)?;
+
+        let mut shell = startup_shell(&path).await?;
+        shell.load_startup_history()?;
+        shell
+            .history_mut_or_init()
+            .add(crate::history::Item::new("local"))?;
+        shell.append_history_file(&alias)?;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)?
+            .write_all(b"external\n")?;
+
+        shell.read_history_file(Some(&alias), true)?;
+        shell.read_new_history()?;
+        assert_eq!(history_lines(&shell), ["startup", "local", "external"]);
+        Ok(())
     }
 
     #[tokio::test]

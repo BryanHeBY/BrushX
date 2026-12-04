@@ -270,6 +270,24 @@ cases:
     env:
       HISTFILE: ""
 
+  - name: "history -n shares the configured file cursor with a link"
+    incompatible_platforms: ["windows", "wasi"] # Exercises ln and ln -s.
+    args:
+      - "-c"
+      - |
+        : >"$HISTFILE"
+        ln -s "$HISTFILE" linked.hist
+        ln "$HISTFILE" hard-linked.hist
+        history -s local-entry
+        history -a linked.hist
+        history -n linked.hist
+        history -n hard-linked.hist
+        history -n
+        history
+        unset HISTFILE
+    env:
+      HISTFILE: "history-file.txt"
+
   - name: "history -n carries the read position to another file"
     args: ["-o", "history", "-c", "history -n first.hist; history -n second.hist; history"]
     env:
