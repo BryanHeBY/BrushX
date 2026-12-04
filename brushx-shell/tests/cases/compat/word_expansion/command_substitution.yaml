@@ -202,8 +202,23 @@ cases:
       x=$(<file.txt)
       echo "x: $x"
 
-  - name: "Command substitution with only input redir in pipeline"
-    known_failure: true
+  - name: "Command substitution reads from a process substitution redirect"
+    incompatible_platforms: ["windows", "wasi"]
+    stdin: |
+      x=$(< <(printf 'first\nsecond\n\n'; exit 7))
+      printf 'status:%s text:[%s]\n' "$?" "$x"
+      x=$(0< <(printf 'on stdin\n'))
+      printf 'status:%s text:[%s]\n' "$?" "$x"
+
+  - name: "Input redirect shortcut applies only to foreground stdin redirects"
+    stdin: |
+      printf 'contents\n' > file.txt
+      x=$(3<file.txt)
+      printf 'other fd:[%s]\n' "$x"
+      x=$(<file.txt &)
+      printf 'background:[%s]\n' "$x"
+
+  - name: "Failed command substitution input redirect allows fallback"
     ignore_stderr: true
     test_files:
       - path: file.txt
@@ -213,6 +228,12 @@ cases:
       x=$(<non-existent-file.txt) || x=$(<file.txt)
       echo "\$?: $?"
       echo "x: $x"
+
+  - name: "Command substitution reading a directory returns empty output"
+    incompatible_platforms: ["windows", "wasi"]
+    stdin: |
+      x=$(<.)
+      printf 'status:%s text:[%s]\n' "$?" "$x"
 
   - name: "Backquote with only input redir"
     stdin: |

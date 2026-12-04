@@ -997,9 +997,22 @@ async fn run_substitution_command(
     // If we failed to parse, then we'll fall below and handle it there.
     if let Ok(program) = &parse_result {
         if let Some(redir) = try_unwrap_bare_input_redir_program(program) {
-            interp::setup_redirect(&mut shell, &mut params, redir).await?;
-            std::io::copy(&mut params.stdin(&shell), &mut params.stdout(&shell))?;
-            return Ok(ExecutionResult::new(0));
+            if let Err(err) = interp::setup_redirect(&mut shell, &mut params, redir).await {
+                if err.is_interrupted() {
+                    return Err(err);
+                }
+                // Keep a failed redirection inside the substitution so its exit status can
+                // drive the caller's assignment and any following `||` branch.
+                shell.display_error(&mut params.stderr(&shell), &err)?;
+                return Ok(err.into_result(&shell));
+            }
+            // A directory opens for reading on Unix but contributes no text.
+            if let Err(err) = std::io::copy(&mut params.stdin(&shell), &mut params.stdout(&shell))
+                && err.kind() != std::io::ErrorKind::IsADirectory
+            {
+                return Err(err.into());
+            }
+            return Ok(ExecutionResult::success());
         }
     }
 
@@ -1022,19 +1035,18 @@ fn try_unwrap_bare_input_redir_program(program: &ast::Program) -> Option<&ast::I
 
     // ...a single list item...
     let ast::CompoundList(items) = complete;
-    let [item] = items.as_slice() else {
+    let [ast::CompoundListItem(and_or, ast::SeparatorOperator::Sequence)] = items.as_slice() else {
         return None;
     };
 
     // ...with a single pipeline (no && or || chaining)...
-    let and_or = &item.0;
     if !and_or.additional.is_empty() {
         return None;
     }
 
-    // ...not negated...
+    // ...not negated or timed...
     let pipeline = &and_or.first;
-    if pipeline.bang {
+    if pipeline.bang || pipeline.timed.is_some() {
         return None;
     }
 
@@ -1054,12 +1066,13 @@ fn try_unwrap_bare_input_redir_program(program: &ast::Program) -> Option<&ast::I
         return None;
     };
 
-    // ...that is a file input redirection to a filename, targeting stdin.
+    // ...that reads stdin from a file or from a process substitution.
     match redir {
         ast::IoRedirect::File(
             fd,
             ast::IoFileRedirectKind::Read,
-            ast::IoFileRedirectTarget::Filename(..),
+            ast::IoFileRedirectTarget::Filename(..)
+            | ast::IoFileRedirectTarget::ProcessSubstitution(ast::ProcessSubstitutionKind::Read, _),
         ) if fd.is_none_or(|fd| fd == openfiles::OpenFiles::STDIN_FD) => Some(redir),
         _ => None,
     }
