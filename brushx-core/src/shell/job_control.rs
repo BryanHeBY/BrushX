@@ -136,6 +136,10 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         )?;
         let terminate = force || !self.options.enable_job_control;
         let last_id = self.wait_state.last_asynchronous;
+        let waited_id = match target {
+            WaitFor::One(id) => Some(id),
+            _ => None,
+        };
         let outcome = wait_or_signal(
             wait_for_children(
                 &mut self.jobs.jobs,
@@ -152,6 +156,19 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         let completed = self.sweep_waited_jobs();
         match outcome {
             ControlFlow::Continue(status) => {
+                if !terminate
+                    && let Some(id) = waited_id
+                    && let Some(job) =
+                        self.jobs.jobs.iter().find(|job| {
+                            job.has_wait_id(id) && matches!(job.state, JobState::Stopped)
+                        })
+                {
+                    writeln!(
+                        params.stderr(self),
+                        "wait: warning: wait_for_job: job {} is stopped",
+                        job.id
+                    )?;
+                }
                 if let Ok(signal) = TrapSignal::try_from("CHLD")
                     && self.traps.handles(signal)
                 {
@@ -229,6 +246,9 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     /// Checks for completed jobs in the shell, reporting any changes found.
     pub fn check_for_completed_jobs(&mut self) -> Result<(), error::Error> {
         self.reap_process_substitutions()?;
+        // fg already waited for these jobs and returned their result. Cache their
+        // statuses, but only announce jobs the shell completed in the background.
+        self.sweep_waited_jobs();
         let results = self.jobs.poll()?;
 
         if self.options.interactive {

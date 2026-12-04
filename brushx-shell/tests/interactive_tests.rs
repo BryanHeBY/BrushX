@@ -114,14 +114,20 @@ fn resume_suspended_pipeline_in_foreground() -> anyhow::Result<()> {
     session
         .expect_prompt()
         .context("Prompt after suspending pipeline")?;
+    session.send_line("wait %1; printf 'wait:%s\\n' \"$?\"")?;
+    session.expect("wait_for_job: job 1 is stopped")?;
+    let stopped = nix::sys::signal::Signal::SIGTSTP as i32 + 128;
+    session.expect(format!("wait:{stopped}"))?;
+    session.expect_prompt()?;
 
     // (`fg` shows the job's command once it has continued it.)
     session.send_line("fg")?;
     session.expect("exec sleep 31")?;
     session.interrupt()?;
-    session
-        .expect_prompt()
+    let output = session
+        .expect("brushx> ")
         .context("Prompt after interrupting the resumed pipeline")?;
+    assert!(!String::from_utf8_lossy(output.before()).contains("Done"));
 
     let jobs_output = session.exec_output("jobs")?;
     assert_eq!(jobs_output.trim(), "", "the pipeline should be gone");
@@ -1547,6 +1553,7 @@ fn start_shell_session_with(
     ]);
     cmd.env("PS1", DEFAULT_PROMPT);
     cmd.env("TERM", "xterm-256color");
+    cmd.env("HISTFILE", "");
     configure(&mut cmd);
 
     let session = expectrl::session::Session::spawn(cmd)?;

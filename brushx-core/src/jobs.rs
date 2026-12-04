@@ -741,7 +741,9 @@ impl Job {
         &mut self,
         params: &crate::ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        self.wait_observed(Some(params)).await
+        let result = self.wait_observed(Some(params)).await?;
+        self.waited = matches!(self.state, JobState::Done);
+        Ok(result)
     }
 
     async fn wait_observed(
