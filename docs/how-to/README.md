@@ -7,3 +7,4 @@
 * [How to release](release.md)
 * [How to upgrade the MSRV](upgrade-msrv.md)
 * [How to record "tapes"](record-tapes.md)
+* [Try BrushX in a terminal](../demos/README.md)

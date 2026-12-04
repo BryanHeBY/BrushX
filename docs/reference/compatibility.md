@@ -6,7 +6,10 @@ Rust. GNU Bash serves as the reference in more than 3,600 compatibility tests
 that compare results from both shells. The [end-to-end tests](../../e2e/README.md)
 exercise shell integrations such as bash-completion, fzf, Atuin, and Starship.
 
-## Fully Supported Features ✅
+## Supported feature areas
+
+The suite checks common cases in these areas. The sections below list partial
+support and known differences within those areas.
 
 ### Shell Syntax & Control Flow
 
@@ -35,7 +38,7 @@ exercise shell integrations such as bash-completion, fzf, Atuin, and Starship.
 
 - **I/O:** `echo`, `printf`, `read`, `mapfile`/`readarray`
 - **Variables:** `declare`, `local`, `export`, `unset`, `readonly`, `typeset`
-- **Control:** `break`, `continue`, `return`, `exit`
+- **Control:** `break`, `continue`, `return`, `exit`, `logout` in a login shell
 - **Navigation:** `cd`, `pushd`, `popd`, `dirs`, `pwd`
 - **Jobs:** `jobs`, `fg`, `bg`, `wait`, `kill`
 - **Completion:** `complete`, `compgen`, `compopt`
@@ -82,7 +85,8 @@ exercise shell integrations such as bash-completion, fzf, Atuin, and Starship.
 - Standard: `>`, `>>`, `<`, `2>&1`
 - Here documents: `<<EOF`, `<<-EOF` (tab-stripped), `<<<` (here strings)
 - File descriptor manipulation: `>&n`, `<&n`, `n>&m`
-- Process substitution redirects: `>(cmd)`, `<(cmd)`
+- Process substitution redirects: `>(cmd)`, `<(cmd)`, `&> >(cmd)`, `&>> >(cmd)`.
+  The standard Unix CLI can run the consumer after the invoking shell exits.
 - Clobber control: `>|`, `set -o noclobber`
 
 ## Partially Supported Features 🔷
@@ -134,9 +138,9 @@ done
 
 The special variable `BASH_COMMAND` that contains the currently executing command is currently only available in trap contexts.
 
-### `disown` and `logout`
+### `disown`
 
-These job control builtins are not yet implemented.
+This job control builtin is not yet implemented.
 
 ## Known Edge Cases
 

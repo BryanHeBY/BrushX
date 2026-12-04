@@ -1,19 +1,19 @@
-# BrushX
+<h1><img src="docs/extras/brand/brushx-mark.svg" width="44" height="44" alt="" align="absmiddle"> BrushX</h1>
 
 [![CI](https://github.com/BryanHeBY/BrushX/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/BryanHeBY/BrushX/actions/workflows/ci.yaml)
-[![MIT license](https://img.shields.io/badge/license-MIT-0d9488?style=flat-square)](LICENSE)
 
-BrushX is a Bash-compatible shell and embeddable shell engine written in Rust.
-It is an independent fork of [Brush](https://github.com/reubeno/brush) with its
-own executable, packages, and release process. It inherits Brush's goal of
-running existing Bash scripts and configurations. BrushX executes shell code
-through its own Rust engine. GNU Bash runs separately as the behavioral
-reference for compatibility tests.
+BrushX is a Bash-compatible shell and embeddable Rust engine. It is an
+independent fork of [Brush](https://github.com/reubeno/brush) with its own
+executable, packages, and releases. GNU Bash 5.3+ is the reference for
+compatibility testing.
 
-[Install](#get-started) · [Configuration](docs/reference/configuration.md) ·
+[Install](#get-started) · [Demos](docs/demos/README.md) ·
+[Configuration](docs/reference/configuration.md) ·
 [Compatibility](docs/reference/compatibility.md) ·
 [Migration from Brush](docs/how-to/migrate-from-brush.md) ·
-[Contributor documentation](docs/README.md)
+[Documentation](docs/README.md)
+
+[![BrushX running an array and a pipeline, with syntax highlighting on the command being edited](docs/demos/brushx-terminal.png)](docs/demos/README.md)
 
 ## Get started
 
@@ -24,6 +24,7 @@ git clone https://github.com/BryanHeBY/BrushX.git
 cd BrushX
 cargo install --path brushx-shell --locked
 brushx --version
+brushx -c 'items=(BrushX Bash Rust); printf "%s\n" "${items[@]}"'
 ```
 
 Start an interactive shell with `brushx` or run a script with
@@ -34,13 +35,15 @@ listed under [BrushX releases](https://github.com/BryanHeBY/BrushX/releases).
 ## Use the shell
 
 - **Existing shell setup.** BrushX supports Bash startup files, aliases,
-  functions, `PS1`, `PROMPT_COMMAND`, and programmable completion. Use
+  functions, `PS1`, and `PROMPT_COMMAND`. Use
   `~/.brushxrc` for BrushX-specific startup commands.
-- **Interactive editing.** History suggestions, live syntax highlighting,
-  and programmable completion are available with the appropriate input
-  backend. See the [configuration reference](docs/reference/configuration.md).
+- **Interactive editing.** The default terminal prompt shows the current
+  directory in brackets. Reedline supports live syntax highlighting, history
+  suggestions, and programmable completion. See the
+  [configuration reference](docs/reference/configuration.md).
 - **Scripts and jobs.** Run pipelines, redirections, arrays, and common Bash
-  options. Suspend, resume, and wait for jobs using the standard commands.
+  options. Suspend and resume foreground jobs, or wait for a background job
+  with `wait -n`.
 - **Optional integration.** Enable zsh-style hooks and terminal integration
   through the [experimental settings](docs/reference/experimental.md).
 
