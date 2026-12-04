@@ -1,5 +1,5 @@
 use itertools::Itertools;
-use std::{io::Write, sync::LazyLock};
+use std::{borrow::Cow, io::Write, sync::LazyLock};
 
 use brushx_core::{
     ErrorKind, ExecutionResult, builtins,
@@ -143,14 +143,17 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for DeclareCommand 
                 }
             }
         } else {
+            let attributes = self.requested_attributes();
             // Display matching declarations from the variable environment.
             if !self.function_names_only && !self.function_names_or_defs_only {
-                self.display_matching_env_declarations(&context, verb)?;
+                self.display_matching_env_declarations(&context, verb, &attributes)?;
             }
 
             // Do the same for functions.
             if !matches!(verb, DeclareVerb::Local | DeclareVerb::Readonly)
-                && (!self.print || self.function_names_only || self.function_names_or_defs_only)
+                && (self.function_names_only
+                    || self.function_names_or_defs_only
+                    || (!self.print && attributes.is_empty()))
             {
                 self.display_matching_functions(&context)?;
             }
@@ -170,7 +173,11 @@ impl DeclareCommand {
         let name = match declaration {
             brushx_core::CommandArg::String(s) => s,
             brushx_core::CommandArg::Assignment(_) => {
-                writeln!(context.stderr(), "declare: {declaration}: not found")?;
+                writeln!(
+                    context.stderr(),
+                    "{}: {declaration}: not found",
+                    context.command_name
+                )?;
                 return Ok(false);
             }
         };
@@ -198,27 +205,16 @@ impl DeclareCommand {
                 Ok(false)
             }
         } else if let Some(variable) = context.shell.env().get_using_policy(name, lookup) {
-            let mut cs = variable.attribute_flags(context.shell);
-            if cs.is_empty() {
-                cs.push('-');
-            }
-
             let resolved_value = variable.resolve_value(context.shell);
-            let separator_str = if matches!(resolved_value, ShellValue::Unset(_)) {
-                ""
-            } else {
-                "="
-            };
-
-            writeln!(
-                context.stdout(),
-                "declare -{cs} {name}{separator_str}{}",
-                resolved_value.format(variables::FormatStyle::DeclarePrint, context.shell)?
-            )?;
-
+            let flags = variable.attribute_flags_for_value(&resolved_value);
+            Self::write_variable_declaration(context, name, &flags, &resolved_value, verb)?;
             Ok(true)
         } else {
-            writeln!(context.stderr(), "declare: {name}: not found")?;
+            writeln!(
+                context.stderr(),
+                "{}: {name}: not found",
+                context.command_name
+            )?;
             Ok(false)
         }
     }
@@ -495,122 +491,116 @@ impl DeclareCommand {
         Ok((name, assigned_index, initial_value, name_is_array, append))
     }
 
+    fn requested_attributes(&self) -> String {
+        // Only a minus option selects an attribute for display. The plus form
+        // can still clear that same attribute when names are supplied.
+        [
+            ('a', &self.make_indexed_array),
+            ('A', &self.make_associative_array),
+            ('c', &self.capitalize_value_on_assignment),
+            ('i', &self.make_integer),
+            ('l', &self.lowercase_value_on_assignment),
+            ('n', &self.make_nameref),
+            ('r', &self.make_readonly),
+            ('t', &self.make_traced),
+            ('u', &self.uppercase_value_on_assignment),
+            ('x', &self.make_exported),
+        ]
+        .into_iter()
+        .filter_map(|(flag, options)| options.contains(&true).then_some(flag))
+        .collect()
+    }
+
+    fn matches_attributes(requested: &str, actual: &str) -> bool {
+        // Array flags constrain the type. Among the other attributes, any match
+        // is sufficient.
+        if ['a', 'A']
+            .into_iter()
+            .any(|flag| requested.contains(flag) && !actual.contains(flag))
+        {
+            return false;
+        }
+
+        let mut attributes = requested
+            .chars()
+            .filter(|flag| !matches!(flag, 'a' | 'A'))
+            .peekable();
+        attributes.peek().is_none() || attributes.any(|flag| actual.contains(flag))
+    }
+
     fn display_matching_env_declarations(
         &self,
         context: &brushx_core::ExecutionContext<'_, impl brushx_core::ShellExtensions>,
         verb: DeclareVerb,
+        attributes: &str,
     ) -> Result<(), brushx_core::Error> {
-        //
-        // Dump all declarations. Use attribute flags to filter which variables are dumped.
-        //
-
-        // We start by excluding all variables that are not enumerable.
-        #[expect(clippy::type_complexity)]
-        let mut filters: Vec<Box<dyn Fn((&String, &ShellVariable)) -> bool>> =
-            vec![Box::new(|(_, v)| v.is_enumerable())];
-
-        // Add filters depending on verb.
-        if matches!(verb, DeclareVerb::Readonly) {
-            filters.push(Box::new(|(_, v)| v.is_readonly()));
-        }
-
-        // Add filters depending on attribute flags. Only `-X` filters; `+X` doesn't.
-        let given = |options: &[bool]| options.contains(&true);
-        if given(&self.make_indexed_array) {
-            filters.push(Box::new(|(_, v)| {
-                matches!(v.value(), ShellValue::IndexedArray(_))
-            }));
-        }
-        if given(&self.make_associative_array) {
-            filters.push(Box::new(|(_, v)| {
-                matches!(v.value(), ShellValue::AssociativeArray(_))
-            }));
-        }
-        if given(&self.make_integer) {
-            filters.push(Box::new(|(_, v)| v.is_treated_as_integer()));
-        }
-        if given(&self.capitalize_value_on_assignment) {
-            filters.push(Box::new(|(_, v)| {
-                matches!(
-                    v.get_update_transform(),
-                    ShellVariableUpdateTransform::Capitalize
-                )
-            }));
-        }
-        if given(&self.lowercase_value_on_assignment) {
-            filters.push(Box::new(|(_, v)| {
-                matches!(
-                    v.get_update_transform(),
-                    ShellVariableUpdateTransform::Lowercase
-                )
-            }));
-        }
-        if given(&self.make_nameref) {
-            filters.push(Box::new(|(_, v)| v.is_treated_as_nameref()));
-        }
-        if given(&self.make_readonly) {
-            filters.push(Box::new(|(_, v)| v.is_readonly()));
-        }
-        if given(&self.make_traced) {
-            filters.push(Box::new(|(_, v)| v.is_trace_enabled()));
-        }
-        if given(&self.uppercase_value_on_assignment) {
-            filters.push(Box::new(|(_, v)| {
-                matches!(
-                    v.get_update_transform(),
-                    ShellVariableUpdateTransform::Uppercase
-                )
-            }));
-        }
-        if given(&self.make_exported) {
-            filters.push(Box::new(|(_, v)| v.is_exported()));
-        }
-
-        let iter_policy = if matches!(verb, DeclareVerb::Local) {
+        let local = matches!(verb, DeclareVerb::Local);
+        let readonly = matches!(verb, DeclareVerb::Readonly);
+        let iter_policy = if local {
             EnvironmentLookup::OnlyInCurrent(EnvironmentScope::Local)
         } else {
             EnvironmentLookup::Anywhere
         };
+        let print_declarations = self.print || !attributes.is_empty() || local || readonly;
 
-        // Iterate through an ordered list of all matching declarations tracked in the
-        // environment.
         for (name, variable) in context
             .shell
             .env()
             .iter_using_policy(iter_policy)
-            .filter(|pair| filters.iter().all(|f| f(*pair)))
+            .filter(|(_, variable)| {
+                variable.is_enumerable() && (!readonly || variable.is_readonly())
+            })
             .sorted_by_key(|v| v.0)
         {
-            if self.print {
-                let mut cs = variable.attribute_flags(context.shell);
-                if cs.is_empty() {
-                    cs.push('-');
+            let value = match variable.value() {
+                ShellValue::Dynamic { .. } => Cow::Owned(variable.resolve_value(context.shell)),
+                value => Cow::Borrowed(value),
+            };
+            if print_declarations {
+                let flags = variable.attribute_flags_for_value(&value);
+                if local || Self::matches_attributes(attributes, &flags) {
+                    Self::write_variable_declaration(context, name, &flags, &value, verb)?;
                 }
-
-                let separator_str = if matches!(variable.value(), ShellValue::Unset(_)) {
-                    ""
-                } else {
-                    "="
-                };
-
-                writeln!(
-                    context.stdout(),
-                    "declare -{cs} {name}{separator_str}{}",
-                    variable
-                        .value()
-                        .format(variables::FormatStyle::DeclarePrint, context.shell)?
-                )?;
-            } else {
+            } else if value.is_set() {
                 writeln!(
                     context.stdout(),
                     "{name}={}",
-                    variable
-                        .value()
-                        .format(variables::FormatStyle::Basic, context.shell)?
+                    value.format(variables::FormatStyle::Basic, context.shell)?
                 )?;
             }
         }
 
+        Ok(())
+    }
+
+    fn write_variable_declaration(
+        context: &brushx_core::ExecutionContext<'_, impl brushx_core::ShellExtensions>,
+        name: &str,
+        flags: &str,
+        value: &ShellValue,
+        verb: DeclareVerb,
+    ) -> Result<(), brushx_core::Error> {
+        let separator = if value.is_set() { "=" } else { "" };
+        let formatted = value.format(variables::FormatStyle::DeclarePrint, context.shell)?;
+        if matches!(verb, DeclareVerb::Readonly) && context.shell.options().posix_mode {
+            let array_option = if value.is_indexed_array() {
+                " -a"
+            } else if value.is_associative_array() {
+                " -A"
+            } else {
+                ""
+            };
+            writeln!(
+                context.stdout(),
+                "readonly{array_option} {name}{separator}{formatted}"
+            )?;
+            return Ok(());
+        }
+        let flags = if flags.is_empty() { "-" } else { flags };
+        writeln!(
+            context.stdout(),
+            "declare -{flags} {name}{separator}{formatted}"
+        )?;
         Ok(())
     }
 

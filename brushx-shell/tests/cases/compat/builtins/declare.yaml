@@ -1230,14 +1230,64 @@ cases:
       echo "-t:"; declare -pt | grep -E '^declare -[^ ]+ zz' | sort
 
   - name: "Display filtered by several attributes lists any that match"
-    # A shell combines attribute filters as a union: `declare -rt` lists variables that are
-    # readonly or traced. brushx intersects them, listing only variables that are both.
-    known_failure: true
     stdin: |
       declare -r zzro=1
       declare -t zztr=2
       declare -rt zzboth=3
       declare -prt | grep -E '^declare -[^ ]+ zz' | sort
+
+  - name: "Array display requires the specified type and any selected attribute"
+    stdin: |
+      declare -a zza=(one)
+      declare -ar zzar=(two)
+      declare -ax zzax=(three)
+      declare -Ax zzAx=([k]=four)
+      declare -i zzi=5
+      declare -x zzx=six
+      for options in -pax -pair -pAix -paA; do
+        echo "$options"
+        typeset "$options" | grep -E '^declare -[^ ]+ zz' | sort
+      done
+
+  - name: "Attribute-filtered display emits declarations and no function bodies"
+    stdin: |
+      zzfunction() { :; }
+      declare -x zzexported=one
+      declare -i zzinteger=2
+      declare -ix | grep -E '^(declare -[^ ]+ zz|zzfunction)' | sort
+
+  - name: "Local display shows the current function's variables with their attributes"
+    stdin: |
+      zzglobal=outer
+      inner() {
+        local -x zzexported=one
+        local -i zzinteger=2
+        local zzunset
+        local -i
+        local -px
+      }
+      outer() { local zzouter=outer; inner; }
+      outer
+
+  - name: "Readonly display keeps the readonly attribute and honors array filters"
+    stdin: |
+      declare -a zza=(one)
+      readonly -a zzro=(two)
+      readonly -A zzmap=([k]=three)
+      readonly zzplain=four
+      for opts in '' -pa -pA; do
+        echo "opts=$opts"
+        readonly $opts | grep -E '^declare -[^ ]+ zz' | sort
+      done
+
+  - name: "POSIX readonly display uses readonly commands"
+    args: ["--posix"]
+    stdin: |
+      readonly zzplain=one
+      readonly -a zzarray=(two)
+      readonly -A zzmap=([k]=three)
+      readonly -p | grep -E '^readonly( -[aA])? zz' | sort
+      readonly -pa | grep -E '^readonly( -[aA])? zz'
 
   - name: "Display is not filtered by a plus attribute option"
     stdin: |
@@ -1280,7 +1330,6 @@ cases:
       echo "declare_status: $?"
 
   - name: "Display diagnostics name the builtin as invoked"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       check() {
         case $2 in
@@ -1294,14 +1343,11 @@ cases:
       f
 
   - name: "Display quotes an associative key of @"
-    # bash quotes both `*` and `@` when displaying an associative key; brushx quotes only `*`.
-    known_failure: true
     stdin: |
       declare -A zzat=(['@']=at ['*']=star [k]=v)
       declare -p zzat
 
   - name: "Display filtered by array attributes includes unassigned arrays"
-    known_failure: true # TODO: declare improvements required
     stdin: |
       declare -a zzempty
       declare -A zzemptyA
