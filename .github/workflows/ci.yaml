@@ -435,7 +435,13 @@ jobs:
           if [[ "${{ matrix.coverage }}" == "true" ]]; then
             args="${args} --coverage --coverage-output ./codecov-${VARIANT}.xml"
           fi
-          cargo xtask test integration ${args}
+          if [[ "${RUNNER_OS}" == "Windows" && "${{ matrix.coverage }}" == "true" ]]; then
+            # Keep the running xtask outside the workspace target directory that
+            # cargo llvm-cov clean --workspace cleans.
+            cargo run --package xtask --target-dir "${RUNNER_TEMP}/brushx-xtask" -- test integration ${args}
+          else
+            cargo xtask test integration ${args}
+          fi
 
       # The workspace's nextest run does not include Rust documentation examples.
       - name: Doctests
