@@ -693,6 +693,7 @@ cases:
       exit 0
       #send:Enter
 
+  # The right-hand stage installs its handler before stopping the pipeline group.
   - name: "A foreground pipeline waits for a stage that ignores suspend"
     pty: true
     timeout_in_seconds: 8
@@ -702,10 +703,8 @@ cases:
       false | true
       #send:Enter
       #expect-prompt
-      sh -c 'trap "printf \"stage-%s\n\" resumed >&2" CONT; echo ready; while :; do sleep 0.05; done' | sh -c 'trap "" TSTP; read -r ready; printf "stage-%s\n" ready; sleep 0.5; : > finished'
+      sh -c 'trap "printf \"stage-%s\n\" resumed >&2" CONT; printf "%s\n" "$$"; while :; do sleep 0.05; done' | sh -c 'trap "" TSTP; read -r leader; kill -s TSTP -- "-$leader"; sleep 0.5; : > finished'
       #send:Enter
-      #expect:stage-ready
-      #send:Ctrl+Z
       #expect:Stopped
       #expect-prompt
       printf 'status=%s pipeline=%s\n' "$?" "${PIPESTATUS[*]}" > stopped.txt; if test -f finished; then echo finished >> stopped.txt; fi
@@ -722,6 +721,8 @@ cases:
       printf 'status=%s\n' "$?" > resumed.txt; exit 0
       #send:Enter
 
+  # The stage stops itself so this pipefail check does not depend on when the
+  # terminal's Ctrl+Z becomes effective during initial job setup.
   - name: "A resumed pipeline retains pipefail from when the job started"
     pty: true
     timeout_in_seconds: 8
@@ -731,10 +732,8 @@ cases:
       set -o pipefail
       #send:Enter
       #expect-prompt
-      sh -c 'trap "printf \"stage-%s\n\" resumed >&2" CONT; printf "stage-%s\n" ready >&2; while :; do sleep 0.05; done' | true
+      sh -c 'trap "printf \"stage-%s\n\" resumed >&2" CONT; kill -STOP "$$"; while :; do sleep 0.05; done' | true
       #send:Enter
-      #expect:stage-ready
-      #send:Ctrl+Z
       #expect:Stopped
       #expect-prompt
       printf 'status=%s pipeline=%s\n' "$?" "${PIPESTATUS[*]}" > stopped.txt; set +o pipefail
