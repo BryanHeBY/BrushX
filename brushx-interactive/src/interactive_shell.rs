@@ -939,8 +939,7 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 }
             }
         };
-        let execution =
-            execution.or_else(|err| finish_interactive_interrupt(err, shell.options().interactive));
+        let execution = execution.or_else(|err| finish_interactive_interrupt(err, &mut *shell));
         if let Some(((extensions, start, began), process_observer)) =
             observation.zip(process_observer)
         {
@@ -1079,10 +1078,14 @@ struct HostEnvironment;
 
 fn finish_interactive_interrupt(
     error: brushx_core::Error,
-    interactive: bool,
+    shell: &mut brushx_core::Shell<impl brushx_core::ShellExtensions>,
 ) -> Result<brushx_core::ExecutionResult, brushx_core::Error> {
-    if interactive && error.is_interrupted() {
-        Ok(brushx_core::ExecutionExitCode::Interrupted.into())
+    if error.is_input_aborted_by_interrupt()
+        || (shell.options().interactive && error.is_interrupted())
+    {
+        let status = brushx_core::ExecutionExitCode::Interrupted;
+        shell.set_last_exit_status(status.into());
+        Ok(status.into())
     } else {
         Err(error)
     }

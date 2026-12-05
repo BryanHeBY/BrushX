@@ -993,7 +993,7 @@ impl Job {
 
     /// Returns the job's own process group, if it has one: under job control, its processes
     /// run in a group of their own, which needn't be led by the first of them.
-    fn own_process_group(&self) -> Option<sys::process::ProcessId> {
+    pub(crate) fn own_process_group(&self) -> Option<sys::process::ProcessId> {
         self.stages
             .iter()
             .filter_map(JobStage::task)

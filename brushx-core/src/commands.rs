@@ -769,9 +769,15 @@ pub(crate) async fn execute_external_command(
     );
 
     // Set up process group state.
-    let take_foreground = child_stdin_is_terminal && !context.params.in_background();
     request.process_group = if new_pg {
-        if take_foreground && context.shell.options().external_cmd_leads_session {
+        let take_foreground = !context.params.in_background()
+            && (child_stdin_is_terminal
+                || (context.shell.options().interactive
+                    && sys::terminal::get_foreground_pid().is_some()));
+        if take_foreground
+            && child_stdin_is_terminal
+            && context.shell.options().external_cmd_leads_session
+        {
             processes::ProcessGroup::NewSession
         } else {
             processes::ProcessGroup::New { take_foreground }
@@ -907,7 +913,7 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
 
     // Get our own set of parameters we can customize and use.
     let mut params = params.clone();
-    params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+    params.set_process_group_policy(ProcessGroupPolicy::SameProcessGroup);
 
     // Set up pipe so we can read the output.
     let (reader, writer) = sys::pipes::pipe()?;

@@ -269,6 +269,10 @@ pub enum ErrorKind {
     #[error("interrupted")]
     Interrupted,
 
+    /// An interrupted foreground job ended the current input unit.
+    #[error("input interrupted")]
+    InputAbortedByInterrupt,
+
     /// Maximum function call depth was exceeded.
     #[error("maximum function call depth exceeded")]
     MaxFunctionCallDepthExceeded,
@@ -383,7 +387,7 @@ impl From<&ErrorKind> for results::ExecutionExitCode {
             ErrorKind::ExpansionControlFlow { status, .. } => *status,
             ErrorKind::CommandNotFound(..) => Self::NotFound,
             ErrorKind::Unimplemented(..) => Self::Unimplemented,
-            ErrorKind::Interrupted => Self::Interrupted,
+            ErrorKind::Interrupted | ErrorKind::InputAbortedByInterrupt => Self::Interrupted,
             ErrorKind::ParseError(..) => Self::InvalidUsage,
             ErrorKind::FunctionParseError(..) => Self::InvalidUsage,
             ErrorKind::TestCommandParseError(..) => Self::InvalidUsage,
@@ -457,13 +461,27 @@ impl Error {
 
     /// Whether a terminal interrupt aborted the current input.
     pub fn is_interrupted(&self) -> bool {
-        match self.kind() {
-            ErrorKind::Interrupted => true,
-            ErrorKind::BuiltinError(inner, _) => (inner.as_ref() as &dyn std::error::Error)
-                .downcast_ref::<Self>()
-                .is_some_and(Self::is_interrupted),
-            _ => false,
+        matches!(
+            self.without_builtin_wrapper(),
+            ErrorKind::Interrupted | ErrorKind::InputAbortedByInterrupt
+        )
+    }
+
+    /// Whether the input loop can continue after discarding the interrupted input unit.
+    pub fn is_input_aborted_by_interrupt(&self) -> bool {
+        matches!(
+            self.without_builtin_wrapper(),
+            ErrorKind::InputAbortedByInterrupt
+        )
+    }
+
+    fn without_builtin_wrapper(&self) -> &ErrorKind {
+        if let ErrorKind::BuiltinError(inner, _) = self.kind()
+            && let Some(error) = (inner.as_ref() as &dyn std::error::Error).downcast_ref::<Self>()
+        {
+            return error.without_builtin_wrapper();
         }
+        self.kind()
     }
 
     /// Try to extract a reference to the underlying `std::io::Error`, if any.

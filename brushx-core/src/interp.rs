@@ -41,8 +41,10 @@ struct PipelineExecutionContext<'a, SE: extensions::ShellExtensions> {
 pub struct ExecutionParameters {
     /// The open files tracked by the current context.
     open_files: openfiles::OpenFiles,
-    /// Policy for how to manage spawned external processes.
+    /// Policy for how to manage spawned external processes. Use
+    /// [`Self::with_process_group_policy`] to pin the policy across monitor changes.
     pub process_group_policy: ProcessGroupPolicy,
+    default_process_group_policy: Option<ProcessGroupPolicy>,
     /// Whether `errexit` (exit on error) behavior should be
     /// suppressed in this execution context. Defaults to `false`.
     pub suppress_errexit: bool,
@@ -65,6 +67,36 @@ struct ExecutionReporting {
 }
 
 impl ExecutionParameters {
+    /// Uses the given process-group policy even when the shell changes its monitor option.
+    #[must_use]
+    pub const fn with_process_group_policy(mut self, policy: ProcessGroupPolicy) -> Self {
+        self.set_process_group_policy(policy);
+        self
+    }
+
+    pub(crate) const fn set_process_group_policy(&mut self, policy: ProcessGroupPolicy) {
+        self.process_group_policy = policy;
+        self.default_process_group_policy = None;
+    }
+
+    pub(crate) const fn set_default_process_group_policy(&mut self, monitor: bool) {
+        let policy = if monitor {
+            ProcessGroupPolicy::NewProcessGroup
+        } else {
+            ProcessGroupPolicy::SameProcessGroup
+        };
+        self.process_group_policy = policy;
+        self.default_process_group_policy = Some(policy);
+    }
+
+    fn refresh_process_group_policy(&mut self, monitor: bool) {
+        // Default parameters follow `set -m` and `set +m` within a script or
+        // submission. An assignment to the public field can override them.
+        if self.default_process_group_policy == Some(self.process_group_policy) {
+            self.set_default_process_group_policy(monitor);
+        }
+    }
+
     pub(crate) fn redirection_wait(&self) -> Option<(u64, Option<u64>)> {
         self.reporting.as_ref()?.redirection_wait
     }
@@ -388,7 +420,7 @@ impl ExecutionParameters {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 /// Policy for how to manage spawned external processes.
 pub enum ProcessGroupPolicy {
     /// Place the process in a new process group.
@@ -619,9 +651,9 @@ fn background_context<SE: extensions::ShellExtensions>(
     // In the absence of job control, asynchronous commands inherit /dev/null
     // unless an explicit command redirection replaces it.
     if shell.options().enable_job_control {
-        cloned_params.process_group_policy = ProcessGroupPolicy::NewProcessGroup;
+        cloned_params.set_process_group_policy(ProcessGroupPolicy::NewProcessGroup);
     } else {
-        cloned_params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+        cloned_params.set_process_group_policy(ProcessGroupPolicy::SameProcessGroup);
         if let Ok(null) = openfiles::null() {
             cloned_params.set_fd(openfiles::OpenFiles::STDIN_FD, null);
         }
@@ -873,7 +905,15 @@ async fn dispatch_foreground_traps(
     {
         let status = interrupt_trap_status(shell, result.exit_code);
         shell.set_last_exit_status(status);
-        let trap = run_foreground_trap(shell, signal, params, previous_statuses).await?;
+        // Keep the trap's saved state off the common pipeline future. This
+        // allocation only happens when a signal is pending.
+        let trap = Box::pin(run_foreground_trap(
+            shell,
+            signal,
+            params,
+            previous_statuses,
+        ))
+        .await?;
         if !trap.is_normal_flow() {
             return Ok(Some(trap));
         }
@@ -884,7 +924,7 @@ async fn dispatch_foreground_traps(
         .or_else(|| hangup.and_then(sys::signal::ForegroundHangup::take))
     {
         shell.set_last_exit_status(result.exit_code.into());
-        let trap = run_foreground_trap(shell, signal, params, None).await?;
+        let trap = Box::pin(run_foreground_trap(shell, signal, params, None)).await?;
         if !trap.is_normal_flow() {
             return Ok(Some(trap));
         }
@@ -967,6 +1007,7 @@ async fn spawn_pipeline_processes(
 
         // Set up parameters appropriate for this command.
         let mut cmd_params = params.clone();
+        cmd_params.refresh_process_group_policy(shell.options().enable_job_control);
 
         // Install pipes.
         if let Some(Some(reader)) = pipe_readers.pop() {
@@ -985,9 +1026,9 @@ async fn spawn_pipeline_processes(
         };
 
         let pipeline_context = if !run_in_current_shell {
-            // Make sure that all commands in the pipeline are in the same process group.
-            if current_pipeline_index > 0 {
-                cmd_params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+            // The first external process leads the group, even after a builtin.
+            if process_group_id.is_some() {
+                cmd_params.set_process_group_policy(ProcessGroupPolicy::SameProcessGroup);
             }
 
             PipelineExecutionContext {
@@ -1075,6 +1116,7 @@ async fn wait_for_pending_pipeline(
     };
     let handles_interrupt =
         managed.is_none() && !params.host_owns_terminal() && !params.in_background();
+    let monitored = shell.options().enable_job_control && job.own_process_group().is_some();
     let mut shell_received_int = false;
     let waited = if params.in_background() && managed.is_some() {
         job.wait_stages_until_exit().await.map(|()| None)
@@ -1120,6 +1162,7 @@ async fn wait_for_pending_pipeline(
             &mut job,
             shell,
             params,
+            monitored,
             shell_received_int || interrupt.is_some_and(sys::signal::ForegroundInterrupt::pending),
         )
     } else {
@@ -1131,6 +1174,7 @@ fn finish_foreground_pipeline(
     job: &mut jobs::Job,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
+    monitored: bool,
     shell_received_int: bool,
 ) -> Result<ExecutionResult, error::Error> {
     use crate::traps::TrapSignal;
@@ -1141,21 +1185,32 @@ fn finish_foreground_pipeline(
     let any_stage_interrupted = job.any_stage_terminated_by(signal);
     let last_stage_interrupted = job.last_stage_terminated_by(signal);
     let result = job.take_result(Some(shell.last_pipeline_statuses_mut()))?;
-    let job_control =
-        shell.options().enable_job_control && sys::terminal::stderr_has_controlling_terminal();
     let interactive = shell.options().interactive;
 
-    if shell.traps().handles(int) {
-        if job_control && !interactive && any_stage_interrupted && !shell_received_int {
-            // Bash exits with status 1 when only the foreground group was
-            // interrupted and the shell has an INT trap of its own.
-            return Ok(ExecutionResult {
+    let trapped = shell.traps().handles(int);
+    if monitored && !interactive && any_stage_interrupted && !shell_received_int {
+        let invoked_with_command = shell.options().command_string_mode
+            || shell
+                .call_stack()
+                .iter()
+                .any(|frame| frame.frame_type.is_command_string());
+        // The signal only reached the job. With an INT handler a script or
+        // redirected stdin resumes at the next input unit, while -c exits 1.
+        return match (trapped, invoked_with_command) {
+            (true, false) => Err(error::ErrorKind::InputAbortedByInterrupt.into()),
+            (true, true) => Ok(ExecutionResult {
                 next_control_flow: ExecutionControlFlow::ExitShell,
                 exit_code: ExecutionExitCode::GeneralError,
-            });
-        }
-    } else if (job_control && any_stage_interrupted)
-        || (shell_received_int && last_stage_interrupted)
+            }),
+            (false, _) => Ok(ExecutionResult {
+                next_control_flow: ExecutionControlFlow::ExitShell,
+                exit_code: ExecutionExitCode::Interrupted,
+            }),
+        };
+    }
+
+    if !trapped
+        && ((monitored && any_stage_interrupted) || (shell_received_int && last_stage_interrupted))
     {
         if interactive {
             shell.set_last_exit_status(ExecutionExitCode::Interrupted.into());
@@ -2569,7 +2624,7 @@ fn setup_process_substitution(
 
     // Set up execution parameters for the child execution.
     let mut child_params = params.clone();
-    child_params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+    child_params.set_process_group_policy(ProcessGroupPolicy::SameProcessGroup);
     subshell.options_mut().interactive = false;
 
     // Set up pipe so we can connect to the command.

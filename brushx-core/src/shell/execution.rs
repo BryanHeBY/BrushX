@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, ErrorKind as IoErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::{
-    ExecutionControlFlow, ExecutionParameters, ExecutionResult, ProcessGroupPolicy, SourceInfo,
+    ExecutionControlFlow, ExecutionParameters, ExecutionResult, SourceInfo,
     arithmetic::Evaluatable as _, callstack, error, interp::Execute as _, openfiles,
 };
 
@@ -28,7 +28,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         list: &brushx_parser::ast::CompoundList,
     ) -> ExecutionResult {
         let mut params = self.default_exec_params();
-        params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+        params.set_process_group_policy(crate::ProcessGroupPolicy::SameProcessGroup);
         let result = async {
             let mut defaults = Self::default();
             crate::wellknownvars::init_well_known_vars(&mut defaults)?;
@@ -43,11 +43,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     pub fn default_exec_params(&self) -> ExecutionParameters {
         let mut params = ExecutionParameters::default();
 
-        params.process_group_policy = if self.options.enable_job_control {
-            ProcessGroupPolicy::NewProcessGroup
-        } else {
-            ProcessGroupPolicy::SameProcessGroup
-        };
+        params.set_default_process_group_policy(self.options.enable_job_control);
 
         if self.host_owns_terminal {
             params.with_host_terminal()
@@ -397,7 +393,17 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 );
                 let sourced_syntax_error =
                     matches!(mode, InputMode::Source | InputMode::Startup) && parsed.is_err();
-                result = self.run_parsed_result(parsed, &location, params).await?;
+                result = match self.run_parsed_result(parsed, &location, params).await {
+                    Err(error)
+                        if matches!(mode, InputMode::Script)
+                            && error.is_input_aborted_by_interrupt() =>
+                    {
+                        let status = crate::ExecutionExitCode::Interrupted;
+                        self.set_last_exit_status(status.into());
+                        status.into()
+                    }
+                    other => other?,
+                };
                 if sourced_syntax_error {
                     // POSIX mode can exit on a syntax error in the first command of a
                     // sourced file. Once it has run a command, return the status instead.

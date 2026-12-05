@@ -146,12 +146,27 @@ pub fn move_self_to_foreground() -> Result<(), std::io::Error> {
 
     let stdin = std::io::stdin();
     let stderr = std::io::stderr();
+    let tty;
     let fd = if stdin.is_terminal() {
         stdin.as_fd()
     } else if stderr.is_terminal() {
         stderr.as_fd()
     } else {
-        return Ok(());
+        use nix::{
+            fcntl::{OFlag, open},
+            sys::stat::Mode,
+        };
+
+        // A foreground child can have both standard streams redirected.
+        let Ok(controlling_terminal) = open(
+            c"/dev/tty",
+            OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOCTTY,
+            Mode::empty(),
+        ) else {
+            return Ok(());
+        };
+        tty = controlling_terminal;
+        tty.as_fd()
     };
     let pgid = nix::unistd::getpgid(None)?;
     // The caller may already be in the new background group. Block SIGTTOU
