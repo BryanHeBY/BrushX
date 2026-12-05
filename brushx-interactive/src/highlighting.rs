@@ -4,6 +4,8 @@
 //! imposing any specific styling. Consumers can map the semantic categories
 //! to their own color schemes or styles.
 
+use brushx_parser::Token;
+
 /// Semantic category for a highlighted span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HighlightKind {
@@ -164,21 +166,24 @@ impl<'a, SE: brushx_core::ShellExtensions> Highlighter<'a, SE> {
     }
 
     fn highlight_program(&mut self, line: &str, global_offset: usize) {
-        let tokens = brushx_parser::tokenize_str_with_options(
-            line,
-            &(self.shell.parser_options().tokenizer_options()),
-        );
+        let options = self.shell.parser_options();
+        let tokens = brushx_parser::tokenize_str_with_options(line, &options.tokenizer_options());
         if let Ok(tokens) = tokens {
             let mut saw_command_token = false;
-
-            for token in tokens {
+            let mut redirect_operand = false;
+            let mut tokens = tokens.into_iter().peekable();
+            while let Some(token) = tokens.next() {
                 match token {
-                    brushx_parser::Token::Operator(_op, token_location) => {
+                    Token::Operator(op, token_location) => {
+                        if matches!(op.as_str(), ";" | "&" | "&&" | "||" | "|" | "|&" | "\n") {
+                            saw_command_token = false;
+                        }
+                        redirect_operand = is_redirection(&op);
                         let start = global_offset + token_location.start.byte_offset;
                         let end = global_offset + token_location.end.byte_offset;
                         self.append_span(HighlightKind::Operator, start..end);
                     }
-                    brushx_parser::Token::Word(w, token_location) => {
+                    Token::Word(w, token_location) => {
                         let start_byte = token_location.start.byte_offset;
                         let end_byte = token_location.end.byte_offset;
 
@@ -186,19 +191,32 @@ impl<'a, SE: brushx_core::ShellExtensions> Highlighter<'a, SE> {
                         // drop chars from `w` (e.g. `\<newline>` continuations), so offsets into
                         // `w` no longer map onto `line`; offsets into the raw slice do.
                         let raw_word_text = line.get(start_byte..end_byte).unwrap_or("");
-                        if let Ok(word_pieces) =
-                            brushx_parser::word::parse(raw_word_text, &self.shell.parser_options())
+                        if let Ok(word_pieces) = brushx_parser::word::parse(raw_word_text, &options)
                         {
                             let token_range =
                                 (global_offset + start_byte)..(global_offset + end_byte);
 
                             // Classify against the tokenized form `w` (the logical word) so
                             // command lookups ignore mid-word line continuations.
-                            let default_text_kind = self.get_kind_for_word(
-                                w.as_str(),
-                                &token_range,
-                                &mut saw_command_token,
-                            );
+                            // A redirection can precede the command name. Its operand
+                            // and a file descriptor attached to its operator are not
+                            // command words. A separated number can be a command.
+                            let default_text_kind = if std::mem::take(&mut redirect_operand)
+                                || matches!(tokens.peek(), Some(Token::Operator(op, loc))
+                                    if is_fd_redirection(op)
+                                        && end_byte == loc.start.byte_offset
+                                        && w.bytes().all(|b| b.is_ascii_digit())
+                                        && w.parse::<u32>().is_ok())
+                            {
+                                HighlightKind::Default
+                            } else {
+                                self.get_kind_for_word(
+                                    &w,
+                                    &token_range,
+                                    &mut saw_command_token,
+                                    &options,
+                                )
+                            };
 
                             for word_piece in word_pieces {
                                 self.highlight_word_piece(
@@ -349,9 +367,10 @@ impl<'a, SE: brushx_core::ShellExtensions> Highlighter<'a, SE> {
         w: &str,
         token_range: &std::ops::Range<usize>,
         saw_command_token: &mut bool,
+        options: &brushx_parser::ParserOptions,
     ) -> HighlightKind {
         if !*saw_command_token {
-            if w.contains('=') {
+            if w.contains('=') && brushx_parser::word::parse_scalar_assignment(w, options).is_ok() {
                 HighlightKind::Assignment
             } else {
                 *saw_command_token = true;
@@ -410,6 +429,17 @@ impl<'a, SE: brushx_core::ShellExtensions> Highlighter<'a, SE> {
     }
 }
 
+fn is_fd_redirection(op: &str) -> bool {
+    matches!(
+        op,
+        "<" | ">" | ">>" | "<>" | ">|" | "<&" | ">&" | "<<" | "<<-" | "<<<"
+    )
+}
+
+fn is_redirection(op: &str) -> bool {
+    is_fd_redirection(op) || matches!(op, "&>" | "&>>")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,6 +464,71 @@ mod tests {
             .iter()
             .find(|s| highlighted.text(s) == "somecommand");
         assert!(cmd_span.is_some(), "Should have a span for the command");
+    }
+
+    #[tokio::test]
+    async fn reclassifies_commands_after_list_and_pipeline_separators() {
+        let shell = brushx_core::Shell::builder().build().await.unwrap();
+        for separator in [";", "&", "&&", "||", "|", "|&", "\n"] {
+            let line = format!(": {separator} brushx-missing-command-fixture --flag");
+            let highlighted = highlight_command(&shell, &line, line.len());
+            assert_spans_are_valid(&highlighted);
+            assert!(
+                highlighted.iter().any(|span| {
+                    span == (
+                        HighlightKind::NotFoundCommand,
+                        "brushx-missing-command-fixture",
+                    )
+                }),
+                "command after {separator:?} should have a command span"
+            );
+            assert!(
+                highlighted
+                    .iter()
+                    .any(|span| span == (HighlightKind::HyphenOption, "--flag"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn leading_redirections_do_not_consume_the_command_position() {
+        let shell = brushx_core::Shell::builder().build().await.unwrap();
+        for prefix in [
+            ">目标",
+            "2>目标",
+            "2>&1",
+            "&>>目标",
+            "VAR=value <目标 >output",
+        ] {
+            let line = format!(": ; {prefix} brushx-missing-command-fixture arg");
+            let highlighted = highlight_command(&shell, &line, line.len());
+            assert_spans_are_valid(&highlighted);
+            let mut commands = highlighted
+                .iter()
+                .filter(|(kind, text)| *kind == HighlightKind::NotFoundCommand && *text != ":");
+            assert_eq!(
+                commands.next(),
+                Some((
+                    HighlightKind::NotFoundCommand,
+                    "brushx-missing-command-fixture"
+                )),
+                "{line}"
+            );
+            assert_eq!(commands.next(), None, "{line}");
+        }
+
+        let line = ": ; 2 >目标 value";
+        let highlighted = highlight_command(&shell, line, line.len());
+        assert!(
+            highlighted
+                .iter()
+                .any(|span| span == (HighlightKind::NotFoundCommand, "2"))
+        );
+        assert!(
+            highlighted
+                .iter()
+                .any(|span| span == (HighlightKind::Default, "目标"))
+        );
     }
 
     #[tokio::test]
