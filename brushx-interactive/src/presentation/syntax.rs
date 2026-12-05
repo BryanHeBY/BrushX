@@ -5,8 +5,10 @@ use std::{ops::Range, sync::Arc};
 pub use brushx_parser::ast;
 
 use super::{PresentationInput, RefreshReason};
+#[cfg(all(feature = "hosted-session", reedline_backend))]
+use crate::highlighting::RoundSyntax;
 use crate::{
-    highlighting::{HighlightSpan, highlight_command},
+    highlighting::{HighlightSpan, SyntaxSource, highlight_from},
     session::{HostError, SessionSnapshot},
     theme::StylePatch,
 };
@@ -24,8 +26,10 @@ pub enum SyntaxAnalysis {
 }
 
 impl SyntaxAnalysis {
-    fn parse(shell: &brushx_core::Shell<impl brushx_core::ShellExtensions>, text: &str) -> Self {
-        match shell.parse_input_unit(text) {
+    fn from_parse(
+        result: Option<Result<brushx_parser::ast::Program, brushx_parser::ParseError>>,
+    ) -> Self {
+        match result {
             Some(Ok(program)) => Self::Complete(program),
             Some(Err(error)) => Self::Invalid(error.to_string()),
             None => Self::Incomplete,
@@ -61,12 +65,44 @@ impl FrameAnalysis {
         highlight_with_preview: bool,
         with_ast: bool,
     ) -> Self {
+        Self::analyze_from(
+            shell,
+            |text| shell.parse_input_unit(text),
+            input,
+            highlight_with_preview,
+            with_ast,
+        )
+    }
+
+    #[cfg(all(feature = "hosted-session", reedline_backend))]
+    pub(crate) fn analyze_round(
+        shell: &RoundSyntax,
+        input: &PresentationInput,
+        highlight_with_preview: bool,
+        with_ast: bool,
+    ) -> Self {
+        Self::analyze_from(
+            shell,
+            |text| shell.parse_input_unit(text),
+            input,
+            highlight_with_preview,
+            with_ast,
+        )
+    }
+
+    fn analyze_from(
+        shell: &impl SyntaxSource,
+        parse: impl Fn(&str) -> Option<Result<brushx_parser::ast::Program, brushx_parser::ParseError>>,
+        input: &PresentationInput,
+        highlight_with_preview: bool,
+        with_ast: bool,
+    ) -> Self {
         let preview = input.preview.as_ref().and_then(|edit| {
             let text = edit.apply(&input.text)?;
             let cursor = input.cursor.min(edit.replacement.start);
             Some(HighlightAnalysis {
-                spans: highlight_command(shell, &text, cursor).spans().to_vec(),
-                syntax: with_ast.then(|| SyntaxAnalysis::parse(shell, &text)),
+                spans: highlight_from(shell, &text, cursor).spans().to_vec(),
+                syntax: with_ast.then(|| SyntaxAnalysis::from_parse(parse(&text))),
                 text,
             })
         });
@@ -83,7 +119,7 @@ impl FrameAnalysis {
                 })
                 .collect()
         } else {
-            highlight_command(shell, &input.text, input.cursor)
+            highlight_from(shell, &input.text, input.cursor)
                 .spans()
                 .to_vec()
         };
@@ -91,7 +127,7 @@ impl FrameAnalysis {
             draft: HighlightAnalysis {
                 text: input.text.clone(),
                 spans,
-                syntax: with_ast.then(|| SyntaxAnalysis::parse(shell, &input.text)),
+                syntax: with_ast.then(|| SyntaxAnalysis::from_parse(parse(&input.text))),
             },
             preview,
         }

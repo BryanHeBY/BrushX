@@ -91,6 +91,8 @@ pub(super) struct ReadlinePrompt<'a> {
     pub display: std::cell::RefCell<crate::session::PromptOverride>,
     pub theme: std::sync::Arc<crate::theme::UiTheme>,
     pub style_prompt: bool,
+    #[cfg(feature = "hosted-session")]
+    pub round_syntax: Option<&'a std::sync::Arc<crate::highlighting::RoundSyntax>>,
 }
 
 impl ReadlinePrompt<'_> {
@@ -105,6 +107,17 @@ impl ReadlinePrompt<'_> {
             patch.apply(base).paint(text).to_string().into()
         } else {
             text
+        }
+    }
+
+    #[cfg(feature = "hosted-session")]
+    pub(super) fn transient_prompt(
+        &self,
+        signal: &std::io::Result<reedline::Signal>,
+    ) -> Option<String> {
+        match signal {
+            Ok(reedline::Signal::Success(_)) => self.display.borrow().transient.clone(),
+            _ => None,
         }
     }
 
@@ -134,6 +147,22 @@ fn mode_text(text: &str) -> String {
 }
 
 impl reedline::Prompt for ReadlinePrompt<'_> {
+    #[cfg(feature = "hosted-session")]
+    fn terminal_resized(&self) {
+        if self.host_prompt.is_some() {
+            self.presentation.borrow_mut().request_refresh();
+        }
+    }
+
+    #[cfg(feature = "hosted-session")]
+    fn render_prompt_after_submit(&self) -> Option<String> {
+        let display = self.display.borrow();
+        display
+            .transient
+            .clone()
+            .map(|left| display.render_left(left))
+    }
+
     fn observes_input_frames(&self) -> bool {
         self.host_prompt.is_some_and(|(_, extensions)| {
             let config = extensions.configuration();
@@ -206,11 +235,17 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
                 display.left = None;
                 display.right = None;
                 display.continuation = None;
+                #[cfg(feature = "hosted-session")]
+                {
+                    display.transient = None;
+                }
             }
             display.overlay(config.display.prompt.clone());
             let styles = super::highlighter::Styles {
                 syntax_highlighting: config.display.syntax_highlighting,
                 theme: self.theme.clone(),
+                #[cfg(feature = "hosted-session")]
+                syntax: self.round_syntax.cloned(),
                 providers: config
                     .contributions
                     .iter()

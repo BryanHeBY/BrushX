@@ -76,6 +76,18 @@ pub trait InputBackend: Send {
         None
     }
 
+    /// Takes the optional compact prompt prepared for the last submitted draft.
+    #[cfg(feature = "hosted-session")]
+    fn take_transient_prompt(&mut self) -> Option<String> {
+        None
+    }
+
+    /// Completes any pending terminal paint after the submission is resolved.
+    #[cfg(feature = "hosted-session")]
+    fn resolve_submission_prompt(&mut self, _accepted: bool) -> std::io::Result<()> {
+        Ok(())
+    }
+
     /// Returns the current contents of the read buffer and the current cursor
     /// position within the buffer; None is returned if the read buffer is
     /// empty or cannot be read by this implementation.
@@ -125,6 +137,14 @@ pub struct EditorReadOptions {
 }
 
 impl EditorReadOptions {
+    pub(crate) const fn new(lazy_continuation: bool) -> Self {
+        Self {
+            lazy_continuation,
+            #[cfg(reedline_backend)]
+            continuation: None,
+        }
+    }
+
     /// Whether the continuation prompt is expanded only when displayed.
     pub const fn lazy_continuation(&self) -> bool {
         self.lazy_continuation

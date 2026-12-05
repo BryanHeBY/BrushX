@@ -26,6 +26,8 @@ pub struct ReedlineInputBackend {
     hint_style: Style,
     extensions: Option<SessionExtensions>,
     submission: Option<SubmissionMetadata>,
+    #[cfg(feature = "hosted-session")]
+    transient_prompt: Option<String>,
     active_extensions: ActiveExtensions,
     frame_styles: highlighter::FrameStyles,
     terminal_input: std::sync::Arc<std::sync::Mutex<super::terminal_input::TerminalInput>>,
@@ -222,6 +224,8 @@ impl ReedlineInputBackend {
             frame_styles,
             extensions: None,
             submission: None,
+            #[cfg(feature = "hosted-session")]
+            transient_prompt: None,
             keymaps: updatable_bindings,
             allow_bracketed_paste: !options.disable_bracketed_paste,
             allow_color: !options.disable_color,
@@ -327,10 +331,7 @@ impl InputBackend for ReedlineInputBackend {
         prompt: InteractivePrompt,
         lazy_continuation: bool,
     ) -> Result<ReadResult, ShellError> {
-        let mut options = EditorReadOptions {
-            lazy_continuation,
-            ..EditorReadOptions::default()
-        };
+        let mut options = EditorReadOptions::new(lazy_continuation);
         finished_read(
             self.read_with_host(shell, prompt, &mut options, None, false)
                 .await?,
@@ -345,10 +346,7 @@ impl InputBackend for ReedlineInputBackend {
         snapshot: &SessionSnapshot,
         provided: PromptOverride,
     ) -> Result<ReadResult, ShellError> {
-        let mut options = EditorReadOptions {
-            lazy_continuation,
-            ..EditorReadOptions::default()
-        };
+        let mut options = EditorReadOptions::new(lazy_continuation);
         finished_read(
             self.read_with_host(
                 shell,
@@ -371,6 +369,18 @@ impl InputBackend for ReedlineInputBackend {
     ) -> Result<EditorReadResult, ShellError> {
         self.read_with_host(shell, prompt, options, Some((snapshot, provided)), true)
             .await
+    }
+
+    #[cfg(feature = "hosted-session")]
+    fn take_transient_prompt(&mut self) -> Option<String> {
+        self.transient_prompt.take()
+    }
+
+    #[cfg(feature = "hosted-session")]
+    fn resolve_submission_prompt(&mut self, accepted: bool) -> std::io::Result<()> {
+        self.reedline
+            .as_mut()
+            .map_or(Ok(()), |editor| editor.resolve_submission_prompt(accepted))
     }
 
     fn take_submission_metadata(&mut self) -> Option<SubmissionMetadata> {
@@ -447,12 +457,17 @@ impl ReedlineInputBackend {
                     );
                     (provided, extensions, submitted_raw)
                 });
-        let analyze = |input: &_, preview, ast| {
-            tokio::task::block_in_place(|| {
-                let shell = tokio::runtime::Handle::current().block_on(shell.lock());
-                crate::presentation::FrameAnalysis::analyze(shell.as_ref(), input, preview, ast)
-            })
-        };
+        #[cfg(feature = "hosted-session")]
+        let round = host
+            .as_ref()
+            .and_then(|(_, extensions, _)| extensions.round_snapshot());
+        #[cfg(feature = "hosted-session")]
+        let round_syntax = round.as_ref().and_then(|round| round.syntax.as_ref());
+        let analyze = editor_frame_analyzer(
+            shell,
+            #[cfg(feature = "hosted-session")]
+            round_syntax.map(std::sync::Arc::as_ref),
+        );
         let prompt = super::prompt::ReadlinePrompt {
             prompt: &prompt,
             options: &options,
@@ -472,9 +487,35 @@ impl ReedlineInputBackend {
             display: std::cell::RefCell::default(),
             theme,
             style_prompt: reedline.effective_ansi_coloring(),
+            #[cfg(feature = "hosted-session")]
+            round_syntax,
         };
-        let signal = reedline.read_line(&prompt);
-        if !matches!(signal, Ok(reedline::Signal::HostCommand(_))) {
+        let signal = read_editor(
+            reedline,
+            &prompt,
+            #[cfg(feature = "hosted-session")]
+            round.as_ref(),
+        );
+        #[cfg(feature = "hosted-session")]
+        {
+            self.transient_prompt = prompt.transient_prompt(&signal);
+        }
+        let bound_command = matches!(signal, Ok(reedline::Signal::HostCommand(_)));
+        let outcome = if matches!(signal, Ok(reedline::Signal::RestartInput)) {
+            editor_read.continuation = prompt.continuation.into_inner().and_then(Result::ok);
+            Ok(EditorReadResult::Restart)
+        } else {
+            map_editor_signal(signal, prompt).map(EditorReadResult::Finished)
+        };
+        let raw = host
+            .as_ref()
+            .is_some_and(|(_, _, flag)| flag.load(std::sync::atomic::Ordering::Relaxed));
+        self.finish_editor_read(bound_command, host.is_some(), raw);
+        outcome
+    }
+
+    fn finish_editor_read(&mut self, bound_command: bool, had_host: bool, raw: bool) {
+        if !bound_command {
             // A shell key binding can inspect the buffer mid-search. A text
             // change from a binding is detected by the editor's text revision.
             self.readline_session.lock().end_history_search();
@@ -486,24 +527,17 @@ impl ReedlineInputBackend {
         } else {
             super::terminal_input::pause_crossterm_reader();
         }
-        let raw = host
-            .as_ref()
-            .is_some_and(|(_, _, flag)| flag.load(std::sync::atomic::Ordering::Relaxed));
         self.submission = self
             .extensions
             .as_ref()
-            .and_then(|extensions| finish_host_read(reedline, extensions, raw));
-        if host.is_some() {
+            .zip(self.reedline.as_mut())
+            .and_then(|(extensions, reedline)| finish_host_read(reedline, extensions, raw));
+        if had_host {
             // The last frame and any unhandled key belong to the read that just ended.
             let styles = std::mem::take(&mut *crate::session::lock(&self.frame_styles));
             let key = take_host_key(&self.keymaps);
             drop((styles, key));
         }
-        if matches!(signal, Ok(reedline::Signal::RestartInput)) {
-            editor_read.continuation = prompt.continuation.into_inner().and_then(Result::ok);
-            return Ok(EditorReadResult::Restart);
-        }
-        map_editor_signal(signal, prompt).map(EditorReadResult::Finished)
     }
 
     fn prepare_terminal_read(
@@ -530,6 +564,42 @@ impl ReedlineInputBackend {
             .then(|| TerminalModes::enter(options))
             .transpose()
             .map_err(ShellError::InputError)
+    }
+}
+
+fn read_editor(
+    reedline: &mut reedline::Reedline,
+    prompt: &dyn reedline::Prompt,
+    #[cfg(feature = "hosted-session")] round: Option<
+        &std::sync::Arc<crate::session::InputRoundSnapshot>,
+    >,
+) -> std::io::Result<reedline::Signal> {
+    #[cfg(feature = "hosted-session")]
+    if let Some(round) = round {
+        let validator =
+            reedline.replace_validator(Some(Box::new(validator::RoundValidator(round.clone()))));
+        let signal = reedline.read_line(prompt);
+        reedline.replace_validator(validator);
+        return signal;
+    }
+    reedline.read_line(prompt)
+}
+
+fn editor_frame_analyzer<'a, SE: brushx_core::ShellExtensions>(
+    shell: &'a crate::ShellRef<SE>,
+    #[cfg(feature = "hosted-session")] syntax: Option<&'a crate::highlighting::RoundSyntax>,
+) -> impl Fn(&crate::presentation::PresentationInput, bool, bool) -> crate::presentation::FrameAnalysis
++ Sync
++ 'a {
+    move |input, preview, ast| {
+        #[cfg(feature = "hosted-session")]
+        if let Some(syntax) = syntax {
+            return crate::presentation::FrameAnalysis::analyze_round(syntax, input, preview, ast);
+        }
+        tokio::task::block_in_place(|| {
+            let shell = tokio::runtime::Handle::current().block_on(shell.lock());
+            crate::presentation::FrameAnalysis::analyze(shell.as_ref(), input, preview, ast)
+        })
     }
 }
 
@@ -1007,6 +1077,106 @@ mod tests {
 
     use super::*;
     use crate::session::{CompletionCandidate, EditRequest, SessionContributions};
+
+    #[cfg(feature = "hosted-session")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(
+        clippy::panic_in_result_fn,
+        reason = "assertions in a hosted editor test"
+    )]
+    async fn compact_prompt_is_published_only_for_accepted_submissions() -> Result<(), ShellError> {
+        use crate::session::{
+            DisplaySettings, InputRoundVariables, SessionEvent, SubmissionDecision,
+        };
+
+        let shell = Arc::new(tokio::sync::Mutex::new(
+            brushx_core::Shell::builder()
+                .interactive(true)
+                .profile(brushx_core::ProfileLoadBehavior::Skip)
+                .rc(brushx_core::RcLoadBehavior::Skip)
+                .build()
+                .await?,
+        ));
+        let extensions = SessionExtensions::with_input_round_snapshots(InputRoundVariables::None);
+        let handler_shell = shell.clone();
+        let display_handle = extensions.clone();
+        extensions.set_input_round_handler(Some(Arc::new(move |_| {
+            assert!(handler_shell.try_lock().is_ok());
+            let mut display = DisplaySettings::default();
+            display.prompt.left = Some("editing> ".to_owned());
+            display.prompt.transient = Some("accepted> ".to_owned());
+            display_handle.set_next_input_display(display);
+        })));
+        extensions
+            .register(
+                extensions.config_version(),
+                SessionContributions {
+                    submission: Some(Arc::new(|submission| {
+                        Ok(if submission.text == "draft" {
+                            SubmissionDecision::KeepEditing
+                        } else {
+                            SubmissionDecision::Consumed
+                        })
+                    })),
+                    ..SessionContributions::default()
+                },
+            )
+            .map_err(std::io::Error::other)?;
+        let mut events = extensions.subscribe(std::num::NonZeroUsize::new(32).unwrap());
+        let frames = extensions.watch_editor_frames();
+        let mut keys = [
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Char('!'), KeyModifiers::NONE),
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Char('d'), KeyModifiers::CONTROL),
+        ]
+        .into_iter()
+        .enumerate();
+        let mut input = ReedlineInputBackend::new(&crate::UIOptions::default(), &shell)?
+            .with_host_input((80, 24), move |_| {
+                let (step, (key, mods)) = keys
+                    .next()
+                    .ok_or_else(|| std::io::Error::other("too many reads"))?;
+                let frame = frames.borrow().clone().unwrap();
+                assert_eq!(frame.display.prompt, "editing> ");
+                if step == 1 {
+                    assert_eq!(frame.edit.text, "draft");
+                    assert_eq!(frame.edit.cursor, 4);
+                }
+                Ok(Some(Event::Key(KeyEvent::new(key, mods))))
+            });
+        input.set_read_buffer("draft".to_owned(), 4);
+        crate::InteractiveShell::new_hosted(
+            &shell,
+            &mut input,
+            &crate::InteractiveOptions::default(),
+        )?
+        .with_extensions(extensions.clone())
+        .run_interactively()
+        .await?;
+        extensions.set_input_round_handler(None);
+
+        let mut submissions = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let SessionEvent::SubmissionResolved(submission) = event.as_ref() {
+                submissions.push(submission.clone());
+            }
+        }
+        assert_eq!(submissions.len(), 2);
+        assert!(matches!(
+            submissions[0].decision,
+            SubmissionDecision::KeepEditing
+        ));
+        assert!(submissions[0].command.is_none());
+        assert!(submissions[0].transient_prompt.is_none());
+        assert_eq!(submissions[1].submission.text, "draf!t");
+        assert!(submissions[1].command.is_some());
+        assert_eq!(
+            submissions[1].transient_prompt.as_deref(),
+            Some("accepted> ")
+        );
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     #[allow(

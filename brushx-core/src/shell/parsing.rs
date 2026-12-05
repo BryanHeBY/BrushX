@@ -39,27 +39,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         &self,
         text: &str,
     ) -> Option<Result<brushx_parser::ast::Program, brushx_parser::ParseError>> {
-        use brushx_parser::ParseError;
-
-        let parse = self.parse_string(text);
-        match &parse {
-            Err(ParseError::Tokenizing { inner, .. }) if inner.is_incomplete() => None,
-            Err(ParseError::ParsingAtEndOfInput) => None,
-            // A trailing backslash-newline is dropped by the tokenizer. Without
-            // the newline an unclosed escape tells us that the unit continues.
-            Ok(_)
-                if text.strip_suffix('\n').is_some_and(|line| {
-                    line.ends_with('\\')
-                        && matches!(
-                            self.parse_string(line),
-                            Err(ParseError::Tokenizing { inner, .. }) if inner.is_incomplete()
-                        )
-                }) =>
-            {
-                None
-            }
-            _ => Some(parse),
-        }
+        Shell::parse_input_unit_with_options(text, &self.parser_options())
     }
 
     /// Returns the options that should be used for parsing shell programs; reflects
@@ -72,6 +52,37 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             tilde_expansion_at_word_start: true,
             tilde_expansion_after_colon: false,
             parser_impl: self.parser_impl,
+        }
+    }
+}
+
+impl Shell {
+    /// Parses line-oriented input with captured options. Returns `None` for
+    /// incomplete input, just as [`Self::parse_input_unit`] does.
+    pub fn parse_input_unit_with_options(
+        text: &str,
+        options: &brushx_parser::ParserOptions,
+    ) -> Option<Result<brushx_parser::ast::Program, brushx_parser::ParseError>> {
+        use brushx_parser::ParseError;
+
+        let parse = parse_string_impl(text, options);
+        match &parse {
+            Err(ParseError::Tokenizing { inner, .. }) if inner.is_incomplete() => None,
+            Err(ParseError::ParsingAtEndOfInput) => None,
+            // A trailing backslash-newline is dropped by the tokenizer. Without
+            // the newline an unclosed escape tells us that the unit continues.
+            Ok(_)
+                if text.strip_suffix('\n').is_some_and(|line| {
+                    line.ends_with('\\')
+                        && matches!(
+                            parse_string_impl(line, options),
+                            Err(ParseError::Tokenizing { inner, .. }) if inner.is_incomplete()
+                        )
+                }) =>
+            {
+                None
+            }
+            _ => Some(parse),
         }
     }
 }

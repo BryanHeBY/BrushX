@@ -123,7 +123,11 @@ applying its result. Configuration changes clear previous live display data.
   and expands `PS1` at the normal input boundary and expands `PS2` only when
   needed. Provider output for the current configuration is calculated before
   drawing. Updating `DisplaySettings` adds a final prompt override and can
-  change syntax highlighting while the editor is reading.
+  change syntax highlighting while the editor is reading. With `hosted-session`,
+  a Reedline provider can supply `PromptOverride::transient` as a compact
+  prompt. When the dispatcher accepts the submission, Reedline uses it in
+  terminal scrollback and `ResolvedSubmission::transient_prompt` carries it
+  for host-managed command displays.
 - **Submission.** One dispatcher chooses Bash, host consumption, or further
   editing. The dispatcher sees an owned shell snapshot after the input is
   submitted and before Bash history or pre-execution hooks. Callback errors
@@ -176,6 +180,34 @@ later round makes the request stale. A restart opens a new editor round with
 the existing Bash prompt, including any continuation prompt already expanded. It emits
 `InputRestarted` and skips command dispatch.
 
+## Optional shell snapshots for hosts
+
+Enable the non-default `brushx-interactive/hosted-session` Cargo feature to
+capture Shell state or stage changes for the next editor read. Keep the required
+input backend features in the same dependency declaration. For example, Blush
+also enables `minimal`, `reedline`, and `vt` and constructs its session handle with:
+
+```rust
+use brushx_interactive::session::{InputRoundVariables, SessionExtensions};
+
+let extensions = SessionExtensions::with_input_round_snapshots(InputRoundVariables::Scalars);
+```
+
+Select `InputRoundVariables::None` for hosts that only need the session facts
+and parser options. `Scalars` captures visible string variables and their
+export flags at the boundary. The shell lock is held during capture and released
+before host callbacks. `round_snapshot()` returns the latest snapshot, including
+while its submitted command runs. Reedline also uses captured command names and
+parser options for highlighting and validation. Programmable completion keeps
+using the Shell.
+
+`set_input_round_handler` runs after publishing the facts and before the host
+configuration is frozen. The callback can stage display defaults with
+`set_next_input_display` or a history policy with `set_next_history_write_mode`
+for the opening read. Use `update_display` for changes to an active read.
+Snapshot capture is a separate opt-in from `with_input_config_snapshots()`,
+including when Cargo enables the feature elsewhere in the same build.
+
 ## Frame presentation
 
 For a host-rendered Reedline session, pair `InteractiveShell::new_hosted` with
@@ -201,7 +233,9 @@ or preview changes. Plain repaints reuse the cached provider results.
 `PromptContext` contains the native prompt already prepared for the Bash read.
 Refreshing a prompt within a read reuses that native prompt. Backends without
 frame presentation call prompt providers at input start. Providers are evaluated
-outside the shell and editor locks.
+outside the shell and editor locks. The round snapshot also captures the last
+interactive command's foreground duration and the count of active or stopped
+shell jobs.
 
 `HighlightContext` contains semantic draft spans and, when a suggestion is
 visible, its replacement range and semantic spans for the prospective text.

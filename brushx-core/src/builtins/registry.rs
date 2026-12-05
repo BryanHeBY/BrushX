@@ -148,6 +148,11 @@ impl<SE: extensions::ShellExtensions> Registry<SE> {
         Ok(())
     }
 
+    /// Iterates over registered names in unspecified order, including disabled builtins.
+    pub fn names(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.registrations.keys().map(String::as_str)
+    }
+
     /// Returns the registered builtins with their names, enabled or not, in
     /// order of name (by byte value, so `.`, `:` and `[` come before letters).
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Registration<SE>)> {

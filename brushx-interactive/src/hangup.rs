@@ -47,7 +47,7 @@ pub(crate) fn take_foreground_request() -> bool {
 }
 
 /// Records that a hangup was requested.
-#[cfg(any(unix, reedline_backend))]
+#[cfg(reedline_backend)]
 pub(crate) fn request() {
     HANGUP.store(true, Ordering::SeqCst);
     BREAK.store(true, Ordering::SeqCst);

@@ -11,6 +11,8 @@ use crate::InteractivePrompt;
 mod contributions;
 mod editing;
 mod recording;
+#[cfg(feature = "hosted-session")]
+mod round;
 pub use contributions::*;
 pub(crate) use editing::EditorState;
 #[cfg(reedline_backend)]
@@ -21,6 +23,10 @@ pub use editing::{
 };
 use recording::EventObservers;
 pub use recording::{RecordedSessionEvent, RecordingGap, SessionEventSubscription};
+#[cfg(feature = "hosted-session")]
+use round::RoundState;
+#[cfg(feature = "hosted-session")]
+pub use round::{InputRoundHandler, InputRoundSnapshot, InputRoundVariables};
 
 /// Identifies a session within the process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -108,6 +114,9 @@ pub struct ResolvedSubmission {
     pub decision: SubmissionDecision,
     /// Accepted submission ID. Further editing does not allocate an ID.
     pub command: Option<CommandId>,
+    /// Optional compact prompt for a host displaying the accepted command.
+    #[cfg(feature = "hosted-session")]
+    pub transient_prompt: Option<String>,
 }
 
 /// How the interpreter returned.
@@ -176,6 +185,9 @@ pub struct PromptOverride {
     pub right: Option<String>,
     /// Continuation prompt. The shell still expands PS2 when a continuation is requested.
     pub continuation: Option<String>,
+    /// Compact prompt to include in an accepted submission's event for host displays.
+    #[cfg(feature = "hosted-session")]
+    pub transient: Option<String>,
     pub(crate) version: ConfigVersion,
     pub(crate) decoration: Option<(String, String)>,
 }
@@ -190,6 +202,10 @@ impl PromptOverride {
         }
         if other.continuation.is_some() {
             self.continuation = other.continuation;
+        }
+        #[cfg(feature = "hosted-session")]
+        if other.transient.is_some() {
+            self.transient = other.transient;
         }
     }
 
@@ -284,13 +300,33 @@ pub(crate) struct Configuration {
 
 #[derive(Default)]
 pub(crate) struct Configurations {
-    published: Configuration,
-    input: Option<Configuration>,
+    published: Arc<Configuration>,
+    input: Option<Arc<Configuration>>,
+    #[cfg(feature = "hosted-session")]
+    round_display: DisplaySettings,
+    #[cfg(feature = "hosted-session")]
+    next_display: Option<DisplaySettings>,
 }
 
 impl Configurations {
     pub(crate) fn active(&self) -> &Configuration {
-        self.input.as_ref().unwrap_or(&self.published)
+        self.input.as_deref().unwrap_or(&self.published)
+    }
+
+    fn reset_display(&mut self) {
+        #[cfg(feature = "hosted-session")]
+        let defaults = self.round_display.clone();
+        #[cfg(not(feature = "hosted-session"))]
+        let defaults = DisplaySettings::default();
+        Arc::make_mut(&mut self.published).display = defaults;
+    }
+
+    #[cfg(feature = "hosted-session")]
+    fn apply_next_display(&mut self) {
+        if let Some(display) = self.next_display.take() {
+            self.round_display = display.clone();
+            Arc::make_mut(&mut self.published).display = display;
+        }
     }
 }
 
@@ -299,6 +335,10 @@ struct SessionState {
     observers: Mutex<EventObservers>,
     snapshot_input_config: bool,
     configuration: Mutex<Configurations>,
+    #[cfg(feature = "hosted-session")]
+    round: Option<Box<RoundState>>,
+    #[cfg(feature = "hosted-session")]
+    history_write_mode: Mutex<Option<brushx_core::history::HistoryWriteMode>>,
     editor: Mutex<EditorState>,
     #[cfg(reedline_backend)]
     frames: tokio::sync::watch::Sender<Option<Arc<HostedEditorFrame>>>,
@@ -329,7 +369,11 @@ impl Default for SessionExtensions {
 impl SessionExtensions {
     /// Creates a session handle whose configuration changes apply immediately.
     pub fn new() -> Self {
-        Self::create(false)
+        Self::create(
+            false,
+            #[cfg(feature = "hosted-session")]
+            None,
+        )
     }
 
     /// Creates a session handle that captures host contributions before each read.
@@ -338,10 +382,24 @@ impl SessionExtensions {
     /// the submission decision. Registration changes made during the read become
     /// effective on the next read. The input buffer and display updates stay live.
     pub fn with_input_config_snapshots() -> Self {
-        Self::create(true)
+        Self::create(
+            true,
+            #[cfg(feature = "hosted-session")]
+            None,
+        )
     }
 
-    fn create(snapshot_input_config: bool) -> Self {
+    /// Freezes the configuration and captures owned Shell facts for each input round.
+    /// Select scalar variables only if the host needs to read them.
+    #[cfg(feature = "hosted-session")]
+    pub fn with_input_round_snapshots(variables: InputRoundVariables) -> Self {
+        Self::create(true, Some(variables))
+    }
+
+    fn create(
+        snapshot_input_config: bool,
+        #[cfg(feature = "hosted-session")] variables: Option<InputRoundVariables>,
+    ) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
         Self(Arc::new(SessionState {
@@ -349,6 +407,10 @@ impl SessionExtensions {
             observers: Mutex::default(),
             snapshot_input_config,
             configuration: Mutex::default(),
+            #[cfg(feature = "hosted-session")]
+            round: variables.map(|variables| Box::new(RoundState::new(variables))),
+            #[cfg(feature = "hosted-session")]
+            history_write_mode: Mutex::default(),
             editor: Mutex::default(),
             #[cfg(reedline_backend)]
             frames: tokio::sync::watch::channel(None).0,
@@ -491,6 +553,10 @@ impl SessionExtensions {
         self.queue_input_restart(round, Some(input), draft)
     }
 
+    #[cfg_attr(
+        not(reedline_backend),
+        allow(clippy::unused_self, reason = "reports unsupported on other backends")
+    )]
     fn queue_input_restart(
         &self,
         round: InputRoundId,
@@ -555,7 +621,7 @@ impl SessionExtensions {
     /// Publishes a theme for future rounds without invalidating existing completion work.
     #[cfg(feature = "highlighting")]
     pub fn set_theme(&self, theme: Arc<crate::theme::UiTheme>) {
-        self.configuration().published.theme = theme;
+        Arc::make_mut(&mut self.configuration().published).theme = theme;
     }
 
     /// Returns the theme selected for this read, or the published theme between reads.
@@ -564,8 +630,78 @@ impl SessionExtensions {
         Arc::clone(&self.configuration().active().theme)
     }
 
+    /// Returns the latest input round, including while its submitted command is running.
+    #[cfg(feature = "hosted-session")]
+    #[must_use]
+    pub fn round_snapshot(&self) -> Option<Arc<InputRoundSnapshot>> {
+        lock(&self.0.round.as_ref()?.snapshot).clone()
+    }
+
+    /// Sets a round preparation callback for a session created with
+    /// [`Self::with_input_round_snapshots`]. The callback runs outside the Shell lock.
+    #[cfg(feature = "hosted-session")]
+    pub fn set_input_round_handler(&self, handler: Option<InputRoundHandler>) {
+        if let Some(round) = &self.0.round {
+            let previous = std::mem::replace(&mut *lock(&round.handler), handler);
+            drop(previous);
+        }
+    }
+
+    /// Stages display defaults for the next read, including across configuration changes.
+    #[cfg(feature = "hosted-session")]
+    pub fn set_next_input_display(&self, display: DisplaySettings) {
+        self.configuration().next_display = Some(display);
+    }
+
+    /// Schedules a history policy change for the next input round.
+    #[cfg(feature = "hosted-session")]
+    pub fn set_next_history_write_mode(&self, mode: brushx_core::history::HistoryWriteMode) {
+        *lock(&self.0.history_write_mode) = Some(mode);
+    }
+
+    #[cfg(feature = "hosted-session")]
+    pub(crate) fn take_next_history_write_mode(
+        &self,
+    ) -> Option<brushx_core::history::HistoryWriteMode> {
+        lock(&self.0.history_write_mode).take()
+    }
+
+    #[cfg(feature = "hosted-session")]
+    pub(crate) fn prepare_input_round(
+        &self,
+        shell: &brushx_core::Shell<impl brushx_core::ShellExtensions>,
+        facts: &SessionSnapshot,
+    ) -> Option<InputRoundSnapshot> {
+        let state = self.0.round.as_ref()?;
+        let previous = lock(&state.snapshot).clone();
+        let round = previous.as_ref().map_or(1, |snapshot| snapshot.round + 1);
+        let last_command_duration = *lock(&state.last_command_duration);
+        Some(InputRoundSnapshot::new(
+            round,
+            facts.clone(),
+            shell,
+            last_command_duration,
+            state.variables,
+            previous.as_deref(),
+        ))
+    }
+
+    #[cfg(feature = "hosted-session")]
+    pub(crate) fn publish_input_round(&self, snapshot: &Arc<InputRoundSnapshot>) {
+        if let Some(state) = &self.0.round {
+            let previous = lock(&state.snapshot).replace(snapshot.clone());
+            drop(previous);
+            let handler = lock(&state.handler).clone();
+            if let Some(handler) = handler {
+                handler(snapshot);
+            }
+        }
+    }
+
     pub(crate) fn begin_input_config(&self) -> std::io::Result<Option<InputConfigScope>> {
         if !self.0.snapshot_input_config {
+            #[cfg(feature = "hosted-session")]
+            self.configuration().apply_next_display();
             return Ok(None);
         }
         let mut configurations = self.configuration();
@@ -574,6 +710,8 @@ impl SessionExtensions {
                 "session already has an active input read",
             ));
         }
+        #[cfg(feature = "hosted-session")]
+        configurations.apply_next_display();
         configurations.input = Some(configurations.published.clone());
         drop(configurations);
         Ok(Some(InputConfigScope(self.clone())))
@@ -586,7 +724,7 @@ impl SessionExtensions {
         contributions: SessionContributions,
     ) -> Result<ContributionId, RegistrationError> {
         let mut configurations = self.configuration();
-        let config = &mut configurations.published;
+        let config = Arc::make_mut(&mut configurations.published);
         if config.version != expected {
             return Err(RegistrationError::Stale);
         }
@@ -595,9 +733,9 @@ impl SessionExtensions {
             &contributions,
         )?;
         config.version.0 += 1;
-        config.display = DisplaySettings::default();
         let id = ContributionId(self.id(), config.version);
         config.contributions.push((id, Arc::new(contributions)));
+        configurations.reset_display();
         let repaint = configurations.input.is_none();
         drop(configurations);
         if repaint {
@@ -614,7 +752,7 @@ impl SessionExtensions {
         contributions: SessionContributions,
     ) -> Result<ConfigVersion, RegistrationError> {
         let mut configurations = self.configuration();
-        let config = &mut configurations.published;
+        let config = Arc::make_mut(&mut configurations.published);
         if config.version != expected {
             return Err(RegistrationError::Stale);
         }
@@ -633,8 +771,8 @@ impl SessionExtensions {
         )?;
         let old = std::mem::replace(&mut config.contributions[index].1, Arc::new(contributions));
         config.version.0 += 1;
-        config.display = DisplaySettings::default();
         let version = config.version;
+        configurations.reset_display();
         let repaint = configurations.input.is_none();
         drop(configurations);
         drop(old);
@@ -651,7 +789,7 @@ impl SessionExtensions {
         id: ContributionId,
     ) -> Result<ConfigVersion, RegistrationError> {
         let mut configurations = self.configuration();
-        let config = &mut configurations.published;
+        let config = Arc::make_mut(&mut configurations.published);
         if config.version != expected {
             return Err(RegistrationError::Stale);
         }
@@ -662,8 +800,8 @@ impl SessionExtensions {
             .ok_or(RegistrationError::Unknown)?;
         let old = config.contributions.remove(index);
         config.version.0 += 1;
-        config.display = DisplaySettings::default();
         let version = config.version;
+        configurations.reset_display();
         let repaint = configurations.input.is_none();
         drop(configurations);
         drop(old);
@@ -755,10 +893,10 @@ impl SessionExtensions {
             return UpdateStatus::Stale;
         }
         if let Some(input) = &mut configurations.input {
-            input.display = display.clone();
+            Arc::make_mut(input).display = display.clone();
         }
         if configurations.published.version == expected {
-            configurations.published.display = display;
+            Arc::make_mut(&mut configurations.published).display = display;
         }
         drop(configurations);
         self.request_repaint();
@@ -859,6 +997,10 @@ impl SessionExtensions {
         execution: &Result<brushx_core::ExecutionResult, brushx_core::Error>,
         foreground: brushx_core::results::ForegroundStatus,
     ) {
+        #[cfg(feature = "hosted-session")]
+        if let Some(round) = &self.0.round {
+            *lock(&round.last_command_duration) = Some(elapsed);
+        }
         self.emit(SessionEvent::CommandReturned(CommandReturn {
             after: self.snapshot(shell),
             command,
@@ -886,6 +1028,39 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "hosted-session")]
+    #[test]
+    fn staged_display_waits_for_next_read_even_without_frozen_config() {
+        for extensions in [
+            SessionExtensions::new(),
+            SessionExtensions::with_input_config_snapshots(),
+        ] {
+            let current = extensions.begin_input_config().unwrap();
+            extensions.set_next_input_display(DisplaySettings {
+                syntax_highlighting: Some(false),
+                ..DisplaySettings::default()
+            });
+            assert_eq!(
+                extensions
+                    .configuration()
+                    .active()
+                    .display
+                    .syntax_highlighting,
+                None
+            );
+            drop(current);
+            let _next = extensions.begin_input_config().unwrap();
+            assert_eq!(
+                extensions
+                    .configuration()
+                    .active()
+                    .display
+                    .syntax_highlighting,
+                Some(false)
+            );
+        }
+    }
 
     #[cfg(feature = "highlighting")]
     #[test]

@@ -61,6 +61,7 @@ default = []
 bashisms = []
 # No-op: the printer is always compiled in. Kept so `--features external_printer` still builds.
 external_printer = []
+hosted-presentation = []
 sqlite = ["rusqlite/bundled", "serde_json", "_sqlite"]
 sqlite-dynlib = ["rusqlite", "serde_json", "_sqlite"]
 # Internal marker enabled by both sqlite features; never enable it directly.

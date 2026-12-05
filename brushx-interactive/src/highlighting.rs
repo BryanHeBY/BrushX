@@ -5,6 +5,47 @@
 //! to their own color schemes or styles.
 
 use brushx_parser::Token;
+use std::path::Path;
+
+#[cfg(all(feature = "hosted-session", reedline_backend))]
+mod round;
+#[cfg(all(feature = "hosted-session", reedline_backend))]
+pub(crate) use round::RoundSyntax;
+
+/// The inputs needed by highlighting and optional AST analysis.
+pub(crate) trait SyntaxSource {
+    fn parser_options(&self) -> brushx_parser::ParserOptions;
+    fn is_keyword(&self, word: &str) -> bool;
+    fn is_alias(&self, word: &str) -> bool;
+    fn is_function(&self, word: &str) -> bool;
+    fn is_builtin(&self, word: &str) -> bool;
+    fn is_external(&self, word: &str) -> bool;
+}
+
+impl<SE: brushx_core::ShellExtensions> SyntaxSource for brushx_core::Shell<SE> {
+    fn parser_options(&self) -> brushx_parser::ParserOptions {
+        self.parser_options()
+    }
+    fn is_keyword(&self, word: &str) -> bool {
+        self.is_keyword(word)
+    }
+    fn is_alias(&self, word: &str) -> bool {
+        self.aliases().contains_key(word)
+    }
+    fn is_function(&self, word: &str) -> bool {
+        self.funcs().get(word).is_some()
+    }
+    fn is_builtin(&self, word: &str) -> bool {
+        self.builtins().get(word).is_some()
+    }
+    fn is_external(&self, word: &str) -> bool {
+        if brushx_core::sys::fs::contains_path_separator(word) {
+            self.absolute_path(Path::new(word)).exists()
+        } else {
+            self.find_first_executable_in_path(word).is_some()
+        }
+    }
+}
 
 /// Semantic category for a highlighted span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +166,14 @@ pub fn highlight_command<'a>(
     line: &'a str,
     cursor: usize,
 ) -> Highlighted<'a> {
+    highlight_from(shell, line, cursor)
+}
+
+pub(crate) fn highlight_from<'a>(
+    shell: &impl SyntaxSource,
+    line: &'a str,
+    cursor: usize,
+) -> Highlighted<'a> {
     let mut highlighter = Highlighter::new(shell, line, cursor);
     highlighter.highlight_program(line, 0);
     Highlighted {
@@ -143,8 +192,8 @@ enum CommandType {
     Unknown,
 }
 
-struct Highlighter<'a, SE: brushx_core::ShellExtensions> {
-    shell: &'a brushx_core::Shell<SE>,
+struct Highlighter<'a, S: SyntaxSource> {
+    shell: &'a S,
     /// The topmost input line; span offsets stored in `spans` index into this string.
     input_line: &'a str,
     cursor: usize,
@@ -153,8 +202,8 @@ struct Highlighter<'a, SE: brushx_core::ShellExtensions> {
     next_missing_kind: Option<HighlightKind>,
 }
 
-impl<'a, SE: brushx_core::ShellExtensions> Highlighter<'a, SE> {
-    const fn new(shell: &'a brushx_core::Shell<SE>, input_line: &'a str, cursor: usize) -> Self {
+impl<'a, S: SyntaxSource> Highlighter<'a, S> {
+    const fn new(shell: &'a S, input_line: &'a str, cursor: usize) -> Self {
         Self {
             shell,
             input_line,
@@ -402,23 +451,15 @@ impl<'a, SE: brushx_core::ShellExtensions> Highlighter<'a, SE> {
     ) -> CommandType {
         if self.shell.is_keyword(name) {
             return CommandType::Keyword;
-        } else if self.shell.aliases().contains_key(name) {
+        } else if self.shell.is_alias(name) {
             return CommandType::Alias;
-        } else if self.shell.funcs().get(name).is_some() {
+        } else if self.shell.is_function(name) {
             return CommandType::Function;
-        } else if self.shell.builtins().get(name).is_some() {
+        } else if self.shell.is_builtin(name) {
             return CommandType::Builtin;
         }
 
-        let exists = if brushx_core::sys::fs::contains_path_separator(name) {
-            // TODO(highlighting): Should check for executable-ness.
-            self.shell
-                .absolute_path(std::path::Path::new(name))
-                .exists()
-        } else {
-            self.shell.find_first_executable_in_path(name).is_some()
-        };
-        if exists {
+        if self.shell.is_external(name) {
             CommandType::External
         } else if self.cursor >= token_range.start && self.cursor <= token_range.end {
             // A command still being typed may become valid when it is complete.

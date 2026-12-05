@@ -10,6 +10,9 @@ use std::{
 
 use nu_ansi_term::{Color, Style};
 
+#[cfg(feature = "hosted-presentation")]
+use std::borrow::Cow;
+
 use crate::{CursorConfig, enums::ReedlineRawEvent, external_printer::ExternalOutput};
 #[cfg(feature = "bashisms")]
 use crate::{
@@ -126,6 +129,54 @@ pub struct HostDisplayFrame {
 }
 
 type HostDisplay = Box<dyn FnMut(HostDisplayFrame) + Send>;
+
+/// Content prepared during the last editor frame, before the draft is cleared.
+#[cfg(feature = "hosted-presentation")]
+struct SubmissionPaint {
+    prompt: CompactPrompt,
+    before_cursor: String,
+    after_cursor: String,
+    horizontal_scroll: bool,
+    use_ansi_coloring: bool,
+}
+
+#[cfg(feature = "hosted-presentation")]
+struct CompactPrompt {
+    left: String,
+    color: Color,
+    background: Option<Color>,
+}
+
+#[cfg(feature = "hosted-presentation")]
+impl Prompt for CompactPrompt {
+    fn render_prompt_left(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.left)
+    }
+
+    fn render_prompt_right(&self) -> Cow<'_, str> {
+        Cow::Borrowed("")
+    }
+
+    fn render_prompt_indicator(&self, _mode: PromptEditMode) -> Cow<'_, str> {
+        Cow::Borrowed("")
+    }
+
+    fn render_prompt_multiline_indicator(&self) -> Cow<'_, str> {
+        Cow::Borrowed("")
+    }
+
+    fn render_prompt_history_search_indicator(&self, _search: PromptHistorySearch) -> Cow<'_, str> {
+        Cow::Borrowed("")
+    }
+
+    fn get_prompt_color(&self) -> Color {
+        self.color
+    }
+
+    fn input_background(&self) -> Option<Color> {
+        self.background
+    }
+}
 
 /// Optional Readline-compatible presentation and history editing behavior.
 #[derive(Default)]
@@ -314,6 +365,8 @@ pub struct Reedline {
     painter: Painter,
 
     transient_prompt: Option<Box<dyn Prompt>>,
+    #[cfg(feature = "hosted-presentation")]
+    pending_submission: Option<SubmissionPaint>,
 
     // Edit Mode: Vi, Emacs
     edit_mode: Box<dyn EditMode>,
@@ -737,6 +790,8 @@ impl Reedline {
             last_render_snapshot: None,
             painter,
             transient_prompt: None,
+            #[cfg(feature = "hosted-presentation")]
+            pending_submission: None,
             edit_mode,
             standby_edit_modes: Vec::new(),
             completer,
@@ -1513,6 +1568,15 @@ impl Reedline {
         self.input_source = source;
     }
 
+    /// Swaps the validator so a host can validate a read against frozen options.
+    #[cfg(feature = "hosted-presentation")]
+    pub fn replace_validator(
+        &mut self,
+        validator: Option<Box<dyn Validator>>,
+    ) -> Option<Box<dyn Validator>> {
+        std::mem::replace(&mut self.validator, validator)
+    }
+
     /// Uses a host terminal event source and delivers display frames instead of
     /// writing to the physical terminal. The host owns terminal modes and input.
     pub fn set_host_display(
@@ -1702,6 +1766,8 @@ impl Reedline {
     /// Returns a [`std::io::Result`] in which the `Err` type is [`std::io::Result`]
     /// and the `Ok` variant wraps a [`Signal`] which handles user inputs.
     pub fn read_line(&mut self, prompt: &dyn Prompt) -> Result<Signal> {
+        #[cfg(feature = "hosted-presentation")]
+        self.resolve_submission_prompt(false)?;
         if self.host_display.is_some() {
             return self.read_line_helper(prompt);
         }
@@ -1719,6 +1785,42 @@ impl Reedline {
         self.kitty_protocol.exit();
         terminal::disable_raw_mode()?;
         result
+    }
+
+    /// Completes a terminal submission whose compact prompt was deferred. An
+    /// accepted submission gets the compact frame. Otherwise the normal prompt
+    /// remains visible. Call this before writing command output or reopening
+    /// the editor. It is a no-op if there is no deferred frame.
+    #[cfg(feature = "hosted-presentation")]
+    pub fn resolve_submission_prompt(&mut self, accepted: bool) -> Result<()> {
+        let Some(pending) = self.pending_submission.take() else {
+            return Ok(());
+        };
+        let painted = if accepted {
+            let mode = self.prompt_edit_mode();
+            let mut lines = PromptLines::new(
+                &pending.prompt,
+                mode.clone(),
+                None,
+                &pending.before_cursor,
+                &pending.after_cursor,
+                "",
+            );
+            if pending.horizontal_scroll {
+                lines.scroll_horizontally(self.painter.screen_width());
+            }
+            self.painter.repaint_buffer(
+                &pending.prompt,
+                &lines,
+                mode,
+                None,
+                pending.use_ansi_coloring,
+                &self.cursor_shapes,
+            )
+        } else {
+            Ok(())
+        };
+        painted.and(self.painter.move_cursor_to_end(None))
     }
 
     /// Returns the current insertion point of the input buffer.
@@ -2335,11 +2437,18 @@ impl Reedline {
         // Handle reedline events.
         let mut need_repaint = false;
         for event in reedline_events {
+            #[cfg(feature = "hosted-presentation")]
+            if matches!(event, ReedlineEvent::Resize(_, _)) {
+                prompt.terminal_resized();
+            }
             match self.handle_event(prompt, event)? {
                 EventStatus::Exits(signal) => {
                     // Check if we are merely suspended (to process an ExecuteHostCommand event)
                     // or if we're about to quit the editor.
-                    if self.suspended_state.is_none() {
+                    let finish_prompt = self.suspended_state.is_none();
+                    #[cfg(feature = "hosted-presentation")]
+                    let finish_prompt = finish_prompt && self.pending_submission.is_none();
+                    if finish_prompt {
                         // We are about to quit the editor, move the cursor below the input
                         // area, for external commands or new read_line call
                         let interrupt = match signal {
@@ -4401,6 +4510,26 @@ impl Reedline {
             use_ansi_coloring,
             &self.cursor_shapes,
         )?;
+
+        #[cfg(feature = "hosted-presentation")]
+        if self.hide_hints
+            && let Some(mut left) = prompt.render_prompt_after_submit()
+        {
+            if history_modified {
+                left.insert(0, '*');
+            }
+            self.pending_submission = Some(SubmissionPaint {
+                prompt: CompactPrompt {
+                    left,
+                    color: prompt.get_prompt_color(),
+                    background: prompt.input_background(),
+                },
+                before_cursor: before_cursor.clone(),
+                after_cursor: after_cursor.clone(),
+                horizontal_scroll,
+                use_ansi_coloring,
+            });
+        }
 
         if self.mouse_click_mode.is_enabled() {
             if let Some(layout) = &self.painter.last_layout {

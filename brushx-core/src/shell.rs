@@ -457,7 +457,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     }
 
     /// Returns the keywords that are reserved by the shell, in the order bash lists them.
-    pub(crate) fn get_keywords(&self) -> impl IntoIterator<Item = &'static str> {
+    pub fn get_keywords(&self) -> impl IntoIterator<Item = &'static str> {
         keywords::keywords(self.options.sh_mode)
     }
 

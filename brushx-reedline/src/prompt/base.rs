@@ -314,6 +314,17 @@ pub trait Prompt: Send {
         None
     }
 
+    /// Notifies the prompt that the editor will repaint at a new terminal size.
+    #[cfg(feature = "hosted-presentation")]
+    fn terminal_resized(&self) {}
+
+    /// Supplies a compact prompt that can replace the current prompt after the
+    /// host accepts the submission with `Reedline::resolve_submission_prompt`.
+    #[cfg(feature = "hosted-presentation")]
+    fn render_prompt_after_submit(&self) -> Option<String> {
+        None
+    }
+
     /// Provide content of the left full prompt
     fn render_prompt_left(&self) -> Cow<'_, str>;
     /// Provide content of the right full prompt

@@ -5,6 +5,8 @@ use std::io::Write as _;
 use std::ops::ControlFlow;
 use std::time::Instant;
 
+#[cfg(feature = "hosted-session")]
+use crate::session::InputRoundSnapshot;
 use crate::session::{
     CommandId, CommandIo, CommandStart, InputConfigScope, InputSource, ResolvedSubmission,
     SessionEvent, SessionExtensions, SessionSnapshot, Submission, SubmissionDecision,
@@ -438,6 +440,15 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
     ) -> Result<Option<InteractiveExecutionResult>, ShellError> {
         let mut shell = self.shell.lock().await;
 
+        #[cfg(feature = "hosted-session")]
+        if let Some(mode) = self
+            .extensions
+            .as_ref()
+            .and_then(SessionExtensions::take_next_history_write_mode)
+        {
+            shell.set_history_write_mode(mode);
+        }
+
         // Check for any completed jobs.
         shell.check_for_completed_jobs()?;
 
@@ -490,10 +501,22 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
             snapshot.original_prompt = original_prompt;
             snapshot
         });
+        #[cfg(feature = "hosted-session")]
+        let round = self
+            .extensions
+            .as_ref()
+            .zip(snapshot.as_ref())
+            .and_then(|(extensions, snapshot)| extensions.prepare_input_round(&shell, snapshot));
         drop(shell);
 
         let read = self
-            .read_prepared_input(prompt, lazy_continuation, snapshot.as_ref())
+            .read_prepared_input(
+                prompt,
+                lazy_continuation,
+                snapshot.as_ref(),
+                #[cfg(feature = "hosted-session")]
+                round,
+            )
             .await;
         let original_prompt = snapshot.and_then(|snapshot| snapshot.original_prompt);
         self.handle_read_result(read, original_prompt).await
@@ -519,10 +542,6 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         };
         match read_result {
             ReadResult::Input(read_result) => {
-                {
-                    let shell = self.shell.lock().await;
-                    let _ = shell.echo_shell_input(&read_result, &shell.default_exec_params());
-                }
                 self.submit_line(read_result, input_config, original_prompt)
                     .await
             }
@@ -555,6 +574,7 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         prompt: InteractivePrompt,
         lazy_continuation: bool,
         snapshot: Option<&SessionSnapshot>,
+        #[cfg(feature = "hosted-session")] round: Option<InputRoundSnapshot>,
     ) -> Result<(ReadResult, Option<InputConfigScope>), ShellError> {
         let Some((extensions, snapshot)) = self.extensions.as_ref().zip(snapshot) else {
             return self
@@ -573,12 +593,20 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 self.terminal_integration.post_prompt().into_owned(),
             )
         });
-        let mut options = EditorReadOptions {
-            lazy_continuation,
-            ..EditorReadOptions::default()
-        };
+        let mut options = EditorReadOptions::new(lazy_continuation);
         let mut first_read = true;
+        #[cfg(feature = "hosted-session")]
+        let mut round = round.map(std::sync::Arc::new);
         loop {
+            #[cfg(feature = "hosted-session")]
+            if let Some(round) = &round {
+                extensions.publish_input_round(round);
+            }
+            #[cfg(feature = "hosted-session")]
+            if let Some(mode) = extensions.take_next_history_write_mode() {
+                // A host callback can stage a history policy before the round is frozen.
+                self.shell.lock().await.set_history_write_mode(mode);
+            }
             // The guard also covers the final submission decision.
             let input_config = extensions.begin_input_config()?;
             let mut provided = extensions.prompt(snapshot);
@@ -619,6 +647,10 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 EditorReadResult::Finished(read) => return Ok((read, input_config)),
                 EditorReadResult::Restart => {
                     drop(input_config);
+                    #[cfg(feature = "hosted-session")]
+                    if let Some(snapshot) = &round {
+                        round = Some(std::sync::Arc::new(snapshot.next()));
+                    }
                     extensions.emit(SessionEvent::InputRestarted(snapshot.clone()));
                 }
             }
@@ -655,9 +687,11 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         original_prompt: Option<String>,
     ) -> Result<Option<InteractiveExecutionResult>, ShellError> {
         let submission = self.input.take_submission_metadata();
+        #[cfg(feature = "hosted-session")]
+        let transient_prompt = self.input.take_transient_prompt();
         let source = submission.map_or(InputSource::Enter, |metadata| metadata.source);
         let (text, decision, command) = if let Some(extensions) = &self.extensions {
-            let mut snapshot = extensions.snapshot(&*self.shell.lock().await);
+            let mut snapshot = Self::submission_snapshot(&self.shell, extensions).await;
             snapshot.original_prompt = original_prompt;
             let input = Submission {
                 session: snapshot,
@@ -683,11 +717,24 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 submission: input,
                 decision,
                 command,
+                #[cfg(feature = "hosted-session")]
+                transient_prompt: command.and(transient_prompt),
             }));
             (text, decision, command)
         } else {
             (text, SubmissionDecision::Bash, None)
         };
+        #[cfg(feature = "hosted-session")]
+        if let Err(error) = self
+            .input
+            .resolve_submission_prompt(!matches!(decision, SubmissionDecision::KeepEditing))
+        {
+            tracing::debug!("couldn't finish the submission prompt: {error}");
+        }
+        {
+            let shell = self.shell.lock().await;
+            let _ = shell.echo_shell_input(&text, &shell.default_exec_params());
+        }
         // Execution can outlive the editor by an arbitrary amount of time.
         drop(input_config);
         match decision {
@@ -710,6 +757,17 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 Ok(None)
             }
         }
+    }
+
+    async fn submission_snapshot(
+        shell: &crate::ShellRef<SE>,
+        extensions: &SessionExtensions,
+    ) -> SessionSnapshot {
+        #[cfg(feature = "hosted-session")]
+        if let Some(round) = extensions.round_snapshot() {
+            return round.session.clone();
+        }
+        extensions.snapshot(&*shell.lock().await)
     }
 
     /// Executes the given line of input.

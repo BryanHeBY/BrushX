@@ -20,6 +20,8 @@ pub(super) struct Styles {
     pub(super) syntax_highlighting: Option<bool>,
     pub(super) providers: Vec<crate::session::HighlightProvider>,
     pub(super) theme: Arc<crate::theme::UiTheme>,
+    #[cfg(feature = "hosted-session")]
+    pub(super) syntax: Option<Arc<highlighting::RoundSyntax>>,
 }
 
 pub(super) type FrameStyles = Arc<Mutex<Arc<Styles>>>;
@@ -52,12 +54,21 @@ impl<SE: brushx_core::ShellExtensions> reedline::Highlighter for ReedlineHighlig
         let context = hint.map_or(Cow::Borrowed(line), |hint| {
             Cow::Owned(line.to_owned() + hint)
         });
-        let highlighted = {
+        let highlight_live = || {
             let shell = tokio::task::block_in_place(|| {
                 tokio::runtime::Handle::current().block_on(self.shell.lock())
             });
             highlighting::highlight_command(shell.as_ref(), &context, cursor)
         };
+        #[cfg(feature = "hosted-session")]
+        let highlighted = styles
+            .syntax
+            .as_deref()
+            .map_or_else(highlight_live, |syntax| {
+                highlighting::highlight_from(syntax, &context, cursor)
+            });
+        #[cfg(not(feature = "hosted-session"))]
+        let highlighted = highlight_live();
 
         let spans = highlighted
             .spans()
