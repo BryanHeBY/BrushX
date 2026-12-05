@@ -33,6 +33,26 @@ fn pre_exec_ignore_background_interrupts() -> std::io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn ignore_signals(
+    command: &mut std::process::Command,
+    signals: Vec<crate::traps::TrapSignal>,
+) {
+    let set_dispositions = move || {
+        use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, sigaction};
+        let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+        for &signal in &signals {
+            if let crate::traps::TrapSignal::Signal(signal) = signal {
+                // SAFETY: SIG_IGN installs no callback and survives exec.
+                unsafe { sigaction(signal, &ignore) }?;
+            }
+        }
+        Ok(())
+    };
+
+    // SAFETY: the hook only reads existing data and uses async-signal-safe sigaction calls.
+    unsafe { command.pre_exec(set_dispositions) };
+}
+
 /// Returns the standard stream for a process to have `file` as: the shell's own
 /// output streams as they are, and any other file as a duplicate of its descriptor,
 /// so that the shell's stdin can be an output stream of the process's (e.g., for

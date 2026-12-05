@@ -4,6 +4,7 @@
 //! control to the interactive loop, which saves history and runs the normal end-of-session
 //! path. That keeps signal-context work to a single atomic store.
 
+use std::io::IsTerminal as _;
 use std::sync::{
     Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
@@ -33,6 +34,16 @@ pub(crate) fn reset() {
 /// Returns whether a hangup was requested for this session.
 pub(crate) fn requested() -> bool {
     HANGUP.load(Ordering::SeqCst)
+}
+
+pub(crate) fn take_foreground_request() -> bool {
+    // A closed terminal must go through the input loop's hangup cleanup.
+    if !requested() || !std::io::stdin().is_terminal() || !HANGUP.swap(false, Ordering::AcqRel) {
+        return false;
+    }
+    #[cfg(any(unix, reedline_backend))]
+    BREAK.store(false, Ordering::Release);
+    true
 }
 
 /// Records that a hangup was requested.

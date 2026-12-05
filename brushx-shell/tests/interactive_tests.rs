@@ -964,15 +964,17 @@ fn hangup_trap_waits_for_foreground_and_resumes_input() -> anyhow::Result<()> {
     let mut session = start_history_session(Some("minimal"), None, home.path())?;
     session.expect_prompt()?;
     // Install the trap within the same submission that starts the program.
-    session.send_line(r#"trap 'printf "trap-%s\n" ran' HUP; sh -c 'printf "child-%s\n" ready; read -r line; printf "child-%s\n" "$line"'"#)?;
+    session.send_line(r#"trap 'printf "trap-%s\n" ran' HUP; sh -c 'printf "child-%s\n" ready; while [ ! -e "$HOME/release" ]; do sleep 0.02; done; printf "child-%s\n" finished'; printf "after-%s\n" command"#)?;
     session.expect("child-ready")?;
     session
         .get_session_mut()
         .get_process_mut()
         .kill(Signal::SIGHUP)?;
-    session.send_line("finished")?;
+    // Release the job independently of terminal foreground ownership.
+    std::fs::write(home.path().join("release"), b"")?;
     session.expect("child-finished")?;
     session.expect("trap-ran")?;
+    session.expect("after-command")?;
     session.expect_prompt()?;
     session
         .get_session_mut()

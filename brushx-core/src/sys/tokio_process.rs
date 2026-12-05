@@ -96,6 +96,10 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
     if command.in_background && matches!(command.process_group, ProcessGroup::Inherit) {
         commands::ignore_background_interrupts(&mut cmd);
     }
+    if !command.ignored_signals.is_empty() {
+        commands::ignore_signals(&mut cmd, command.ignored_signals);
+    }
+
     match command.process_group {
         ProcessGroup::Inherit => {}
         ProcessGroup::Join(pgid) => {

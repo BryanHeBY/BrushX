@@ -104,6 +104,42 @@ fn startup_monitor_mode_with_controlling_terminal() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn monitored_command_string_restores_its_terminal() -> anyhow::Result<()> {
+    let mut session = spawn_shell(brushx_command(&[
+        "-o",
+        "monitor",
+        "-c",
+        r#"sh -c 'printf "child-%s\n" ready'; read -r word; printf "read=%s\n" "$word""#,
+    ]))?;
+    session.expect("child-ready")?;
+    session.send_line("terminal-data")?;
+    session.expect("read=terminal-data")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
+}
+
+#[test]
+fn monitored_shell_distinguishes_a_killed_child_from_exit_130() -> anyhow::Result<()> {
+    // With a real controlling terminal, the monitored job has its own process
+    // group. Only a SIGINT sent to the shell itself can run its INT trap.
+    for (command, expected) in [
+        (r#"sh -c 'kill -INT "$$"' | true"#, "exit:1\r\n"),
+        ("sh -c 'exit 130'", "after:130\r\nexit:0\r\n"),
+        (
+            r#"sh -c 'kill -INT "$PPID"; kill -INT "$$"'"#,
+            "trap:130\r\nafter:130\r\nexit:0\r\n",
+        ),
+    ] {
+        let script =
+            format!("trap 'echo trap:$?' INT; trap 'echo exit:$?' EXIT; {command}; echo after:$?");
+        let mut session = spawn_shell(brushx_command(&["-o", "monitor", "-c", &script]))?;
+        let output = session.expect(expectrl::Eof)?;
+        assert_eq!(output.get(0), Some(expected.as_bytes()), "{command}");
+    }
+    Ok(())
+}
+
 /// --noediting uses the terminal's plain line input rather than sending editor queries.
 #[test]
 fn noediting_reads_without_cursor_position_queries() -> anyhow::Result<()> {

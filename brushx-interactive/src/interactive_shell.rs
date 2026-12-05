@@ -203,6 +203,12 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
             announce_exit && self.terminal_control.is_some(),
             shell.traps_mut(),
         )?;
+        let previous_check = hangup.as_ref().map(|watch| {
+            shell.traps_mut().set_foreground_hangup_checker(Some((
+                watch.signal,
+                crate::hangup::take_foreground_request,
+            )))
+        });
 
         shell.start_interactive_session()?;
         let previous_stdio = self.session_io.as_ref().map(|io| {
@@ -236,6 +242,11 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
             matches!(&looped, Err(ShellError::ShellError(err)) if err.is_interrupted());
 
         let mut shell = self.shell.lock().await;
+        if let Some(previous_check) = previous_check {
+            shell
+                .traps_mut()
+                .set_foreground_hangup_checker(previous_check);
+        }
 
         // End the session whether or not the loop failed. Each step gets a chance to run even
         // when an earlier one failed, and the loop's error is the one reported.

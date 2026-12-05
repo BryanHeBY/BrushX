@@ -356,7 +356,6 @@ cases:
       echo "$result"
 
   - name: "command substitution does not fire inherited signal trap"
-    known_failure: true # TODO(signals): signal handling in command substitution
     stdin: |
       trap 'echo "[int]" >&2' INT
       result=$(kill -INT $$; echo "after kill")
@@ -643,7 +642,6 @@ cases:
       trap -p INT
 
   - name: "trap '' ignores signal"
-    known_failure: true # TODO(signals): signal handling
     stdin: |
       trap '' INT
       trap -p INT

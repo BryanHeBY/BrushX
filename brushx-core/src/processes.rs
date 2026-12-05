@@ -163,7 +163,7 @@ impl ChildProcess {
                         return Ok(ChildWait::Stopped(signal));
                     }
                 },
-                _ = sys::signal::await_ctrl_c() => {
+                _ = sys::signal::await_ctrl_c(), if !sys::signal::ForegroundInterrupt::suppress_async_listener() => {
                     // The foreground process receives SIGINT from the terminal.
                     // Its eventual status tells us whether it handled the signal.
                 },
@@ -231,6 +231,8 @@ pub struct LaunchRequest {
     pub open_files: OpenFiles,
     /// The process group the process should run in.
     pub process_group: ProcessGroup,
+    /// Real signals whose ignored disposition the child inherits from the shell.
+    pub ignored_signals: Vec<crate::traps::TrapSignal>,
     /// Whether to kill the process if the shell drops the [`ChildProcess`] for it
     /// before it exits.
     pub kill_on_drop: bool,

@@ -91,12 +91,13 @@ impl Drop for Registration {
 
 pub(crate) struct WaitSignals {
     interrupt: Option<tokio::signal::unix::Signal>,
+    synchronous_interrupt: bool,
     trapped: Vec<Registration>,
 }
 
 impl WaitSignals {
     pub(crate) fn new(enabled: bool, trapped: &[i32]) -> std::io::Result<Self> {
-        let interrupt = enabled
+        let interrupt = (enabled && !super::ForegroundInterrupt::suppress_async_listener())
             .then(|| signal(SignalKind::interrupt()))
             .transpose()?;
         let mut registrations = Vec::new();
@@ -117,11 +118,14 @@ impl WaitSignals {
         }
         Ok(Self {
             interrupt,
+            synchronous_interrupt: enabled && super::ForegroundInterrupt::is_watching(),
             trapped: registrations,
         })
     }
 
     pub(crate) async fn recv(&mut self) -> i32 {
+        let synchronous_interrupt = self.synchronous_interrupt;
+        let trapped = &mut self.trapped;
         tokio::select! {
             biased;
             signal = async {
@@ -133,11 +137,11 @@ impl WaitSignals {
                 }
             } => signal,
             signal = async {
-                if self.trapped.is_empty() {
+                if trapped.is_empty() && !synchronous_interrupt {
                     return std::future::pending().await;
                 }
                 loop {
-                    if let Some(signal) = self.trapped.iter_mut().find_map(Registration::received) {
+                    if let Some(signal) = pending_interrupt(synchronous_interrupt, trapped) {
                         return signal;
                     }
                     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -147,6 +151,14 @@ impl WaitSignals {
     }
 
     pub(crate) fn pending_trap(&mut self) -> Option<i32> {
-        self.trapped.iter_mut().find_map(Registration::received)
+        pending_interrupt(self.synchronous_interrupt, &mut self.trapped)
+    }
+}
+
+fn pending_interrupt(synchronous_interrupt: bool, trapped: &mut [Registration]) -> Option<i32> {
+    if synchronous_interrupt && super::ForegroundInterrupt::take_for_wait() {
+        Some(Signal::SIGINT as i32)
+    } else {
+        trapped.iter_mut().find_map(Registration::received)
     }
 }

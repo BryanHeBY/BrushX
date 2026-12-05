@@ -16,7 +16,8 @@ use crate::extensions::ProcessLauncher as _;
 use crate::extensions::TaskSpawner as _;
 use crate::openfiles::{OpenFile, OpenFiles};
 use crate::results::{
-    ExecutionExitCode, ExecutionResult, ExecutionSpawnResult, ExecutionWaitResult,
+    ExecutionControlFlow, ExecutionExitCode, ExecutionResult, ExecutionSpawnResult,
+    ExecutionWaitResult,
 };
 use crate::shell::Shell;
 use crate::variables::{
@@ -728,6 +729,19 @@ impl Execute for ast::Pipeline {
             params.suppress_errexit = true;
         }
 
+        let observe_int = sys::signal::interrupt_trap().is_some_and(|signal| {
+            !shell.is_subshell()
+                && shell.traps().handles(signal)
+                && !params.host_owns_terminal()
+                && !params.in_background()
+        });
+        // A child may signal the shell and exit before its wait future is polled.
+        let interrupt = if observe_int {
+            sys::signal::ForegroundInterrupt::watch()?
+        } else {
+            None
+        };
+
         // Spawn all the processes required for the pipeline, connecting outputs/inputs with pipes
         // as needed.
         let pipefail = shell.options().return_last_failure_from_pipeline;
@@ -740,8 +754,15 @@ impl Execute for ast::Pipeline {
             shell,
             &params,
             pipefail,
+            interrupt.as_ref(),
         )
         .await?;
+
+        if let Some(trap) =
+            dispatch_foreground_traps(shell, &params, &result, interrupt.as_ref()).await?
+        {
+            return Ok(trap);
+        }
 
         // Invert the exit code if requested.
         if self.bang {
@@ -808,6 +829,54 @@ impl Execute for ast::Pipeline {
         }
 
         Ok(result)
+    }
+}
+
+/// Runs deferred signal actions before a conditional or the next command can
+/// observe the completed pipeline's status.
+async fn dispatch_foreground_traps(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    result: &ExecutionResult,
+    interrupt: Option<&sys::signal::ForegroundInterrupt>,
+) -> Result<Option<ExecutionResult>, error::Error> {
+    if !result.is_normal_flow() {
+        return Ok(None);
+    }
+
+    if interrupt.is_some_and(sys::signal::ForegroundInterrupt::take)
+        && let Some(signal) = sys::signal::interrupt_trap()
+    {
+        let status = interrupt_trap_status(shell, result.exit_code);
+        shell.set_last_exit_status(status);
+        let trap = shell.invoke_trap_handler(signal, params).await?;
+        if !trap.is_normal_flow() {
+            return Ok(Some(trap));
+        }
+    }
+    if let Some(signal) = shell.traps().take_foreground_hangup() {
+        shell.set_last_exit_status(result.exit_code.into());
+        let trap = shell.invoke_trap_handler(signal, params).await?;
+        if !trap.is_normal_flow() {
+            return Ok(Some(trap));
+        }
+    }
+    Ok(None)
+}
+
+/// Without job control Bash gives the INT trap the first stage's status.
+fn interrupt_trap_status(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    pipeline_status: ExecutionExitCode,
+) -> u8 {
+    if shell.options().enable_job_control {
+        pipeline_status.into()
+    } else {
+        shell
+            .last_pipeline_statuses()
+            .first()
+            .copied()
+            .unwrap_or_else(|| pipeline_status.into())
     }
 }
 
@@ -925,6 +994,7 @@ async fn wait_for_pipeline_processes_and_update_status(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
     pipefail: bool,
+    interrupt: Option<&sys::signal::ForegroundInterrupt>,
 ) -> Result<ExecutionResult, error::Error> {
     // Most single-stage builtins return immediately. Keep the larger wait state
     // off the pipeline's future, and allocate it only when execution can suspend.
@@ -935,7 +1005,10 @@ async fn wait_for_pipeline_processes_and_update_status(
         }
         return job.take_result(Some(shell.last_pipeline_statuses_mut()));
     }
-    Box::pin(wait_for_pending_pipeline(pipeline, job, shell, params)).await
+    Box::pin(wait_for_pending_pipeline(
+        pipeline, job, shell, params, interrupt,
+    ))
+    .await
 }
 
 async fn wait_for_pending_pipeline(
@@ -943,15 +1016,20 @@ async fn wait_for_pending_pipeline(
     mut job: jobs::Job,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
+    interrupt: Option<&sys::signal::ForegroundInterrupt>,
 ) -> Result<ExecutionResult, error::Error> {
     params.observe_job(&mut job);
     let managed = job.managed_control();
+    // Waiting replaces finished stages with their statuses, so capture terminal
+    // ownership while the native child and its process group are still present.
+    let owns_foreground = shell.options().interactive
+        || (job.process_group_id().is_some() && !shell.is_subshell() && !params.in_background());
     let handles_interrupt =
         managed.is_none() && !params.host_owns_terminal() && !params.in_background();
     let mut shell_received_int = false;
     let waited = if params.in_background() && managed.is_some() {
         job.wait_stages_until_exit().await.map(|()| None)
-    } else if handles_interrupt {
+    } else if handles_interrupt && interrupt.is_none() {
         let mut interruption = sys::signal::WaitSignals::new(true, &[])?;
         let wait = job.wait_stages(Some(params));
         tokio::pin!(wait);
@@ -968,7 +1046,7 @@ async fn wait_for_pending_pipeline(
     } else {
         job.wait_stages(Some(params)).await
     };
-    let restored = if shell.options().interactive {
+    let restored = if owns_foreground {
         managed.map_or_else(
             || params.restore_terminal_foreground(),
             |managed| managed.set_foreground(false),
@@ -989,7 +1067,9 @@ async fn wait_for_pending_pipeline(
         writeln!(stderr, "\r{job}")?;
         Ok(ExecutionResult::from_stop_signal(signal))
     } else if handles_interrupt {
-        finish_foreground_pipeline(&mut job, shell, params, shell_received_int).await
+        let received =
+            interrupt.is_some_and(sys::signal::ForegroundInterrupt::take) || shell_received_int;
+        finish_foreground_pipeline(&mut job, shell, params, received).await
     } else {
         job.take_result(Some(shell.last_pipeline_statuses_mut()))
     }
@@ -1009,20 +1089,22 @@ async fn finish_foreground_pipeline(
     let any_stage_interrupted = job.any_stage_terminated_by(signal);
     let last_stage_interrupted = job.last_stage_terminated_by(signal);
     let result = job.take_result(Some(shell.last_pipeline_statuses_mut()))?;
-    let job_control = shell.options().enable_job_control;
+    let job_control =
+        shell.options().enable_job_control && sys::terminal::stderr_has_controlling_terminal();
     let interactive = shell.options().interactive;
 
     if let Some(handler) = shell.traps().get_handler(int) {
-        // An interactive shell with job control did not receive the terminal's SIGINT.
-        // Without job control a received signal runs the trap even if the child handled it.
-        let deliver = shell_received_int || (job_control && !interactive && any_stage_interrupted);
-        if deliver && !handler.command.is_empty() {
-            let status = if any_stage_interrupted {
-                ExecutionExitCode::Interrupted
-            } else {
-                result.exit_code
-            };
-            shell.set_last_exit_status(status.into());
+        if job_control && !interactive && any_stage_interrupted && !shell_received_int {
+            // Bash exits with status 1 when only the foreground group was
+            // interrupted and the shell has an INT trap of its own.
+            return Ok(ExecutionResult {
+                next_control_flow: ExecutionControlFlow::ExitShell,
+                exit_code: ExecutionExitCode::GeneralError,
+            });
+        }
+        if shell_received_int && !handler.command.is_empty() {
+            let status = interrupt_trap_status(shell, result.exit_code);
+            shell.set_last_exit_status(status);
             let trap = shell.invoke_trap_handler(int, params).await?;
             if !trap.is_normal_flow() {
                 return Ok(trap);

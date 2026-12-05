@@ -180,6 +180,8 @@ pub struct TrapHandlerConfig {
     handlers: HashMap<TrapSignal, TrapHandler>,
     #[cfg_attr(feature = "serde", serde(skip))]
     observers: HashMap<TrapSignal, std::sync::Weak<std::sync::atomic::AtomicBool>>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    foreground_hangup: Option<(TrapSignal, fn() -> bool)>,
 }
 
 impl Clone for TrapHandlerConfig {
@@ -188,6 +190,7 @@ impl Clone for TrapHandlerConfig {
         Self {
             handlers: self.handlers.clone(),
             observers: HashMap::new(),
+            foreground_hangup: None,
         }
     }
 }
@@ -235,6 +238,23 @@ impl TrapHandlerConfig {
                 present
             });
         move || present.load(Ordering::Acquire)
+    }
+
+    /// Sets the native frontend's checker for a pending hangup after a foreground command.
+    ///
+    /// The checker must consume the notification when it returns true. The foreground
+    /// interpreter only calls it when a HUP handler is registered. The frontend retains
+    /// responsibility for default hangups and idle input.
+    pub fn set_foreground_hangup_checker(
+        &mut self,
+        checker: Option<(TrapSignal, fn() -> bool)>,
+    ) -> Option<(TrapSignal, fn() -> bool)> {
+        std::mem::replace(&mut self.foreground_hangup, checker)
+    }
+
+    pub(crate) fn take_foreground_hangup(&self) -> Option<TrapSignal> {
+        let (signal, check) = self.foreground_hangup?;
+        (self.handles(signal) && check()).then_some(signal)
     }
 
     /// Registers a handler for a trap signal.
