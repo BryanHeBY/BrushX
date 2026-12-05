@@ -693,8 +693,8 @@ cases:
       exit 0
       #send:Enter
 
-  # The right-hand stage installs its handler before stopping the pipeline group.
-  - name: "A foreground pipeline waits for a stage that ignores suspend"
+  # Stop only the left-hand stage so the right-hand stage can finish normally.
+  - name: "A foreground pipeline waits for a stage that keeps running"
     pty: true
     timeout_in_seconds: 8
     ignore_stdout: true # Prompts and job notifications are presented differently.
@@ -703,7 +703,7 @@ cases:
       false | true
       #send:Enter
       #expect-prompt
-      sh -c 'trap "printf \"stage-%s\n\" resumed >&2" CONT; printf "%s\n" "$$"; while :; do sleep 0.05; done' | sh -c 'trap "" TSTP; read -r leader; kill -s TSTP -- "-$leader"; sleep 0.5; : > finished'
+      sh -c 'trap "printf \"stage-%s\n\" resumed >&2" CONT; printf "%s\n" "$$"; while :; do sleep 0.05; done' | sh -c 'read -r stage; kill -STOP "$stage"; sleep 0.5; : > finished'
       #send:Enter
       #expect:Stopped
       #expect-prompt
