@@ -11,6 +11,7 @@ use tokio::signal::unix::{SignalKind, signal};
 // Standard signals have small positive numbers. Keep the handler to one
 // lock-free operation. Registration and restoration happen outside it.
 static DELIVERIES: [AtomicUsize; 128] = [const { AtomicUsize::new(0) }; 128];
+static CONSUMED_HUP: AtomicUsize = AtomicUsize::new(0);
 static REGISTRATIONS: std::sync::LazyLock<Mutex<HashMap<Signal, (usize, SigAction)>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -31,6 +32,10 @@ struct Registration {
 
 impl Registration {
     fn new(signal: Signal) -> std::io::Result<Option<Self>> {
+        Self::with_disposition(signal, false)
+    }
+
+    fn with_disposition(signal: Signal, ignore: bool) -> std::io::Result<Option<Self>> {
         let Some(counter) = usize::try_from(signal as i32)
             .ok()
             .and_then(|index| DELIVERIES.get(index))
@@ -45,7 +50,11 @@ impl Registration {
             *count += 1;
         } else {
             let action = SigAction::new(
-                SigHandler::Handler(record_delivery),
+                if ignore {
+                    SigHandler::SigIgn
+                } else {
+                    SigHandler::Handler(record_delivery)
+                },
                 SaFlags::SA_RESTART,
                 SigSet::empty(),
             );
@@ -69,7 +78,14 @@ impl Registration {
 
     fn received(&mut self) -> Option<i32> {
         let count = self.counter.load(Ordering::Relaxed);
-        (std::mem::replace(&mut self.seen, count) != count).then_some(self.signal as i32)
+        if std::mem::replace(&mut self.seen, count) == count {
+            return None;
+        }
+        if self.signal == Signal::SIGHUP && CONSUMED_HUP.swap(count, Ordering::AcqRel) == count {
+            // A wait or an inner pipeline in the same shell already handled HUP.
+            return None;
+        }
+        Some(self.signal as i32)
     }
 }
 
@@ -86,6 +102,18 @@ impl Drop for Registration {
                 registrations.remove(&self.signal);
             }
         }
+    }
+}
+
+pub(crate) struct ForegroundHangup(Registration);
+
+impl ForegroundHangup {
+    pub(crate) fn watch(ignore: bool) -> std::io::Result<Option<Self>> {
+        Ok(Registration::with_disposition(Signal::SIGHUP, ignore)?.map(Self))
+    }
+
+    pub(crate) fn take(&mut self) -> Option<crate::traps::TrapSignal> {
+        self.0.received().and_then(|signal| signal.try_into().ok())
     }
 }
 

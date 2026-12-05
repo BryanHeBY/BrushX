@@ -142,7 +142,17 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
                 Some((i32::try_from(sig).ok()?, handler.command.is_empty()))
             })
             .collect();
-        let signals: Vec<_> = handlers.iter().map(|&(signal, _)| signal).collect();
+        let frontend = self
+            .traps
+            .foreground_hangup_checker()
+            .and_then(|(signal, check)| Some((i32::try_from(signal).ok()?, check)));
+        // The interactive frontend owns SIGHUP for both terminal closure and
+        // traps. A scoped native handler here would hide it from the frontend.
+        let signals: Vec<_> = handlers
+            .iter()
+            .map(|&(signal, _)| signal)
+            .filter(|signal| frontend.is_none_or(|(hup, _)| *signal != hup))
+            .collect();
         let terminate = force || !self.options.enable_job_control;
         let last_id = self.wait_state.last_asynchronous;
         let waited_id = match target {
@@ -165,12 +175,16 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
                 ),
                 &mut interruption,
                 &handlers,
+                frontend,
             )
             .await?
         };
-        let completed = self.sweep_waited_jobs();
         match outcome {
             ControlFlow::Continue(status) => {
+                // A child can finish in the same poll that sees a signal. Consume
+                // its wait status only if the wait actually returned that result.
+                self.consume_wait_status(target, &status);
+                let completed = self.sweep_waited_jobs();
                 if !terminate
                     && let Some(id) = waited_id
                     && let Some(job) =
@@ -200,6 +214,28 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         }
     }
 
+    fn consume_wait_status(&mut self, target: WaitFor<'_>, outcome: &WaitOutcome) {
+        let WaitOutcome::Returned(selected, _) = *outcome else {
+            return;
+        };
+        let all = matches!(target, WaitFor::All);
+        for job in self
+            .jobs
+            .jobs
+            .iter_mut()
+            .chain(&mut self.wait_state.substitutions)
+        {
+            if all || selected == Some(job.wait_id()) {
+                job.mark_waited();
+            }
+        }
+        for child in &mut self.wait_state.completed {
+            if all || selected == Some(child.id) {
+                child.available_for_next = false;
+            }
+        }
+    }
+
     async fn interrupt_wait(
         &mut self,
         signal: i32,
@@ -210,7 +246,13 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         if let Ok(signal) = TrapSignal::try_from(signal)
             && self.traps.handles(signal)
         {
-            let trap = self.invoke_trap_handler(signal, params).await?;
+            let pipeline = std::mem::replace(
+                self.last_pipeline_statuses_mut(),
+                vec![status.exit_code.into()],
+            );
+            let trap = self.invoke_trap_handler(signal, params).await;
+            *self.last_pipeline_statuses_mut() = pipeline;
+            let trap = trap?;
             if !trap.is_normal_flow() {
                 status = trap;
             }
@@ -286,18 +328,34 @@ async fn wait_or_signal(
     wait: impl Future<Output = Result<WaitOutcome, error::Error>>,
     signals: &mut sys::signal::WaitSignals,
     handlers: &[(i32, bool)],
+    frontend: Option<(i32, fn() -> bool)>,
 ) -> Result<ControlFlow<i32, WaitOutcome>, error::Error> {
+    let frontend = frontend.filter(|(signal, _)| !handlers.contains(&(*signal, true)));
+    let check_frontend = || frontend.and_then(|(signal, check)| check().then_some(signal));
+    let frontend_signal = async {
+        if frontend.is_some() {
+            loop {
+                if let Some(signal) = check_frontend() {
+                    return signal;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+        std::future::pending::<i32>().await
+    };
+    tokio::pin!(frontend_signal);
     tokio::pin!(wait);
     loop {
         tokio::select! {
             biased;
+            signal = &mut frontend_signal => return Ok(ControlFlow::Break(signal)),
             signal = signals.recv() => {
                 if !handlers.contains(&(signal, true)) {
                     return Ok(ControlFlow::Break(signal));
                 }
             },
             result = &mut wait => {
-                if let Some(signal) = signals.pending_trap()
+                if let Some(signal) = check_frontend().or_else(|| signals.pending_trap())
                     && !handlers.contains(&(signal, true))
                 {
                     return Ok(ControlFlow::Break(signal));
@@ -329,9 +387,6 @@ async fn wait_for_children(
             {
                 job.wait_for_builtin(terminate).await?;
             }
-            for child in &mut state.completed {
-                child.available_for_next = false;
-            }
             Ok(WaitOutcome::Returned(None, ExecutionExitCode::Success))
         }
         WaitFor::One(id) => {
@@ -342,23 +397,16 @@ async fn wait_for_children(
             {
                 let status = job.wait_for_process(id, terminate).await?;
                 Ok(WaitOutcome::Returned(Some(id), status))
-            } else if let Some(child) = state
-                .completed
-                .iter_mut()
-                .rev()
-                .find(|child| child.id == id)
-            {
-                child.available_for_next = false;
+            } else if let Some(child) = state.completed.iter().rev().find(|child| child.id == id) {
                 Ok(WaitOutcome::Returned(Some(id), child.status))
             } else {
                 Ok(WaitOutcome::Missing)
             }
         }
         WaitFor::Next(ids) => {
-            if let Some(child) = state.completed.iter_mut().find(|child| {
+            if let Some(child) = state.completed.iter().find(|child| {
                 child.available_for_next && (ids.is_empty() || ids.contains(&child.id))
             }) {
-                child.available_for_next = false;
                 return Ok(WaitOutcome::Returned(Some(child.id), child.status));
             }
             let mut waits: FuturesUnordered<_> = jobs

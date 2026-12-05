@@ -1,5 +1,25 @@
 name: "Builtins: wait"
 cases:
+  - name: "interrupted wait leaves the status of a child that exits during the trap"
+    stdin: |
+      trap 'printf "trap=%s stages=%s\n" "$?" "${PIPESTATUS[*]}"; : > release' USR1
+      sh -c 'sleep .15; kill -USR1 "$PPID"; while [ ! -e release ]; do sleep .02; done; exit 7' &
+      wait %1
+      printf 'interrupted=%s\n' "$?"
+      wait %1
+      printf 'completed=%s\n' "$?"
+
+  - name: "interrupted wait -n keeps its result variable unset"
+    stdin: |
+      trap 'printf "trap=%s\n" "$?"' USR1
+      sh -c 'sleep .15; kill -USR1 "$PPID"; while [ ! -f release ]; do sleep .02; done; exit 7' &
+      child=$!
+      wait -n -p selected "$child"
+      printf 'interrupted=%s selected=%s\n' "$?" "${selected-unset}"
+      : > release
+      wait -n -p selected "$child"
+      printf 'completed=%s correct-pid=%s\n' "$?" "$([ "$selected" = "$child" ] && echo yes)"
+
   - name: "wait for specific failed PID"
     stdin: |
       (exit 5) &

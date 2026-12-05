@@ -786,7 +786,7 @@ fn history_survives_hangup() -> anyhow::Result<()> {
             }
         }
         assert!(
-            matches!(status, WaitStatus::Exited(_, 129)),
+            matches!(status, WaitStatus::Signaled(_, Signal::SIGHUP, false)),
             "unexpected exit status after SIGHUP (backend {backend:?}): {status:?}"
         );
 
@@ -939,7 +939,7 @@ fn hangup_saves_history_when_the_foreground_job_ignores_it() -> anyhow::Result<(
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             match session.get_session().get_process().status()? {
-                WaitStatus::Exited(_, 129) => break,
+                WaitStatus::Signaled(_, Signal::SIGHUP, false) => break,
                 WaitStatus::StillAlive if std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
@@ -1200,6 +1200,13 @@ impl RawPty {
         Self::spawn_program(home, &mut cmd)
     }
 
+    fn spawn_bash(home: &std::path::Path) -> anyhow::Result<Self> {
+        let bash = std::env::var_os("BASH_PATH").unwrap_or_else(|| "bash".into());
+        let mut bash = std::process::Command::new(bash);
+        bash.args(["--noprofile", "--norc", "--noediting"]);
+        Self::spawn_program(home, &mut bash)
+    }
+
     #[allow(
         clippy::multiple_unsafe_ops_per_block,
         reason = "the pre-exec hook and controlling-terminal ioctl are one setup step"
@@ -1310,6 +1317,20 @@ impl RawPty {
         self.master.take();
     }
 
+    fn wait_for_foreground_job(&self) -> anyhow::Result<()> {
+        let master = self.master.as_ref().context("master closed")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while u32::try_from(nix::unistd::tcgetpgrp(master)?.as_raw()).ok() == Some(self.child.id())
+        {
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "job did not take the terminal"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
     fn wait_for_exit(&mut self) -> anyhow::Result<std::process::ExitStatus> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -1321,6 +1342,15 @@ impl RawPty {
                 "shell did not exit after closing the PTY"
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for RawPty {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
     }
 }
@@ -1340,8 +1370,8 @@ fn history_survives_closed_pty() -> anyhow::Result<()> {
     session.close_master();
     let status = session.wait_for_exit()?;
     assert_eq!(
-        status.code(),
-        Some(129),
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(libc::SIGHUP),
         "unexpected exit status: {status:?}"
     );
 
@@ -1372,28 +1402,89 @@ fn history_survives_closed_pty() -> anyhow::Result<()> {
 
 #[test]
 fn a_trapped_hangup_on_a_closed_pty_matches_bash() -> anyhow::Result<()> {
-    let close = |mut session: RawPty, home: &std::path::Path| -> anyhow::Result<_> {
+    let close = |mut session: RawPty| -> anyhow::Result<_> {
         session.expect("hist> ")?;
-        session.send_line(r#"trap 'echo ran > "$HOME/hup-ran"' HUP; printf 'close-%s\n' ready"#)?;
+        session.send_line(
+            r#"trap 'echo ran > "$HOME/hup-ran"' HUP; printf 'close-%s\n' ready; false"#,
+        )?;
         session.expect("close-ready")?;
         session.expect("hist> ")?;
 
         session.close_master();
         let status = session.wait_for_exit()?;
-        Ok((status.code(), home.join("hup-ran").exists()))
+        // The kernel may close the read before Bash dispatches the pending HUP.
+        // Check the exit status here and check trap execution in the foreground
+        // and explicit wait cases, where the shell is already blocked.
+        Ok(status.code())
     };
-    let bash = std::env::var_os("BASH_PATH").unwrap_or_else(|| "bash".into());
-    let mut bash = std::process::Command::new(bash);
-    bash.args(["--noprofile", "--norc"]);
     let oracle_home = tempfile::tempdir()?;
-    let expected = close(
-        RawPty::spawn_program(oracle_home.path(), &mut bash)?,
-        oracle_home.path(),
-    )?;
+    let expected = close(RawPty::spawn_bash(oracle_home.path())?)?;
 
     let home = tempfile::tempdir()?;
-    assert_eq!(close(RawPty::spawn(home.path())?, home.path())?, expected);
+    assert_eq!(close(RawPty::spawn(home.path())?)?, expected);
     assert!(read_history_file(home.path()).contains("close-%s"));
+    Ok(())
+}
+
+#[test]
+fn closed_pty_preserves_history_during_a_trapped_wait() -> anyhow::Result<()> {
+    let close = |mut session: RawPty, home: &std::path::Path| -> anyhow::Result<_> {
+        session.expect("hist> ")?;
+        let command = r#"trap 'echo ran > "$HOME/hup-ran"' HUP; sh -c 'sleep 2' & printf 'wait-%s\n' ready; wait %1; echo "$?" > "$HOME/wait-status""#;
+        session.send_line(command)?;
+        session.expect("wait-ready")?;
+        session.close_master();
+        let status = session.wait_for_exit()?;
+        let saved = read_history_file(home);
+        assert!(saved.contains(command), "lost command history: {saved:?}");
+        Ok((
+            status.code(),
+            std::fs::read_to_string(home.join("hup-ran"))?,
+            std::fs::read_to_string(home.join("wait-status"))?,
+        ))
+    };
+    let oracle = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    assert_eq!(
+        close(RawPty::spawn(home.path())?, home.path())?,
+        close(RawPty::spawn_bash(oracle.path())?, oracle.path())?
+    );
+    Ok(())
+}
+
+#[test]
+fn closed_pty_forwards_default_hup_to_the_foreground_group() -> anyhow::Result<()> {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let close = |mut session: RawPty, home: &std::path::Path| -> anyhow::Result<_> {
+        session.expect("hist> ")?;
+        let command = r#"sh -c 'trap "echo received > \"$HOME/child-hup\"; exit" HUP; printf "foreground-%s\n" ready; while [ ! -e "$HOME/release" ]; do sleep .02; done'"#;
+        session.send_line(command)?;
+        session.expect("foreground-ready")?;
+        session.wait_for_foreground_job()?;
+        session.close_master();
+        let status = session.wait_for_exit();
+        std::fs::write(home.join("release"), "")?;
+        let status = status?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !home.join("child-hup").exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let saved = read_history_file(home);
+        assert!(saved.contains(command), "lost command history: {saved:?}");
+        Ok((
+            status
+                .code()
+                .or_else(|| status.signal().map(|signal| 128 + signal)),
+            std::fs::read_to_string(home.join("child-hup"))?,
+        ))
+    };
+    let oracle = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    assert_eq!(
+        close(RawPty::spawn(home.path())?, home.path())?,
+        close(RawPty::spawn_bash(oracle.path())?, oracle.path())?
+    );
     Ok(())
 }
 

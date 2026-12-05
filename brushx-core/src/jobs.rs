@@ -16,6 +16,7 @@ use crate::traps;
 pub(crate) type JobResult = (Job, Result<ExecutionResult, error::Error>);
 
 /// Selects which shell children to wait for.
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub enum WaitFor<'a> {
     /// All asynchronous jobs and the most recent process substitution, if applicable.
@@ -715,8 +716,11 @@ impl Job {
         } else {
             self.wait().await?
         };
-        self.waited = matches!(self.state, JobState::Done);
         Ok((self.wait_id, result.exit_code))
+    }
+
+    pub(crate) const fn mark_waited(&mut self) {
+        self.waited = matches!(self.state, JobState::Done);
     }
 
     /// Waits for the job to complete.
@@ -747,6 +751,7 @@ impl Job {
         &mut self,
         params: &crate::ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
+        let _group = crate::terminal::ForegroundJob::track(self.own_process_group(), params);
         let result = self.wait_observed(Some(params)).await?;
         self.waited = matches!(self.state, JobState::Done);
         Ok(result)

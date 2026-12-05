@@ -253,8 +253,13 @@ impl TrapHandlerConfig {
     }
 
     pub(crate) fn take_foreground_hangup(&self) -> Option<TrapSignal> {
-        let (signal, check) = self.foreground_hangup?;
-        (self.handles(signal) && check()).then_some(signal)
+        let (signal, check) = self.foreground_hangup_checker()?;
+        check().then_some(signal)
+    }
+
+    pub(crate) fn foreground_hangup_checker(&self) -> Option<(TrapSignal, fn() -> bool)> {
+        self.foreground_hangup
+            .filter(|(signal, _)| self.handles(*signal))
     }
 
     /// Registers a handler for a trap signal.

@@ -91,6 +91,10 @@ impl ForegroundInterrupt {
         // pipeline has run the trap, the caller must not deliver it again.
         self.pending.swap(false, Ordering::AcqRel)
     }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for ForegroundInterrupt {

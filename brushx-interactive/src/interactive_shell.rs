@@ -85,6 +85,7 @@ pub struct InteractiveShell<'a, IB: InputBackend, SE: brushx_core::ShellExtensio
     terminal_integration: crate::term_integration::TerminalIntegration,
     /// Terminal-control guard, held for the lifetime of the interactive shell.
     terminal_control: Option<brushx_core::terminal::TerminalControl>,
+    terminated_by_hangup: bool,
     /// Options.
     options: InteractiveOptions,
     extensions: Option<SessionExtensions>,
@@ -153,6 +154,7 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
             input,
             terminal_integration,
             terminal_control,
+            terminated_by_hangup: false,
             options: options.clone(),
             extensions: None,
             command_number: 0,
@@ -192,6 +194,12 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         self
     }
 
+    /// Returns whether the native session ended through the default SIGHUP action.
+    #[doc(hidden)]
+    pub const fn terminated_by_hangup(&self) -> bool {
+        self.terminated_by_hangup
+    }
+
     /// Runs the interactive shell loop, reading commands from standard input and writing
     /// results to standard output and standard error. Continues until the shell
     /// normally exits or until a fatal error occurs.
@@ -199,6 +207,7 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         let mut shell = self.shell.lock().await;
 
         let mut announce_exit = shell.options().interactive;
+        self.terminated_by_hangup = false;
 
         crate::hangup::reset();
         let hangup = crate::hangup::watch(
@@ -255,7 +264,11 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         // when an earlier one failed, and the loop's error is the one reported.
         let ended = shell.end_interactive_session();
 
-        if announce_exit && !self.host_owns_terminal && !crate::hangup::requested() {
+        if announce_exit
+            && !self.host_owns_terminal
+            && !crate::hangup::requested()
+            && !trapped_disconnect
+        {
             let message = if shell.options().login_shell {
                 "logout"
             } else {
@@ -264,20 +277,13 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
             let _ = writeln!(shell.stderr(), "{message}");
         }
 
-        // Run on-exit operations (including an EXIT trap) before saving, so history changes the
-        // trap makes are included. A hangup's terminal may already be gone; that must not skip
-        // the save.
-        let exited = shell.on_exit().await;
-
-        if let Err(e) = shell.save_history() {
-            // N.B. This seems like the sort of thing that's worth being noisy about,
-            // but bash doesn't do that -- and probably for a reason.
-            tracing::debug!("couldn't save history: {e}");
-        }
+        let default_hangup = crate::hangup::requested() && !trapped_disconnect;
+        let exited = Self::save_history_on_exit(&mut shell, default_hangup).await;
 
         // A shell that was hung up exits with 128 + SIGHUP once its history is safe.
-        if crate::hangup::requested() && !trapped_disconnect {
+        if default_hangup {
             shell.set_last_exit_status(129);
+            self.terminated_by_hangup = true;
         } else if interrupted {
             shell.set_last_exit_status(brushx_core::ExecutionExitCode::Interrupted.into());
         }
@@ -297,17 +303,34 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         }
         self.extensions = configured;
 
-        if crate::hangup::requested() {
-            // The terminal may already be gone; a cleanup error must not turn the saved
-            // session into a generic failure. The exit status stays 128 + SIGHUP.
-            if let Err(e) = looped {
-                tracing::debug!("interactive loop error after hangup: {e}");
-            }
-            if let Err(e) = ended {
-                tracing::debug!("couldn't end interactive session after hangup: {e}");
-            }
-            if let Err(e) = exited {
-                tracing::debug!("on-exit error after hangup: {e}");
+        Self::finish_run(
+            looped,
+            ended,
+            exited,
+            default_hangup || trapped_disconnect,
+            interrupted,
+        )
+    }
+
+    fn finish_run(
+        looped: Result<(), ShellError>,
+        ended: Result<(), brushx_core::Error>,
+        exited: Result<(), brushx_core::Error>,
+        hung_up: bool,
+        interrupted: bool,
+    ) -> Result<(), ShellError> {
+        if hung_up {
+            // A revoked terminal can fail several cleanup steps. History
+            // has already been saved, so retain the recorded exit status.
+            for error in [
+                looped,
+                ended.map_err(ShellError::from),
+                exited.map_err(ShellError::from),
+            ]
+            .into_iter()
+            .filter_map(Result::err)
+            {
+                tracing::debug!(%error, "interactive cleanup after hangup");
             }
         } else {
             if !interrupted {
@@ -318,6 +341,29 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         }
 
         Ok(())
+    }
+
+    async fn save_history_on_exit(
+        shell: &mut brushx_core::Shell<SE>,
+        default_hangup: bool,
+    ) -> Result<(), brushx_core::Error> {
+        // On the default HUP path Bash saves history before the EXIT trap.
+        // Keep the existing on-exit order for normal BrushX exits.
+        let exited = if default_hangup {
+            None
+        } else {
+            Some(shell.on_exit().await)
+        };
+
+        if let Err(e) = shell.save_history() {
+            // N.B. This seems like the sort of thing that's worth being noisy about,
+            // but bash doesn't do that -- and probably for a reason.
+            tracing::debug!("couldn't save history: {e}");
+        }
+        match exited {
+            Some(exited) => exited,
+            None => shell.on_exit().await,
+        }
     }
 
     async fn run_input_loop(
@@ -336,10 +382,10 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
             }
 
             let mut outcome = self.run_cycle_with_hangup_watch(hangup).await;
-            if crate::hangup::requested() {
+            if crate::hangup::requested() || crate::hangup::disconnected() {
                 let Some(watch) = hangup else { break Ok(()) };
                 let mut shell = self.shell.lock().await;
-                if !shell.traps().handles(watch.signal) {
+                if crate::hangup::requested() && !shell.traps().handles(watch.signal) {
                     for job in &mut shell.jobs_mut().jobs {
                         if !matches!(job.state, brushx_core::jobs::JobState::Done) {
                             let _ = job.kill(watch.signal);
@@ -348,24 +394,29 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                     break Ok(());
                 }
 
-                if brushx_core::sys::terminal::stdin_terminal_is_connected() {
-                    crate::hangup::reset();
-                    // Run the trap in shell context after any foreground command,
-                    // then resume an editor that returned early for the signal.
+                if crate::hangup::take_foreground_request() {
                     let params = shell.default_exec_params();
                     let result = shell.invoke_trap_handler(watch.signal, &params).await?;
                     if result.is_exit() {
                         shell.set_last_exit_status(result.exit_code.into());
+                        *trapped_disconnect = crate::hangup::disconnected();
                         break Ok(());
                     }
-                    drop(shell);
+                }
+                drop(shell);
+                if crate::hangup::disconnected() {
+                    // The trap was either dispatched at a command/wait boundary
+                    // or above while idle. Terminal EOF still ends the session.
+                    *trapped_disconnect = true;
+                    if matches!(outcome, Ok(Some(InteractiveExecutionResult::Executed(result))) if result.is_exit())
+                    {
+                        break Ok(());
+                    }
+                    outcome = Ok(Some(InteractiveExecutionResult::Eof));
+                } else {
                     if matches!(outcome, Ok(Some(InteractiveExecutionResult::Eof)) | Err(_)) {
                         continue;
                     }
-                } else {
-                    // A disconnected terminal with a HUP handler ends as input EOF.
-                    *trapped_disconnect = true;
-                    outcome = Ok(Some(InteractiveExecutionResult::Eof));
                 }
             }
             let result = match outcome {
@@ -443,8 +494,13 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
             () = watch.shutdown.notified() => Ok(Some(InteractiveExecutionResult::Eof)),
             outcome = self.run_interactively_once() => outcome,
         };
-        if matches!(outcome, Err(ShellError::InputError(_))) {
+        if matches!(outcome, Err(_) | Ok(Some(InteractiveExecutionResult::Eof)))
+            && !crate::hangup::disconnected()
+        {
             crate::hangup::check_disconnect_after_read_error();
+            if crate::hangup::disconnected() {
+                crate::hangup::request();
+            }
         }
         outcome
     }

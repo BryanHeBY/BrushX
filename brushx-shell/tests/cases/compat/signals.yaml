@@ -232,6 +232,13 @@ cases:
       sh -c 'exit 7' | sh -c 'sleep .1; kill -INT "$PPID"; exit 17'
       printf 'after=%s\n' "$?"
 
+  - name: "INT trap preserves the negated pipeline result and its stage statuses"
+    stdin: |
+      set -m
+      trap 'printf "trap=%s stages=%s\n" "$?" "${PIPESTATUS[*]}"' INT
+      ! sh -c 'sleep .1; kill -INT "$PPID"; exit 7'
+      printf 'after=%s stages=%s\n' "$?" "${PIPESTATUS[*]}"
+
   - name: "a numeric exit 130 alone does not invoke an INT trap"
     stdin: |
       trap 'echo unexpected' INT
@@ -749,3 +756,15 @@ cases:
       #expect-prompt
       printf 'status=%s\n' "$?" > resumed.txt; exit 0
       #send:Enter
+
+  - name: "HUP trap preserves the negated pipeline result and stages"
+    stdin: |
+      trap 'printf "trap=%s stages=%s\n" "$?" "${PIPESTATUS[*]}"' HUP
+      ! sh -c 'sleep .1; kill -HUP "$PPID"; exit 7'
+      printf 'after=%s stages=%s\n' "$?" "${PIPESTATUS[*]}"
+
+  - name: "foreground waits respect an ignored HUP"
+    stdin: |
+      trap '' HUP
+      sh -c 'sleep .1; kill -HUP "$PPID"; kill -HUP "$$"; echo survived'
+      echo finished

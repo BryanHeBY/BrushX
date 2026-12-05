@@ -123,6 +123,20 @@ pub(crate) const fn interrupt_trap() -> Option<crate::traps::TrapSignal> {
 
 pub(crate) struct ForegroundInterrupt;
 
+pub(crate) struct ForegroundHangup;
+
+impl ForegroundHangup {
+    #[allow(clippy::unnecessary_wraps, reason = "shares the Unix signature")]
+    pub(crate) const fn watch(_ignore: bool) -> std::io::Result<Option<Self>> {
+        Ok(None)
+    }
+
+    #[allow(clippy::unused_self, reason = "shares the Unix signature")]
+    pub(crate) const fn take(&mut self) -> Option<crate::traps::TrapSignal> {
+        None
+    }
+}
+
 impl ForegroundInterrupt {
     pub(crate) const fn suppress_async_listener() -> bool {
         false
@@ -135,6 +149,11 @@ impl ForegroundInterrupt {
 
     #[allow(clippy::unused_self, reason = "shares the Unix signature")]
     pub(crate) const fn take(&self) -> bool {
+        false
+    }
+
+    #[allow(clippy::unused_self, reason = "shares the Unix signature")]
+    pub(crate) const fn pending(&self) -> bool {
         false
     }
 }
@@ -158,4 +177,10 @@ pub(crate) fn poll_for_stopped_child(
     _pid: sys::process::ProcessId,
 ) -> Result<Option<i32>, error::Error> {
     Ok(None)
+}
+
+/// Finishes a standalone session after a hangup.
+#[doc(hidden)]
+pub fn terminate_by_hangup() -> ! {
+    std::process::exit(129);
 }

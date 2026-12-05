@@ -12,6 +12,7 @@ use std::sync::{
 use brushx_core::traps::{TrapHandlerConfig, TrapSignal};
 
 static HANGUP: LazyLock<Arc<AtomicBool>> = LazyLock::new(|| Arc::new(AtomicBool::new(false)));
+static DISCONNECTED: AtomicBool = AtomicBool::new(false);
 /// Reedline consumes (swaps back to false) the flag it is given; keep a separate record so the
 /// interactive loop still knows the session was hung up.
 #[cfg(any(unix, reedline_backend))]
@@ -25,6 +26,11 @@ pub(crate) fn signal() -> Arc<AtomicBool> {
 
 /// Clears a previously recorded hangup. Called when an interactive session starts.
 pub(crate) fn reset() {
+    DISCONNECTED.store(false, Ordering::Release);
+    clear_request();
+}
+
+fn clear_request() {
     HANGUP.store(false, Ordering::SeqCst);
     #[cfg(any(unix, reedline_backend))]
     BREAK.store(false, Ordering::SeqCst);
@@ -36,16 +42,17 @@ pub(crate) fn requested() -> bool {
 }
 
 pub(crate) fn take_foreground_request() -> bool {
-    // A closed terminal must go through the input loop's hangup cleanup.
-    if !requested()
-        || !brushx_core::sys::terminal::stdin_terminal_is_connected()
-        || !HANGUP.swap(false, Ordering::AcqRel)
-    {
+    if !HANGUP.swap(false, Ordering::AcqRel) {
         return false;
     }
+    check_disconnect_after_read_error();
     #[cfg(any(unix, reedline_backend))]
     BREAK.store(false, Ordering::Release);
     true
+}
+
+pub(crate) fn disconnected() -> bool {
+    DISCONNECTED.load(Ordering::Acquire)
 }
 
 /// Records that a hangup was requested.
@@ -56,8 +63,8 @@ pub(crate) fn request() {
 }
 
 pub(crate) fn check_disconnect_after_read_error() {
-    if !requested() && !brushx_core::sys::terminal::stdin_terminal_is_connected() {
-        request();
+    if !brushx_core::sys::terminal::stdin_terminal_is_connected() {
+        DISCONNECTED.store(true, Ordering::Release);
     }
 }
 
@@ -148,10 +155,11 @@ fn signal_foreground_job(signal: TrapSignal) {
     use brushx_core::sys::{signal::kill_process, terminal};
 
     if let (Some(foreground), Some(shell_group)) = (
-        terminal::get_foreground_pid(),
+        terminal::get_foreground_pid()
+            .filter(|&group| group > 0)
+            .or_else(brushx_core::terminal::foreground_job_group),
         terminal::get_process_group_id(),
-    ) && foreground > 0
-        && foreground != shell_group
+    ) && foreground != shell_group
     {
         // Negative PIDs address process groups. Never signal the shell's group here.
         let _ = kill_process(-foreground, signal);
