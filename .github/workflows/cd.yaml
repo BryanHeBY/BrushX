@@ -13,14 +13,15 @@
 #
 
 name: CD # Continuous Deployment
-run-name: CD${{ github.event_name == 'release' && ' (release)' || github.event_name == 'push' && ' (main build)' || ' (dry run)' }}
+run-name: CD${{ inputs.stage_release && ' (release draft)' || github.event_name == 'push' && ' (main build)' || ' (dry run)' }}
 
 on:
-  release:
-    types: [published]
-
-  # Manual triggers don't actually publish but dry-run the builds.
-  workflow_dispatch: null
+  workflow_dispatch:
+    inputs:
+      stage_release:
+        description: Build and attach verified assets to a draft for the selected release tag
+        type: boolean
+        default: false
 
   # Run on PR in dry-run mode to make sure this workflow is still generally
   # working.
@@ -56,11 +57,10 @@ jobs:
     name: "Generate and upload documentation"
 
     permissions:
-      contents: write
+      contents: read
       id-token: write
       attestations: write
 
-    if: github.event_name != 'release' || (github.repository == 'BryanHeBY/BrushX' && startsWith(github.event.release.tag_name, 'brushx-shell-v'))
     runs-on: ubuntu-26.04
     timeout-minutes: 30
 
@@ -77,25 +77,13 @@ jobs:
       - name: "Generate documentation distribution"
         run: cargo xtask gen docs dist --out brushx-docs.tar.gz
 
-      - name: "Upload documentation to release"
-        if: github.event_name == 'release'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          gh release upload "${GITHUB_RELEASE_TAG}" \
-            brushx-docs.tar.gz \
-            brushx-docs.tar.gz.sha256 \
-            brushx-docs.tar.gz.sha512
-
       - name: "Generate artifact attestation"
-        if: github.event_name == 'release'
+        if: (inputs.stage_release && startsWith(github.ref, 'refs/tags/brushx-shell-v'))
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "brushx-docs.tar.gz*"
 
-      - name: "Upload documentation artifact (dry-run)"
-        if: github.event_name != 'release'
+      - name: "Upload documentation artifact"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: brushx-docs
@@ -108,11 +96,10 @@ jobs:
     name: ${{ matrix.build.target }}
 
     permissions:
-      contents: write
+      contents: read
       id-token: write
       attestations: write
 
-    if: github.event_name != 'release' || (github.repository == 'BryanHeBY/BrushX' && startsWith(github.event.release.tag_name, 'brushx-shell-v'))
     runs-on: ${{ matrix.build.os }}
     strategy:
       # Run all jobs to completion regardless of errors. This is useful because sometimes
@@ -196,7 +183,7 @@ jobs:
         if: endsWith(matrix.build.target, 'windows-msvc')
         run: echo "RUSTFLAGS=${RUSTFLAGS} -C target-feature=+crt-static" >> "${GITHUB_ENV}"
 
-      - name: "Build and upload binaries to release"
+      - name: "Build and package binaries"
         uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1.30.2
         id: upload-release
         env:
@@ -205,7 +192,7 @@ jobs:
           # cross only forwards environment variables it's told about into its build container.
           CROSS_BUILD_ENV_PASSTHROUGH: BRUSHX_VERSION_SUFFIX
         with:
-          dry-run: ${{ github.event_name != 'release' }}
+          dry-run: true
           bin: brushx
           locked: true
           target: ${{ matrix.build.target }}
@@ -217,17 +204,66 @@ jobs:
 
       - name: "Generate artifact attestation"
         # Canary builds (pushes to `main`) are attested too, for `install.sh --canary` to verify.
-        if: github.event_name == 'release' || (github.event_name == 'push' && github.repository == 'BryanHeBY/BrushX' && vars.BRUSHX_PUBLISH_CANARY == 'true')
+        if: (inputs.stage_release && startsWith(github.ref, 'refs/tags/brushx-shell-v')) || (github.event_name == 'push' && github.repository == 'BryanHeBY/BrushX' && vars.BRUSHX_PUBLISH_CANARY == 'true')
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "${{ steps.upload-release.outputs.archive }}.*"
 
-      - name: "Upload artifacts (dry-run)"
-        if: github.event_name != 'release'
+      - name: "Upload packaged binaries"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: brushx-${{ matrix.build.target }}
           path: "${{ steps.upload-release.outputs.archive }}.*"
+
+  stage-release:
+    name: "Verify and assemble release draft"
+    needs: [upload-docs, upload-assets]
+    if: inputs.stage_release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    permissions:
+      actions: read
+      attestations: read
+      contents: write
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.ref_name }}
+
+    steps:
+      - name: "Check out the release tag"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Verify tag, versions, and CI"
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == BryanHeBY/BrushX && "$GITHUB_REF_TYPE" == tag ]]
+          [[ "$RELEASE_TAG" =~ ^brushx-shell-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          for package in brushx-shell brushx; do
+            version=$(cargo pkgid --locked -p "$package")
+            [[ "$RELEASE_TAG" == "brushx-shell-v${version##*[#@]}" ]]
+          done
+          for workflow in ci.yaml install-script.yaml; do
+            count=$(gh run list --workflow "$workflow" --branch main --commit "$GITHUB_SHA" \
+              --status success --json databaseId --jq 'length')
+            if [[ "$count" == 0 ]]; then
+              echo "::error::No successful $workflow run for $GITHUB_SHA on main"
+              exit 1
+            fi
+          done
+
+      - name: "Collect release assets"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: brushx-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: "Verify archives and save the draft"
+        run: scripts/release/stage-assets.sh "$RELEASE_TAG" release-assets
 
   # Publishes builds of `main` to ghcr.io/bryanheby/brushx-canary, where `install.sh --canary` finds
   # them. Each target's archive is pushed as a single-file OCI artifact tagged `<target>-<commit>`

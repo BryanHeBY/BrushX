@@ -2,7 +2,8 @@
 
 The installer runs under sh and Bash against local fixtures for release and
 canary downloads. Once both channels are published, set
-BRUSHX_TEST_INSTALL_LIVE=1 and GH_TOKEN to also verify their real attestations.
+GH_TOKEN and either BRUSHX_TEST_INSTALL_LIVE_RELEASE=1 or
+BRUSHX_TEST_INSTALL_LIVE_CANARY=1 to verify the matching real attestation.
 
 Usage: python3 -m pytest scripts/install/tests
 """
@@ -31,7 +32,8 @@ REGISTRY = f"https://ghcr.io/v2/{CANARY}"
 VERSION = "0.1.0"
 LATEST_VERSION = "0.1.1"
 CANARY_COMMIT = "0123456789abcdef0123456789abcdef01234567"
-LIVE_TESTS = os.environ.get("BRUSHX_TEST_INSTALL_LIVE") == "1"
+LIVE_RELEASE = os.environ.get("BRUSHX_TEST_INSTALL_LIVE_RELEASE") == "1"
+LIVE_CANARY = os.environ.get("BRUSHX_TEST_INSTALL_LIVE_CANARY") == "1"
 
 # Shim name -> (tool it replaces, Bash body). $REAL_CURL and $REAL_TAR run the
 # tools that would otherwise be found on PATH.
@@ -295,7 +297,7 @@ def test_minimum_glibc_selects_gnu_build(install, tmp_path):
 @pytest.mark.skipif(not GH_INSTALLED, reason="gh is not installed")
 # CI always provides GH_TOKEN, so never skip there: a missing token should fail, not skip.
 @pytest.mark.skipif(not os.environ.get("GH_TOKEN") and not os.environ.get("CI"), reason="GH_TOKEN is not set")
-@pytest.mark.skipif(not LIVE_TESTS, reason="live installer checks are opt-in")
+@pytest.mark.skipif(not LIVE_RELEASE, reason="live release checks are opt-in")
 def test_verifies_real_attestation(install, tmp_path):
     result = install("--dir", tmp_path, "--require-attestation", live=True)
     assert_succeeded(result)
@@ -372,7 +374,7 @@ def test_latest_and_pinned_canary(install, tmp_path):
 
 @pytest.mark.skipif(not GH_INSTALLED, reason="gh is not installed")
 @pytest.mark.skipif(not os.environ.get("GH_TOKEN") and not os.environ.get("CI"), reason="GH_TOKEN is not set")
-@pytest.mark.skipif(not LIVE_TESTS, reason="live installer checks are opt-in")
+@pytest.mark.skipif(not LIVE_CANARY, reason="live canary checks are opt-in")
 def test_verifies_real_canary_attestation(install, tmp_path):
     result = install("--canary", "--dir", tmp_path, "--require-attestation", live=True)
     assert_succeeded(result)

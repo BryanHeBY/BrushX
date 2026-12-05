@@ -1,0 +1,66 @@
+name: "Publish crates"
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload versions that are missing from crates.io
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: brushx-crates-io
+  cancel-in-progress: false
+
+jobs:
+  registry:
+    name: "Check crates.io versions"
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      needs_publish: ${{ steps.registry.outputs.needs_publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Verify release tag and CI"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == BryanHeBY/BrushX && "$GITHUB_REF_TYPE" == tag ]]
+          count=$(gh run list --workflow ci.yaml --branch main --commit "$GITHUB_SHA" \
+            --status success --json databaseId --jq 'length')
+          [[ "$count" != 0 ]] || { echo "::error::No successful CI for $GITHUB_SHA"; exit 1; }
+
+      - name: "Check index without publishing"
+        id: registry
+        run: scripts/release/publish-crates.sh "$GITHUB_REF_NAME" --check
+
+  publish:
+    name: "Publish pending versions"
+    needs: registry
+    if: inputs.publish && needs.registry.outputs.needs_publish == 'true'
+    runs-on: ubuntu-26.04
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Exchange GitHub identity for a crates.io token"
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: "Publish in dependency order"
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: scripts/release/publish-crates.sh "$GITHUB_REF_NAME" --trusted

@@ -317,12 +317,19 @@ fn gen_docs_dist(sh: &Shell, args: &GenerateDistArgs, verbose: bool) -> Result<(
 
     eprintln!("Created: {}", output_path.display());
 
-    // Generate checksums
+    // Record a filename relative to the checksum so both can be downloaded
+    // and checked outside the build runner.
     drop(dir_guard);
+
+    let archive_dir = output_path.parent().context("Missing archive directory")?;
+    let archive_name = output_path
+        .file_name()
+        .context("Missing archive filename")?;
+    let _archive_dir = sh.push_dir(archive_dir);
 
     if args.sha256 {
         let checksum_path = format!("{}.sha256", output_path.display());
-        let checksum = cmd!(sh, "sha256sum {output_path_str}")
+        let checksum = cmd!(sh, "sha256sum -- {archive_name}")
             .read()
             .context("Failed to generate SHA-256 checksum")?;
         std::fs::write(&checksum_path, format!("{checksum}\n"))?;
@@ -333,7 +340,7 @@ fn gen_docs_dist(sh: &Shell, args: &GenerateDistArgs, verbose: bool) -> Result<(
 
     if args.sha512 {
         let checksum_path = format!("{}.sha512", output_path.display());
-        let checksum = cmd!(sh, "sha512sum {output_path_str}")
+        let checksum = cmd!(sh, "sha512sum -- {archive_name}")
             .read()
             .context("Failed to generate SHA-512 checksum")?;
         std::fs::write(&checksum_path, format!("{checksum}\n"))?;

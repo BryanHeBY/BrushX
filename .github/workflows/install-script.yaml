@@ -15,8 +15,12 @@ on:
     - cron: "0 6 * * 1"
   workflow_dispatch:
     inputs:
-      live:
-        description: Also verify published release and canary builds
+      live_release:
+        description: Verify the published stable release
+        type: boolean
+        default: false
+      live_canary:
+        description: Verify the newest published canary
         type: boolean
         default: false
 
@@ -80,5 +84,6 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          BRUSHX_TEST_INSTALL_LIVE: ${{ (inputs.live || github.event_name == 'schedule') && '1' || '0' }}
+          BRUSHX_TEST_INSTALL_LIVE_RELEASE: ${{ (inputs.live_release || github.event_name == 'schedule') && '1' || '0' }}
+          BRUSHX_TEST_INSTALL_LIVE_CANARY: ${{ (inputs.live_canary || (github.event_name == 'schedule' && vars.BRUSHX_PUBLISH_CANARY == 'true')) && '1' || '0' }}
         run: uvx 'pytest==8.*' -p no:cacheprovider -v scripts/install/tests
