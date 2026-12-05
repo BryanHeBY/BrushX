@@ -164,22 +164,25 @@ impl WaitSignals {
                     std::future::pending().await
                 }
             } => signal,
-            signal = async {
-                if trapped.is_empty() && !synchronous_interrupt {
-                    return std::future::pending().await;
-                }
-                loop {
-                    if let Some(signal) = pending_interrupt(synchronous_interrupt, trapped) {
-                        return signal;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            } => signal,
+            signal = poll_trap_signal(!trapped.is_empty() || synchronous_interrupt,
+                || pending_interrupt(synchronous_interrupt, trapped)) => signal,
         }
     }
 
     pub(crate) fn pending_trap(&mut self) -> Option<i32> {
         pending_interrupt(self.synchronous_interrupt, &mut self.trapped)
+    }
+}
+
+pub(crate) async fn poll_trap_signal(enabled: bool, mut check: impl FnMut() -> Option<i32>) -> i32 {
+    if !enabled {
+        return std::future::pending().await;
+    }
+    loop {
+        if let Some(signal) = check() {
+            return signal;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 

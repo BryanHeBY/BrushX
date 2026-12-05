@@ -332,17 +332,7 @@ async fn wait_or_signal(
 ) -> Result<ControlFlow<i32, WaitOutcome>, error::Error> {
     let frontend = frontend.filter(|(signal, _)| !handlers.contains(&(*signal, true)));
     let check_frontend = || frontend.and_then(|(signal, check)| check().then_some(signal));
-    let frontend_signal = async {
-        if frontend.is_some() {
-            loop {
-                if let Some(signal) = check_frontend() {
-                    return signal;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        }
-        std::future::pending::<i32>().await
-    };
+    let frontend_signal = sys::signal::poll_trap_signal(frontend.is_some(), check_frontend);
     tokio::pin!(frontend_signal);
     tokio::pin!(wait);
     loop {

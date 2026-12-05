@@ -161,7 +161,7 @@ pub use tokio::signal::ctrl_c as await_ctrl_c;
 
 mod wait;
 pub(crate) use wait::ForegroundHangup;
-pub(crate) use wait::WaitSignals;
+pub(crate) use wait::{WaitSignals, poll_trap_signal};
 
 /// Installs the default Bash-compatible SIGTERM behavior for a standalone interactive shell.
 #[doc(hidden)]

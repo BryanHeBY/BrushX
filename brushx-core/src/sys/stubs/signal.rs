@@ -19,6 +19,10 @@ impl Signal {
     }
 
     /// Creates a `Signal` from a string representation.
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "preserves the platform signal API"
+    )]
     pub fn from_str(s: &str) -> Result<Self, error::Error> {
         Err(error::ErrorKind::InvalidSignal(s.into()).into())
     }
@@ -95,6 +99,10 @@ pub(crate) fn child_state_listener() -> std::io::Result<ChildStateListener> {
 }
 
 pub(crate) struct WaitSignals(bool);
+
+pub(crate) async fn poll_trap_signal(_enabled: bool, _check: impl FnMut() -> Option<i32>) -> i32 {
+    std::future::pending().await
+}
 
 impl WaitSignals {
     #[allow(clippy::unnecessary_wraps, reason = "same interface as Unix")]

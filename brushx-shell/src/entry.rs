@@ -832,27 +832,29 @@ pub(crate) fn get_event_config() -> Arc<tokio::sync::Mutex<Option<events::TraceE
     TRACE_EVENT_CONFIG.clone()
 }
 
+#[cfg(any(unix, windows))]
 fn try_reset_terminal_to_defaults() -> Result<(), std::io::Error> {
-    #[cfg(any(unix, windows))]
-    {
-        // Reset the console.
-        let exec_result = crossterm::execute!(
-            std::io::stdout(),
-            crossterm::terminal::LeaveAlternateScreen,
-            crossterm::terminal::EnableLineWrap,
-            crossterm::style::ResetColor,
-            crossterm::event::DisableMouseCapture,
-            crossterm::event::DisableBracketedPaste,
-            crossterm::cursor::Show,
-            crossterm::cursor::MoveToNextLine(1),
-        );
+    let exec_result = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::terminal::LeaveAlternateScreen,
+        crossterm::terminal::EnableLineWrap,
+        crossterm::style::ResetColor,
+        crossterm::event::DisableMouseCapture,
+        crossterm::event::DisableBracketedPaste,
+        crossterm::cursor::Show,
+        crossterm::cursor::MoveToNextLine(1),
+    );
+    let raw_result = crossterm::terminal::disable_raw_mode();
+    exec_result?;
+    raw_result
+}
 
-        let raw_result = crossterm::terminal::disable_raw_mode();
-
-        exec_result?;
-        raw_result?;
-    }
-
+#[cfg(not(any(unix, windows)))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "shares the native terminal reset interface"
+)]
+const fn try_reset_terminal_to_defaults() -> Result<(), std::io::Error> {
     Ok(())
 }
 

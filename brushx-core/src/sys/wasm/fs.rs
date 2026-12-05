@@ -70,7 +70,7 @@ pub fn split_paths<T: AsRef<std::ffi::OsStr> + ?Sized>(
 pub struct HistoryFileLock(std::fs::File);
 
 /// Takes an exclusive advisory lock on `file` if the platform supports one.
-pub fn lock_history_file(file: std::fs::File) -> std::io::Result<HistoryFileLock> {
+pub const fn lock_history_file(file: std::fs::File) -> std::io::Result<HistoryFileLock> {
     Ok(HistoryFileLock(file))
 }
 
@@ -89,7 +89,7 @@ pub fn replace_file(temp: &std::path::Path, target: &std::path::Path) -> std::io
 }
 
 /// Preserves a file's group across an atomic replacement where the platform has POSIX groups.
-pub fn set_file_group(_file: &std::fs::File, _gid: u32) -> std::io::Result<()> {
+pub const fn set_file_group(_file: &std::fs::File, _gid: u32) -> std::io::Result<()> {
     Ok(())
 }
 
