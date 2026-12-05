@@ -2,7 +2,7 @@
 
 The `brushx-reedline` package is the in-tree editor fork used by BrushX. Its
 Rust library crate is named `reedline`. See [upstream provenance](UPSTREAM.md)
-and the [BrushX build guide](../docs/how-to/build.md) for maintenance details.
+and the [BrushX build guide](https://github.com/BryanHeBY/BrushX/blob/main/docs/how-to/build.md) for maintenance details.
 
 The upstream Reedline project and its resources are described below.
 
@@ -51,7 +51,7 @@ Roadmap:
 ## Getting started
 
 ```sh
-cargo add --path /path/to/BrushX/brushx-reedline --rename reedline
+cargo add brushx-reedline --rename reedline
 ```
 
 ```rust,no_run
@@ -73,7 +73,8 @@ loop {
 ```
 
 - [`examples/`](./examples): one runnable program per feature. Start with `cargo run --example demo`.
-- [docs.rs/reedline](https://docs.rs/reedline): the API documentation.
+- [BrushX Reedline API source](https://github.com/BryanHeBY/BrushX/blob/main/brushx-reedline/src/lib.rs)
+- [Upstream Reedline API](https://docs.rs/reedline/) for the original project.
 - [KEYBINDINGS.md](./KEYBINDINGS.md): the default keybindings.
 
 ## Crate features

@@ -8,9 +8,19 @@ BrushX changes are recorded here. Earlier releases listed below belong to
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-06
+
 - Split the project into independent BrushX command, package, and configuration
   namespaces. See [Moving from Brush to BrushX](docs/how-to/migrate-from-brush.md).
-- Start the independent BrushX release series at `0.1.0`.
+- Provide an interactive shell with syntax highlighting, inline suggestions,
+  programmable completion, and a configurable prompt.
+- Expose opt-in Rust hosting APIs for editor state, prompt providers, completion,
+  and command lifecycle events.
+- Improve Bash compatibility around startup options, history sharing, foreground
+  jobs, signals, and pipeline exit statuses.
+- Publish Linux, macOS, and Windows archives with checksums and build attestations.
+- For Rust integrations moving from Brush, see the [core migration](brushx-core/migrations/0.1.0.md)
+  and the [parser migration](brushx-parser/migrations/0.1.0.md).
 
 ## [0.5.0] - 2026-11-24
 
@@ -1388,7 +1398,7 @@ BrushX changes are recorded here. Earlier releases listed below belong to
 - Update dependencies
 - Adjust clippy warnings
 
-## [0.1.0] - 2024-06-11
+## Brush 0.1.0 - 2024-06-11
 
 ### Build
 
