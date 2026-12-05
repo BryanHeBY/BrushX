@@ -88,7 +88,8 @@ fn bare_option_flags_list_settings_without_running_stdin() -> anyhow::Result<()>
         ("+O", "shopt -u nullglob"),
     ] {
         let output = Command::new(assert_cmd::cargo::cargo_bin!("brushx"))
-            .args(["--no-config", flag])
+            .env_remove("BASH_ENV")
+            .args(["--no-config", "--noprofile", "--norc", flag])
             .stdin(Stdio::null())
             .output()?;
         assert!(output.status.success(), "{output:?}");

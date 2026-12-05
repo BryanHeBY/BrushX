@@ -60,7 +60,8 @@ impl MinimalInputBackend {
         continuation: Option<&str>,
     ) -> Result<ReadResult, ShellError> {
         let stdin = std::io::stdin();
-        let prompt = stdin.is_terminal().then_some(&prompt);
+        let at_terminal = stdin.is_terminal();
+        let prompt = at_terminal.then_some(&prompt);
 
         Self::read_program_from_with_wait(
             shell_ref,
@@ -74,6 +75,11 @@ impl MinimalInputBackend {
                 loop {
                     if crate::hangup::requested() {
                         return false;
+                    }
+                    // Only a terminal read needs to wake for the hangup watch.
+                    // Read redirected stdin directly, including /dev/null on macOS.
+                    if !at_terminal {
+                        return true;
                     }
                     match brushx_core::sys::poll::poll_for_input(
                         &brushx_core::openfiles::OpenFile::from(std::io::stdin()),
