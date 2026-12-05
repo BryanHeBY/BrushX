@@ -1089,11 +1089,16 @@ set enable-meta-key on
             shell.prompt()?;
 
             shell.command("bind 'set echo-control-characters on'")?;
+            // A freshly printed prompt can precede Readline's next input read.
+            shell.session.send("draft")?;
+            shell.expect("draft")?;
             shell.session.send("\x03")?;
             shell.expect("^C")?;
             shell.prompt()?;
 
             shell.command("bind 'set echo-control-characters off'")?;
+            shell.session.send("draft")?;
+            shell.expect("draft")?;
             shell.session.send("\x03")?;
             let output = shell.capture(PROMPT)?;
             assert!(!output.contains("^C"));

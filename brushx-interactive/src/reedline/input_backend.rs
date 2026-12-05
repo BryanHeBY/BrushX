@@ -585,6 +585,13 @@ fn read_editor(
     reedline.read_line(prompt)
 }
 
+#[cfg_attr(
+    not(feature = "hosted-session"),
+    allow(
+        clippy::elidable_lifetime_names,
+        reason = "ties both inputs together with hosted sessions"
+    )
+)]
 fn editor_frame_analyzer<'a, SE: brushx_core::ShellExtensions>(
     shell: &'a crate::ShellRef<SE>,
     #[cfg(feature = "hosted-session")] syntax: Option<&'a crate::highlighting::RoundSyntax>,
