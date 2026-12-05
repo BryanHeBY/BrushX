@@ -667,6 +667,8 @@ cases:
       #expect-prompt
       #send:Ctrl+D
 
+  # Wait for the resumed stage to acknowledge SIGCONT. The command line printed
+  # by fg can arrive before the job has regained the foreground terminal.
   - name: "A self-stopped foreground command preserves PIPESTATUS"
     pty: true
     timeout_in_seconds: 8
@@ -676,7 +678,7 @@ cases:
       false | true
       #send:Enter
       #expect-prompt
-      sh -c 'kill -STOP "$$"; exec sleep 30'
+      sh -c 'trap "printf \"stage-%s\n\" resumed >&2" CONT; kill -STOP "$$"; while :; do sleep 0.05; done'
       #send:Enter
       #expect:Stopped
       #expect-prompt
@@ -685,7 +687,7 @@ cases:
       #expect-prompt
       fg
       #send:Enter
-      #expect:exec sleep 30
+      #expect:stage-resumed
       #send:Ctrl+C
       #expect-prompt
       exit 0
@@ -729,7 +731,7 @@ cases:
       set -o pipefail
       #send:Enter
       #expect-prompt
-      sh -c 'printf "stage-%s\n" ready >&2; exec sleep 30' | true
+      sh -c 'trap "printf \"stage-%s\n\" resumed >&2" CONT; printf "stage-%s\n" ready >&2; while :; do sleep 0.05; done' | true
       #send:Enter
       #expect:stage-ready
       #send:Ctrl+Z
@@ -740,7 +742,7 @@ cases:
       #expect-prompt
       fg
       #send:Enter
-      #expect:exec sleep 30
+      #expect:stage-resumed
       #send:Ctrl+C
       #expect-prompt
       printf 'status=%s\n' "$?" > resumed.txt; exit 0
