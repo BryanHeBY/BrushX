@@ -39,14 +39,13 @@ nu-ansi-term = { version = "0.50.3", optional = true }
 radix_trie = "0.3.0"
 strip-ansi-escapes = "0.2.1"
 thiserror = "2.0.18"
-tokio = { version = "1.52.3", features = ["rt", "sync"] }
+tokio = { version = "1.52.3", features = ["macros", "rt", "sync"] }
 tracing = "0.1.44"
 unicode-width = { version = "0.2.2", optional = true }
 
 # reedline builds only for these targets; see `build.rs`.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.183"
-tokio = { version = "1.52.3", features = ["signal"] }
+signal-hook = "0.3.18"
 
 [target.'cfg(any(unix, windows))'.dependencies]
 crossterm = { version = "0.29.0", optional = true, default-features = false, features = ["events"] }

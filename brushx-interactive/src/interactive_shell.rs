@@ -82,7 +82,7 @@ pub struct InteractiveShell<'a, IB: InputBackend, SE: brushx_core::ShellExtensio
     /// Terminal integration utility; inert if integration is off or unsupported.
     terminal_integration: crate::term_integration::TerminalIntegration,
     /// Terminal-control guard, held for the lifetime of the interactive shell.
-    _terminal_control: Option<brushx_core::terminal::TerminalControl>,
+    terminal_control: Option<brushx_core::terminal::TerminalControl>,
     /// Options.
     options: InteractiveOptions,
     extensions: Option<SessionExtensions>,
@@ -150,7 +150,7 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
             shell: shell.clone(),
             input,
             terminal_integration,
-            _terminal_control: terminal_control,
+            terminal_control,
             options: options.clone(),
             extensions: None,
             command_number: 0,
@@ -190,35 +190,6 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         self
     }
 
-    /// Watches for SIGHUP and records it for the input backends. Only the recorded flag is set
-    /// from the signal path; the loop saves history and runs the normal end-of-session path.
-    #[cfg(unix)]
-    fn watch_for_hangup() -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async {
-            let Ok(mut signal) =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-            else {
-                return;
-            };
-            while signal.recv().await.is_some() {
-                crate::hangup::request();
-
-                // A foreground program is not in this process, so the signal driver did not
-                // deliver the hangup to it. Forward it, as a shell does for its jobs, so the
-                // shell can stop waiting and reach its history save.
-                if let (Some(foreground), Some(shell_group)) = (
-                    brushx_core::sys::terminal::get_foreground_pid(),
-                    brushx_core::sys::terminal::get_process_group_id(),
-                ) && foreground != shell_group
-                {
-                    // SAFETY: `killpg` takes a process group id; both ids came from the kernel.
-                    // A stale group makes it a no-op error, which is fine.
-                    let _ = unsafe { libc::killpg(foreground, libc::SIGHUP) };
-                }
-            }
-        })
-    }
-
     /// Runs the interactive shell loop, reading commands from standard input and writing
     /// results to standard output and standard error. Continues until the shell
     /// normally exits or until a fatal error occurs.
@@ -226,6 +197,12 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         let mut shell = self.shell.lock().await;
 
         let mut announce_exit = shell.options().interactive;
+
+        crate::hangup::reset();
+        let hangup = crate::hangup::watch(
+            announce_exit && self.terminal_control.is_some(),
+            shell.traps_mut(),
+        )?;
 
         shell.start_interactive_session()?;
         let previous_stdio = self.session_io.as_ref().map(|io| {
@@ -252,14 +229,9 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         }
         let configured = std::mem::replace(&mut self.extensions, extensions);
 
-        crate::hangup::reset();
-        #[cfg(unix)]
-        let hangup_watcher = (!self.host_owns_terminal && std::io::stdin().is_terminal())
-            .then(Self::watch_for_hangup);
-        #[cfg(not(unix))]
-        let hangup_watcher: Option<()> = None;
-
-        let looped = self.run_input_loop(&mut announce_exit).await;
+        let looped = self
+            .run_input_loop(&mut announce_exit, hangup.as_ref())
+            .await;
         let interrupted =
             matches!(&looped, Err(ShellError::ShellError(err)) if err.is_interrupted());
 
@@ -311,13 +283,6 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         }
         self.extensions = configured;
 
-        #[cfg(unix)]
-        if let Some(watcher) = hangup_watcher {
-            watcher.abort();
-        }
-        #[cfg(not(unix))]
-        let _ = hangup_watcher;
-
         if crate::hangup::requested() {
             // The terminal may already be gone; a cleanup error must not turn the saved
             // session into a generic failure. The exit status stays 128 + SIGHUP.
@@ -341,7 +306,11 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         Ok(())
     }
 
-    async fn run_input_loop(&mut self, announce_exit: &mut bool) -> Result<(), ShellError> {
+    async fn run_input_loop(
+        &mut self,
+        announce_exit: &mut bool,
+        hangup: Option<&crate::hangup::Watch>,
+    ) -> Result<(), ShellError> {
         loop {
             // Share mode: bring in what other sessions have appended before drawing a prompt.
             if self.options.history_share {
@@ -351,12 +320,49 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 }
             }
 
-            let result = match self.run_interactively_once().await {
+            let mut outcome = if let Some(watch) = hangup {
+                tokio::select! {
+                    biased;
+                    () = watch.shutdown.notified() => Ok(Some(InteractiveExecutionResult::Eof)),
+                    outcome = self.run_interactively_once() => outcome,
+                }
+            } else {
+                self.run_interactively_once().await
+            };
+            if crate::hangup::requested() {
+                let Some(watch) = hangup else { break Ok(()) };
+                let mut shell = self.shell.lock().await;
+                if !shell.traps().handles(watch.signal) {
+                    for job in &mut shell.jobs_mut().jobs {
+                        if !matches!(job.state, brushx_core::jobs::JobState::Done) {
+                            let _ = job.kill(watch.signal);
+                        }
+                    }
+                    break Ok(());
+                }
+
+                crate::hangup::reset();
+                if std::io::stdin().is_terminal() {
+                    // Run the trap in shell context after any foreground command,
+                    // then resume an editor that returned early for the signal.
+                    let params = shell.default_exec_params();
+                    let result = shell.invoke_trap_handler(watch.signal, &params).await?;
+                    if result.is_exit() {
+                        shell.set_last_exit_status(result.exit_code.into());
+                        break Ok(());
+                    }
+                    drop(shell);
+                    if matches!(outcome, Ok(Some(InteractiveExecutionResult::Eof)) | Err(_)) {
+                        continue;
+                    }
+                } else {
+                    // A disconnected terminal with a HUP handler ends as input EOF.
+                    outcome = Ok(Some(InteractiveExecutionResult::Eof));
+                }
+            }
+            let result = match outcome {
                 Ok(Some(result)) => result,
                 Ok(None) => continue,
-                // A backend interrupted by the hangup reports the interruption as an error;
-                // the session still ends normally so history is saved and traps can run.
-                Err(_err) if crate::hangup::requested() => break Ok(()),
                 Err(err) => break Err(err),
             };
             match result {

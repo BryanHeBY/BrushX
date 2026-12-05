@@ -922,6 +922,68 @@ fn hangup_stops_foreground_job_and_saves_history() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn hangup_saves_history_when_the_foreground_job_ignores_it() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let config = exit_only_history_config(home.path())?;
+    let mut session = start_history_session(Some("minimal"), Some(&config), home.path())?;
+    let command = r#"sh -c 'trap "" HUP; echo "$$" > "$HOME/foreground-pid"; printf "child-%s\n" ready; exec sleep 30'"#;
+    let outcome = (|| -> anyhow::Result<()> {
+        session.expect_prompt()?;
+        session.send_line(command)?;
+        session.expect("child-ready")?;
+        session
+            .get_session_mut()
+            .get_process_mut()
+            .kill(Signal::SIGHUP)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match session.get_session().get_process().status()? {
+                WaitStatus::Exited(_, 129) => break,
+                WaitStatus::StillAlive if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                status => anyhow::bail!("shell did not exit on SIGHUP: {status:?}"),
+            }
+        }
+        assert!(read_history_file(home.path()).contains(command));
+        Ok(())
+    })();
+    // This process deliberately ignores HUP and otherwise outlives the shell.
+    if let Ok(pid) = std::fs::read_to_string(home.path().join("foreground-pid"))
+        && let Ok(pid) = pid.trim().parse::<i32>()
+    {
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::SIGKILL);
+    }
+    outcome
+}
+
+#[test]
+fn hangup_trap_waits_for_foreground_and_resumes_input() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut session = start_history_session(Some("minimal"), None, home.path())?;
+    session.expect_prompt()?;
+    // Install the trap within the same submission that starts the program.
+    session.send_line(r#"trap 'printf "trap-%s\n" ran' HUP; sh -c 'printf "child-%s\n" ready; read -r line; printf "child-%s\n" "$line"'"#)?;
+    session.expect("child-ready")?;
+    session
+        .get_session_mut()
+        .get_process_mut()
+        .kill(Signal::SIGHUP)?;
+    session.send_line("finished")?;
+    session.expect("child-finished")?;
+    session.expect("trap-ran")?;
+    session.expect_prompt()?;
+    session
+        .get_session_mut()
+        .get_process_mut()
+        .kill(Signal::SIGHUP)?;
+    session.expect("trap-ran")?;
+    session.expect_prompt()?;
+    session.exit()?;
+    Ok(())
+}
+
 /// The normal on-exit path (an EXIT trap included) still runs after a hangup.
 #[test]
 fn hangup_runs_exit_trap() -> anyhow::Result<()> {
@@ -1298,6 +1360,23 @@ fn history_survives_closed_pty() -> anyhow::Result<()> {
         "reopened session did not see the command: {history:?}"
     );
 
+    Ok(())
+}
+
+#[test]
+fn a_trapped_hangup_on_a_closed_pty_finishes_as_eof() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut session = RawPty::spawn(home.path())?;
+    session.expect("hist> ")?;
+    session
+        .send_line(r#"trap 'echo unexpected > "$HOME/hup-ran"' HUP; printf 'close-%s\n' ready"#)?;
+    session.expect("close-ready")?;
+    session.expect("hist> ")?;
+
+    session.close_master();
+    assert_eq!(session.wait_for_exit()?.code(), Some(0));
+    assert!(!home.path().join("hup-ran").exists());
+    assert!(read_history_file(home.path()).contains("close-%s"));
     Ok(())
 }
 
