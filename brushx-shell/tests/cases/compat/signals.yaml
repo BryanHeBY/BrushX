@@ -207,9 +207,12 @@ cases:
       sh -c 'sleep 0.1; kill -INT $PPID; kill -INT $$'
       echo "after=$?"
 
+  # An INT during pipeline launch can enter Bash's trap with either the previous
+  # status or the interrupted stage's status. Check delivery and the final
+  # pipeline status here; the tests below send INT after the pipeline starts.
   - name: "INT trap catches a foreground pipeline that exits immediately"
     stdin: |
-      trap 'printf "trap=%s\n" "$?"' INT
+      trap 'echo int-trap' INT
       sh -c 'kill -INT "$PPID"; kill -INT "$$"' | cat
       printf 'after=%s\n' "$?"
 
