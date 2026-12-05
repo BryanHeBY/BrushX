@@ -1184,27 +1184,36 @@ cases:
       false
       echo "should not print"
 
-  # Coproc with errexit
+  # Keep the coprocess alive until the parent has saved its PID and any
+  # descriptors it needs. Bash can unset COPROC and COPROC_PID when it exits.
   - name: "coproc with failing command"
     stdin: |
       set -e
-      coproc { exit 5; }
-      wait $COPROC_PID
+      coproc { read -r start; exit 5; }
+      pid=$COPROC_PID
+      printf 'start\n' >&"${COPROC[1]}"
+      wait "$pid"
       echo "after coproc wait, status: $?"
 
   - name: "coproc with successful command"
     stdin: |
       set -e
-      coproc { echo "from coproc"; }
-      cat <&${COPROC[0]}
-      wait $COPROC_PID
+      coproc { read -r start; echo "from coproc"; }
+      pid=$COPROC_PID
+      exec 9<&"${COPROC[0]}"
+      printf 'start\n' >&"${COPROC[1]}"
+      cat <&9
+      exec 9<&-
+      wait "$pid"
       echo "after coproc"
 
   - name: "coproc in conditional"
     stdin: |
       set -e
-      coproc { exit 1; }
-      if wait $COPROC_PID; then
+      coproc { read -r start; exit 1; }
+      pid=$COPROC_PID
+      printf 'start\n' >&"${COPROC[1]}"
+      if wait "$pid"; then
         echo "then"
       else
         echo "else"
