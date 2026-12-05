@@ -264,6 +264,23 @@ cases:
       sh -c 'kill -INT "$$"'
       echo unexpected-continuation
 
+  - name: "monitor mode preserves the interrupted exit of a negated pipeline"
+    stdin: |
+      trap 'printf "exit=%s\n" "$?"' EXIT
+      set -m
+      ! sh -c 'kill -INT "$$"'
+      echo unexpected-continuation
+
+  - name: "monitor mode with an INT trap preserves the negated command string exit"
+    args:
+      - "-c"
+      - |
+        trap 'printf "exit=%s\n" "$?"' EXIT
+        trap 'echo unexpected-trap' INT
+        set -m
+        ! sh -c 'kill -INT "$$"'
+        echo unexpected-continuation
+
   - name: "monitor mode with an INT trap resumes on the next line of stdin"
     stdin: |
       trap 'echo unexpected-trap' INT
