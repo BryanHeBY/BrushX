@@ -1,7 +1,11 @@
 //! Terminal utilities.
 
 use crate::{error, openfiles, sys, terminal};
-use std::{io::IsTerminal, os::fd::AsFd, path::PathBuf};
+use std::{
+    io::IsTerminal,
+    os::fd::{AsFd, AsRawFd},
+    path::PathBuf,
+};
 
 /// Terminal configuration.
 #[derive(Clone, Debug)]
@@ -106,11 +110,22 @@ pub fn stdin_terminal_is_connected() -> bool {
     }
     // A slave descriptor can still be a tty after the master has closed.
     let stdin = std::io::stdin();
-    let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::empty())];
+    let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
     let _ = poll(&mut fds, PollTimeout::ZERO);
-    !fds[0].revents().is_some_and(|flags| {
-        flags.intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL)
-    })
+    let ready = fds[0].revents().unwrap_or(PollFlags::empty());
+    if ready.intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL) {
+        return false;
+    }
+    if !ready.contains(PollFlags::POLLIN) {
+        return true;
+    }
+
+    // A revoked PTY can report readable EOF without setting POLLHUP. Query the
+    // byte count so an explicitly signalled SIGHUP does not consume draft input.
+    let mut available: libc::c_int = 0;
+    // SAFETY: stdin stays open here and FIONREAD writes a c_int to the provided pointer.
+    let status = unsafe { libc::ioctl(stdin.as_raw_fd(), libc::FIONREAD, &raw mut available) };
+    status == 0 && available > 0
 }
 
 /// Returns whether standard error is connected to the process's controlling terminal.

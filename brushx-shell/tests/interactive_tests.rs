@@ -1188,16 +1188,8 @@ struct RawPty {
 }
 
 impl RawPty {
-    #[allow(
-        clippy::multiple_unsafe_ops_per_block,
-        reason = "the pre-exec hook and controlling-terminal ioctl are one setup step"
-    )]
     fn spawn(home: &std::path::Path) -> anyhow::Result<Self> {
-        let pty = nix::pty::openpty(None, None)?;
-        let slave = std::fs::File::from(pty.slave);
-
-        let shell_path = assert_cmd::cargo::cargo_bin!("brushx");
-        let mut cmd = std::process::Command::new(shell_path);
+        let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin!("brushx"));
         cmd.args([
             "--noprofile",
             "--norc",
@@ -1205,6 +1197,19 @@ impl RawPty {
             "--disable-bracketed-paste",
             "--disable-color",
         ]);
+        Self::spawn_program(home, &mut cmd)
+    }
+
+    #[allow(
+        clippy::multiple_unsafe_ops_per_block,
+        reason = "the pre-exec hook and controlling-terminal ioctl are one setup step"
+    )]
+    fn spawn_program(
+        home: &std::path::Path,
+        cmd: &mut std::process::Command,
+    ) -> anyhow::Result<Self> {
+        let pty = nix::pty::openpty(None, None)?;
+        let slave = std::fs::File::from(pty.slave);
         cmd.stdin(std::process::Stdio::from(slave.try_clone()?));
         cmd.stdout(std::process::Stdio::from(slave.try_clone()?));
         cmd.stderr(std::process::Stdio::from(slave));
@@ -1366,26 +1371,29 @@ fn history_survives_closed_pty() -> anyhow::Result<()> {
 }
 
 #[test]
-fn a_trapped_hangup_on_a_closed_pty_finishes_as_eof() -> anyhow::Result<()> {
-    let home = tempfile::tempdir()?;
-    let mut session = RawPty::spawn(home.path())?;
-    session.expect("hist> ")?;
-    session
-        .send_line(r#"trap 'echo unexpected > "$HOME/hup-ran"' HUP; printf 'close-%s\n' ready"#)?;
-    session.expect("close-ready")?;
-    session.expect("hist> ")?;
+fn a_trapped_hangup_on_a_closed_pty_matches_bash() -> anyhow::Result<()> {
+    let close = |mut session: RawPty, home: &std::path::Path| -> anyhow::Result<_> {
+        session.expect("hist> ")?;
+        session.send_line(r#"trap 'echo ran > "$HOME/hup-ran"' HUP; printf 'close-%s\n' ready"#)?;
+        session.expect("close-ready")?;
+        session.expect("hist> ")?;
 
-    session.close_master();
-    let status = session.wait_for_exit()?;
-    let trap_ran = home.path().join("hup-ran").exists();
-    let history = read_history_file(home.path());
-    assert_eq!(
-        status.code(),
-        Some(0),
-        "trap ran: {trap_ran}, history: {history:?}"
-    );
-    assert!(!trap_ran);
-    assert!(history.contains("close-%s"));
+        session.close_master();
+        let status = session.wait_for_exit()?;
+        Ok((status.code(), home.join("hup-ran").exists()))
+    };
+    let bash = std::env::var_os("BASH_PATH").unwrap_or_else(|| "bash".into());
+    let mut bash = std::process::Command::new(bash);
+    bash.args(["--noprofile", "--norc"]);
+    let oracle_home = tempfile::tempdir()?;
+    let expected = close(
+        RawPty::spawn_program(oracle_home.path(), &mut bash)?,
+        oracle_home.path(),
+    )?;
+
+    let home = tempfile::tempdir()?;
+    assert_eq!(close(RawPty::spawn(home.path())?, home.path())?, expected);
+    assert!(read_history_file(home.path()).contains("close-%s"));
     Ok(())
 }
 
