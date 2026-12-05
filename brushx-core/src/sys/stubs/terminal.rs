@@ -58,6 +58,11 @@ pub fn get_foreground_pid() -> Option<sys::process::ProcessId> {
 }
 
 /// Returns false on platforms without Unix-style controlling terminals.
+pub const fn stdin_terminal_is_connected() -> bool {
+    false
+}
+
+/// Returns false on platforms without Unix-style controlling terminals.
 pub const fn stderr_has_controlling_terminal() -> bool {
     false
 }

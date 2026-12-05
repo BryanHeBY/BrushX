@@ -1376,9 +1376,16 @@ fn a_trapped_hangup_on_a_closed_pty_finishes_as_eof() -> anyhow::Result<()> {
     session.expect("hist> ")?;
 
     session.close_master();
-    assert_eq!(session.wait_for_exit()?.code(), Some(0));
-    assert!(!home.path().join("hup-ran").exists());
-    assert!(read_history_file(home.path()).contains("close-%s"));
+    let status = session.wait_for_exit()?;
+    let trap_ran = home.path().join("hup-ran").exists();
+    let history = read_history_file(home.path());
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "trap ran: {trap_ran}, history: {history:?}"
+    );
+    assert!(!trap_ran);
+    assert!(history.contains("close-%s"));
     Ok(())
 }
 

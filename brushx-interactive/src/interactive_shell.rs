@@ -237,8 +237,9 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         }
         let configured = std::mem::replace(&mut self.extensions, extensions);
 
+        let mut trapped_disconnect = false;
         let looped = self
-            .run_input_loop(&mut announce_exit, hangup.as_ref())
+            .run_input_loop(&mut announce_exit, &mut trapped_disconnect, hangup.as_ref())
             .await;
         let interrupted =
             matches!(&looped, Err(ShellError::ShellError(err)) if err.is_interrupted());
@@ -275,7 +276,7 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
         }
 
         // A shell that was hung up exits with 128 + SIGHUP once its history is safe.
-        if crate::hangup::requested() {
+        if crate::hangup::requested() && !trapped_disconnect {
             shell.set_last_exit_status(129);
         } else if interrupted {
             shell.set_last_exit_status(brushx_core::ExecutionExitCode::Interrupted.into());
@@ -322,6 +323,7 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
     async fn run_input_loop(
         &mut self,
         announce_exit: &mut bool,
+        trapped_disconnect: &mut bool,
         hangup: Option<&crate::hangup::Watch>,
     ) -> Result<(), ShellError> {
         loop {
@@ -333,15 +335,7 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 }
             }
 
-            let mut outcome = if let Some(watch) = hangup {
-                tokio::select! {
-                    biased;
-                    () = watch.shutdown.notified() => Ok(Some(InteractiveExecutionResult::Eof)),
-                    outcome = self.run_interactively_once() => outcome,
-                }
-            } else {
-                self.run_interactively_once().await
-            };
+            let mut outcome = self.run_cycle_with_hangup_watch(hangup).await;
             if crate::hangup::requested() {
                 let Some(watch) = hangup else { break Ok(()) };
                 let mut shell = self.shell.lock().await;
@@ -354,8 +348,8 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                     break Ok(());
                 }
 
-                crate::hangup::reset();
-                if std::io::stdin().is_terminal() {
+                if brushx_core::sys::terminal::stdin_terminal_is_connected() {
+                    crate::hangup::reset();
                     // Run the trap in shell context after any foreground command,
                     // then resume an editor that returned early for the signal.
                     let params = shell.default_exec_params();
@@ -370,6 +364,7 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                     }
                 } else {
                     // A disconnected terminal with a HUP handler ends as input EOF.
+                    *trapped_disconnect = true;
                     outcome = Ok(Some(InteractiveExecutionResult::Eof));
                 }
             }
@@ -403,7 +398,9 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 }
                 InteractiveExecutionResult::Eof => {
                     let mut shell = self.shell.lock().await;
-                    if shell.options().interactive && !crate::hangup::requested() {
+                    if shell.options().interactive
+                        && (*trapped_disconnect || !crate::hangup::requested())
+                    {
                         let status = shell.last_exit_status();
                         let status = shell.run_login_logout(status).await;
                         shell.set_last_exit_status(status);
@@ -432,6 +429,24 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 break Ok(());
             }
         }
+    }
+
+    async fn run_cycle_with_hangup_watch(
+        &mut self,
+        hangup: Option<&crate::hangup::Watch>,
+    ) -> Result<Option<InteractiveExecutionResult>, ShellError> {
+        let Some(watch) = hangup else {
+            return self.run_interactively_once().await;
+        };
+        let outcome = tokio::select! {
+            biased;
+            () = watch.shutdown.notified() => Ok(Some(InteractiveExecutionResult::Eof)),
+            outcome = self.run_interactively_once() => outcome,
+        };
+        if matches!(outcome, Err(ShellError::InputError(_))) {
+            crate::hangup::check_disconnect_after_read_error();
+        }
+        outcome
     }
 
     /// Runs the interactive shell loop once, reading a single command from standard input.

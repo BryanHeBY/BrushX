@@ -96,6 +96,23 @@ pub fn get_foreground_pid() -> Option<sys::process::ProcessId> {
         .map(|pgid| pgid.as_raw())
 }
 
+/// Returns whether stdin still has a live controlling terminal.
+pub fn stdin_terminal_is_connected() -> bool {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd as _;
+
+    if get_foreground_pid().is_none_or(|pid| pid <= 0) {
+        return false;
+    }
+    // A slave descriptor can still be a tty after the master has closed.
+    let stdin = std::io::stdin();
+    let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::empty())];
+    let _ = poll(&mut fds, PollTimeout::ZERO);
+    !fds[0].revents().is_some_and(|flags| {
+        flags.intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL)
+    })
+}
+
 /// Returns whether standard error is connected to the process's controlling terminal.
 pub fn stderr_has_controlling_terminal() -> bool {
     nix::unistd::tcgetpgrp(std::io::stderr()).is_ok()
