@@ -178,14 +178,9 @@ printf 'rc-loaded\n'
     )?;
     let mut child = Command::new(env!("CARGO_BIN_EXE_brushx"))
         .current_dir(dir.path())
-        .args([
-            "--noprofile",
-            "--no-config",
-            "--noediting",
-            "-i",
-            "--rcfile",
-        ])
+        .args(["--noprofile", "--no-config", "--noediting", "--rcfile"])
         .arg(rcfile)
+        .arg("-i")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
