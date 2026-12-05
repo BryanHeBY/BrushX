@@ -403,6 +403,12 @@ impl Execute for ast::Pipeline {
             params.suppress_errexit = true;
         }
 
+        // A fast foreground child can signal its parent before the wait is polled.
+        let interrupt = if shell.is_subshell() {
+            None
+        } else {
+            shell.traps().watch_process_signal("INT")?
+        };
         // Spawn all the processes required for the pipeline, connecting outputs/inputs with pipes
         // as needed.
         let spawn_results = spawn_pipeline_processes(self, shell, &params).await?;
@@ -419,6 +425,16 @@ impl Execute for ast::Pipeline {
 
         // Update exit status.
         shell.set_last_exit_status(result.exit_code.into());
+
+        if result.is_normal_flow()
+            && let Some(signal) = interrupt.as_ref().and_then(sys::signal::ScopedSignal::take)
+        {
+            let trap = run_foreground_int_trap(shell, signal, &params, result.exit_code).await?;
+            if !trap.is_normal_flow() {
+                return Ok(trap);
+            }
+            shell.set_last_exit_status(result.exit_code.into());
+        }
 
         // Fire the ERR trap if the pipeline failed in a non-conditional context.
         // We reuse `suppress_errexit` here because bash suppresses the ERR trap in
@@ -478,6 +494,30 @@ impl Execute for ast::Pipeline {
 
         Ok(result)
     }
+}
+
+async fn run_foreground_int_trap(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    signal: crate::traps::TrapSignal,
+    params: &ExecutionParameters,
+    pipeline_status: ExecutionExitCode,
+) -> Result<ExecutionResult, error::Error> {
+    // The trap observes the underlying stage status even if the pipeline
+    // status was negated. With no job control Bash uses the first stage.
+    let stages = shell.last_pipeline_statuses();
+    let status = if !shell.options().enable_job_control {
+        stages.first()
+    } else if shell.options().return_last_failure_from_pipeline {
+        stages
+            .iter()
+            .rfind(|&&status| status != 0)
+            .or_else(|| stages.last())
+    } else {
+        stages.last()
+    };
+    let status = status.copied().unwrap_or_else(|| pipeline_status.into());
+    shell.set_last_exit_status(status);
+    shell.invoke_trap_handler(signal, params).await
 }
 
 async fn spawn_pipeline_processes(

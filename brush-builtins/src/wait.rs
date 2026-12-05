@@ -31,7 +31,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
 
     async fn execute(
         self,
-        context: brush_core::ExecutionContext<'_, SE>,
+        mut context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
         if self.wait_for_terminate {
             return error::unimp("wait -f");
@@ -43,6 +43,43 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
             return error::unimp("wait -p");
         }
 
+        if context.shell.is_subshell() {
+            return self.wait_for_jobs(&mut context).await;
+        }
+        let Some(pending) = context.shell.traps().watch_wait_traps()? else {
+            return self.wait_for_jobs(&mut context).await;
+        };
+        let signal = async {
+            loop {
+                if let Some(signal) = pending() {
+                    break signal;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let interrupted = tokio::select! {
+            biased;
+            signal = signal => signal,
+            result = self.wait_for_jobs(&mut context) => match pending() {
+                Some(signal) => signal,
+                None => return result,
+            },
+        };
+
+        // Release the job-table borrow before running the trap. A later wait
+        // can still collect the background job's result.
+        context
+            .shell
+            .finish_interrupted_wait(interrupted, &context.params)
+            .await
+    }
+}
+
+impl WaitCommand {
+    async fn wait_for_jobs<SE: brush_core::ShellExtensions>(
+        &self,
+        context: &mut brush_core::ExecutionContext<'_, SE>,
+    ) -> Result<ExecutionResult, error::Error> {
         let mut result = ExecutionResult::success();
 
         if !self.ids.is_empty() {
