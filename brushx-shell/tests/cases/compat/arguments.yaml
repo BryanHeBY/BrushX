@@ -687,3 +687,19 @@ cases:
       - |
         echo before
         fi
+
+  - name: "verbose input still runs when stderr cannot be written"
+    incompatible_platforms: ["windows", "macos", "wasi"] # no /dev/full
+    test_files:
+      - path: verbose-script.sh
+        contents: |
+          printf 'from script\n'
+    stdin: |
+      "$BASH" --noprofile --norc -v -c 'printf "from command\n"' 2>/dev/full
+      echo "status=$?"
+      "$BASH" --noprofile --norc -v -s 2>/dev/full <<'EOF'
+      printf 'from stdin\n'
+      EOF
+      echo "status=$?"
+      "$BASH" --noprofile --norc -v verbose-script.sh 2>/dev/full
+      echo "status=$?"

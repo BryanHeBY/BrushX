@@ -510,7 +510,7 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
             ReadResult::Input(read_result) => {
                 {
                     let shell = self.shell.lock().await;
-                    shell.echo_shell_input(&read_result, &shell.default_exec_params())?;
+                    let _ = shell.echo_shell_input(&read_result, &shell.default_exec_params());
                 }
                 self.submit_line(read_result, input_config, original_prompt)
                     .await

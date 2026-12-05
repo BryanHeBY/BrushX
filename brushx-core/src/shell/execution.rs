@@ -367,7 +367,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                     break;
                 }
                 if !eof {
-                    self.echo_shell_input(input.get(offset..).unwrap_or_default(), params)?;
+                    // Verbose echo is diagnostic output. An unavailable stderr
+                    // must not prevent the command from running.
+                    let _ = self.echo_shell_input(input.get(offset..).unwrap_or_default(), params);
                     lines += 1;
                 }
                 let parsed = if eof {
