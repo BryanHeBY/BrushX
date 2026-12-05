@@ -57,6 +57,11 @@ pub fn get_foreground_pid() -> Option<sys::process::ProcessId> {
     None
 }
 
+/// Returns false on platforms without Unix-style controlling terminals.
+pub const fn stderr_has_controlling_terminal() -> bool {
+    false
+}
+
 /// Move the specified process to the foreground of the attached terminal.
 ///
 /// This is a stub implementation that takes no action.

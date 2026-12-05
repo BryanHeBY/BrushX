@@ -138,7 +138,18 @@ impl ShellInvocation {
         self.args.apply_options(options);
     }
 
-    /// Writes a bare -o or -O request and returns true when it should end the invocation.
+    /// Applies runtime settings and writes bare option listings in argument order.
+    /// The invocation proceeds to its command source after printing the listings.
+    pub fn apply_options_with_listings(
+        &self,
+        options: &mut RuntimeOptions,
+        output: &mut impl Write,
+    ) -> std::io::Result<()> {
+        self.args.apply_options_with_listings(options, output)
+    }
+
+    /// Displays a single bare option listing from the supplied settings, if requested.
+    /// Use [`Self::apply_options_with_listings`] for the ordered Bash startup behavior.
     pub fn write_option_listing(
         &self,
         options: &RuntimeOptions,
@@ -184,12 +195,37 @@ impl CommandLineArgs {
     }
 
     pub(crate) fn apply_options(&self, options: &mut RuntimeOptions) {
+        self.apply_options_in_order(options, |_, _, _| {});
+    }
+
+    pub(crate) fn apply_options_with_listings(
+        &self,
+        options: &mut RuntimeOptions,
+        output: &mut impl Write,
+    ) -> std::io::Result<()> {
+        let mut result = Ok(());
+        self.apply_options_in_order(options, |options, kind, replay| {
+            if result.is_ok() {
+                result =
+                    brushx_builtins::write_shell_option_settings(options, kind, replay, output);
+            }
+        });
+        result
+    }
+
+    fn apply_options_in_order(
+        &self,
+        options: &mut RuntimeOptions,
+        mut list: impl FnMut(&RuntimeOptions, brushx_core::namedoptions::ShellOptionKind, bool),
+    ) {
         for (kind, name, on) in self
             .startup_options
             .iter()
             .filter_map(StartupOption::setting)
         {
-            if let Some(definition) = named_options(kind).get(name) {
+            if name == argv::LIST_OPTIONS {
+                list(options, kind, !on);
+            } else if let Some(definition) = named_options(kind).get(name) {
                 definition.set(options, on);
             }
         }

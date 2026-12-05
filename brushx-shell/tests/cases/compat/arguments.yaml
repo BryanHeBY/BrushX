@@ -515,7 +515,6 @@ cases:
     args: ["--rcfile"]
 
   - name: "--rcfile does not take an attached file name"
-    known_failure: true # brushx accepts `--rcfile=FILE` and runs the command; bash rejects it (exit 2)
     ignore_stderr: true
     args: ["--rcfile=testrc", "-c", "echo hi"]
 
@@ -534,6 +533,34 @@ cases:
   - name: "an unknown short option is rejected"
     ignore_stderr: true
     args: ["-Z", "-c", "echo hi"]
+
+  - name: "a Bash long option after a short option is rejected"
+    ignore_stderr: true
+    args: ["-x", "--posix", "-c", "echo unexpected"]
+
+  - name: "a usage error reflects the current errexit setting"
+    ignore_stderr: true
+    args: ["-o", "errexit", "--posix", "-c", "echo unexpected"]
+
+  - name: "a usage error after clearing errexit has the standard status"
+    ignore_stderr: true
+    args: ["-e", "+e", "-Z", "-c", "echo unexpected"]
+
+  - name: "unknown option names have their own status even under errexit"
+    ignore_stderr: true
+    args: ["-e", "-o", "unknown", "-c", "echo unexpected"]
+
+  - name: "--help validates long options and finishes before short options"
+    ignore_stdout: true
+    args: ["--help", "-o", "unknown"]
+
+  - name: "--help rejects an unknown long option"
+    ignore_stderr: true
+    args: ["--help", "--bogus"]
+
+  - name: "--version finishes before short option names are validated"
+    ignore_stdout: true
+    args: ["--version", "-o", "unknown"]
 
   - name: "--version with an unknown long option is rejected"
     ignore_stderr: true

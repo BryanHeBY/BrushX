@@ -59,6 +59,51 @@ fn default_backend_interactive_flag_starts_promptly() -> anyhow::Result<()> {
     expect_responsive_shell(session, /* expect_prompt */ true)
 }
 
+#[test]
+fn bare_option_listings_continue_to_stdin() -> anyhow::Result<()> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    for (args, listing) in [
+        (&["-oe"][..], "errexit off"),
+        (&["-e", "+o"][..], "set -o errexit"),
+        (&["-O", "nullglob", "-O"][..], "nullglob on"),
+        (&["-O", "nullglob", "+O"][..], "shopt -s nullglob"),
+    ] {
+        let mut shell = brushx_command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        writeln!(
+            shell.stdin.take().context("piped stdin")?,
+            "echo after-listing"
+        )?;
+        let output = shell.wait_with_output()?;
+        assert!(output.status.success(), "{args:?}: {}", output.status);
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.split_whitespace().eq(listing.split_whitespace())),
+            "{args:?}: {stdout}"
+        );
+        assert_eq!(stdout.lines().last(), Some("after-listing"));
+    }
+    Ok(())
+}
+
+#[test]
+fn startup_monitor_mode_with_controlling_terminal() -> anyhow::Result<()> {
+    let mut session = spawn_shell(brushx_command(&[
+        "-m",
+        "-c",
+        "case $- in *m*) echo monitor-on;; *) echo monitor-off;; esac",
+    ]))?;
+    session.expect("monitor-on")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
+}
+
 /// --noediting uses the terminal's plain line input rather than sending editor queries.
 #[test]
 fn noediting_reads_without_cursor_position_queries() -> anyhow::Result<()> {
@@ -263,8 +308,8 @@ fn login_shell_as_grandchild_starts_promptly() -> anyhow::Result<()> {
     // `sh` implementations drop it from the environment of non-interactive shells.
     cmd.args([
         "-c",
-        "PS1='brushx> ' \"$BRUSHX_BIN\" -l --norc --noprofile --no-config \
-         --disable-bracketed-paste --disable-color; exit $?",
+        "PS1='brushx> ' \"$BRUSHX_BIN\" --norc --noprofile --no-config \
+         --disable-bracketed-paste --disable-color -l; exit $?",
     ]);
     cmd.env("BRUSHX_BIN", shell_path);
     cmd.env("TERM", "linux");

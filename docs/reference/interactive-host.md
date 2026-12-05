@@ -39,9 +39,10 @@ string and stdin modes on the builder from `command_source`. A host can select
 the plain reader from `no_editing`. Skip profile and rc loading on the builder
 if startup has to wait for host configuration or backend installation.
 
-Apply the ordered runtime settings by passing `apply_options` to
-`ShellBuilder::build_with_runtime_options`. Then handle any option listing with
-`write_option_listing` and load startup files with `load_startup`.
+Apply the ordered runtime settings in `ShellBuilder::build_with_runtime_options`.
+Use `apply_options_with_listings` to also write bare `-o` and `-O` listings at
+their position in the option sequence. Continue with `load_startup` and the
+selected command source after printing them.
 An exit request from startup replaces the main command and still runs the
 shell's `on_exit` handling. Execute script operands with `Shell::run_invoked_script`
 to preserve PATH lookup and the script's original dollar-zero operand.

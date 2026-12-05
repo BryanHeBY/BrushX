@@ -10,7 +10,6 @@ use crate::events;
 use crate::invocation::{InvocationError as ParseError, ShellInvocation};
 use crate::productinfo;
 use brushx_builtins::ShellBuilderExt as _;
-use brushx_core::namedoptions::{ShellOptionKind, options as named_options};
 #[cfg(feature = "experimental-builtins")]
 use brushx_experimental_builtins::ShellBuilderExt as _;
 use std::ffi::OsString;
@@ -45,12 +44,8 @@ const COLORED_PRIMARY_PROMPT: &str = concat!(
     r"\[\e[1;95m\]\$\[\e[0m\] ",
 );
 
-fn parse_words(words: &[OsString]) -> Result<CommandLineArgs, ParseError> {
-    CommandLineArgs::parse_words(&winnow_args::words(words)).map_err(|err| render_parse_error(&err))
-}
-
-fn render_parse_error(err: &winnow_args::Error) -> ParseError {
-    // Help goes to stdout with status 0; every other failure to stderr with 2.
+fn render_parse_error(err: &winnow_args::Error, usage_error_status: u8) -> ParseError {
+    // Help goes to stdout with status 0. Usage errors go to stderr.
     // Colored when the stream each goes to is a terminal that shows color.
     use std::io::IsTerminal as _;
     use winnow_args::{color::Theme, help::Style};
@@ -65,7 +60,7 @@ fn render_parse_error(err: &winnow_args::Error) -> ParseError {
         },
         None => ParseError {
             message: err.render(Style::themed(&THEME, std::io::stderr().is_terminal())),
-            exit_code: 2,
+            exit_code: usage_error_status,
         },
     }
 }
@@ -78,8 +73,9 @@ impl CommandLineArgs {
         ShellInvocation::parse(itr).map(ShellInvocation::into_args)
     }
 
-    pub(crate) fn parse_normalized(words: &[OsString]) -> Result<Self, ParseError> {
-        let mut this = parse_words(words)?;
+    pub(crate) fn parse_normalized(argv: &argv::NormalizedArgv) -> Result<Self, ParseError> {
+        let mut this = Self::parse_words(&winnow_args::words(&argv.words))
+            .map_err(|err| render_parse_error(&err, argv.usage_error_status))?;
         for option in &this.startup_options {
             match option {
                 StartupOption::Command(on) => this.command_string_mode = *on,
@@ -89,20 +85,6 @@ impl CommandLineArgs {
                 StartupOption::Posix => this.posix = true,
                 StartupOption::Named(on, name) if name == "posix" => this.posix = *on,
                 _ => {}
-            }
-            if let Some((kind, name, _)) = option.setting()
-                && name != argv::LIST_OPTIONS
-                && named_options(kind).get(name).is_none()
-            {
-                let diagnostic = if matches!(kind, ShellOptionKind::Shopt) {
-                    "invalid shell option name"
-                } else {
-                    "invalid option name"
-                };
-                return Err(ParseError {
-                    message: format!("brushx: {name}: {diagnostic}"),
-                    exit_code: 2,
-                });
             }
         }
 
@@ -120,7 +102,7 @@ impl CommandLineArgs {
             if this.script_args.is_empty() {
                 return Err(ParseError {
                     message: "brushx: -c: option requires an argument".to_owned(),
-                    exit_code: 2,
+                    exit_code: argv.usage_error_status,
                 });
             }
             this.command =
@@ -323,13 +305,6 @@ async fn run_async(
             .clone_from(&file_config.windows.virtual_root_prompt);
     }
     let shell = Arc::new(Mutex::new(shell));
-
-    {
-        let shell = shell.lock().await;
-        if args.write_option_listing(shell.options(), &mut shell.stdout())? {
-            return Ok(0);
-        }
-    }
 
     // Run with the selected input backend. Each branch instantiates the concrete
     // backend type and calls `run_in_shell`, preserving static dispatch.
@@ -727,7 +702,7 @@ async fn instantiate_shell_from_args(
         .do_not_inherit_env(args.do_not_inherit_env)
         .fds(fds)
         .shell_args(shell_args)
-        .posix(args.posix || args.sh_mode)
+        .posix(args.sh_mode)
         .read_commands_from_stdin(read_commands_from_stdin)
         .maybe_shell_name(shell_name)
         .shell_product_display_str(productinfo::get_product_display_str())
@@ -744,15 +719,21 @@ async fn instantiate_shell_from_args(
     let shell = shell.experimental_builtins();
 
     // Build the shell.
+    let mut listings = Vec::new();
+    let mut listing_result = Ok(());
     let mut shell = shell
-        .build_with_runtime_options(|options| args.apply_options(options))
+        .build_with_runtime_options(|options| {
+            listing_result = args.apply_options_with_listings(options, &mut listings);
+        })
         .await?;
+    listing_result?;
+    shell.stdout().write_all(&listings)?;
     if let Some(executable_name) = executable_name {
         shell.set_env_global("BASH", brushx_core::ShellVariable::new(executable_name))?;
     }
     if !shell.options().interactive
         && shell.options().enable_job_control
-        && brushx_core::sys::terminal::get_foreground_pid().is_none()
+        && !brushx_core::sys::terminal::stderr_has_controlling_terminal()
     {
         let _ = writeln!(shell.stderr(), "brushx: no job control in this shell");
         shell.options_mut().enable_job_control = false;

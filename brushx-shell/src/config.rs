@@ -736,7 +736,7 @@ virtual-root-prompt = 'root \w> '",
                 .history_share
         );
         for flag in ["--sh", "--posix"] {
-            let args = CommandLineArgs::parse_shell_args(["brushx", "-i", flag].map(String::from))
+            let args = CommandLineArgs::parse_shell_args(["brushx", flag, "-i"].map(String::from))
                 .unwrap();
             assert!(
                 !defaults
