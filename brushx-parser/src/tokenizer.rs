@@ -343,6 +343,8 @@ struct ExpansionFrame {
     brace_function: BraceFunctionHead,
 }
 
+/// Tracks enough of a function header to recognize its body brace. The parser
+/// validates the definition, including names that are not variable identifiers.
 #[derive(Clone, Copy, Debug, Default)]
 enum BraceFunctionHead {
     #[default]
@@ -355,21 +357,15 @@ enum BraceFunctionHead {
 }
 
 impl BraceFunctionHead {
-    fn after_token(self, text: &str, command_start: bool) -> Self {
-        let name = || {
-            let mut chars = text.bytes();
-            chars
-                .next()
-                .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
-                && chars.all(|b| b == b'_' || b.is_ascii_alphanumeric())
-        };
+    fn after_token(self, token: &Token, text: &str, command_start: bool) -> Self {
+        let name = matches!(token, Token::Word(..)) && !text.ends_with('=');
         match (self, text) {
             (Self::Name | Self::KeywordName, "(") => Self::OpenParen,
             (Self::OpenParen, ")") => Self::Body,
             (Self::Body | Self::KeywordName, "\n") => self,
-            (Self::Keyword, _) if name() => Self::KeywordName,
+            (Self::Keyword, _) if name => Self::KeywordName,
             (_, "function") if command_start => Self::Keyword,
-            (_, _) if command_start && name() => Self::Name,
+            (_, _) if command_start && name => Self::Name,
             _ => Self::None,
         }
     }
@@ -1108,9 +1104,10 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                     frame.brace_groups -= 1;
                 }
                 frame.brace_may_close = matches!(text, ";" | "&" | "\n");
-                frame.brace_function = frame
-                    .brace_function
-                    .after_token(text, frame.brace_command_start);
+                frame.brace_function =
+                    frame
+                        .brace_function
+                        .after_token(token, text, frame.brace_command_start);
                 frame.brace_command_start = opens_group
                     || frame.brace_may_close
                     || matches!(text, "(" | "&&" | "||" | "|")
