@@ -1292,6 +1292,32 @@ history -s 'echo key-b'
 
 #[cfg(target_os = "linux")]
 #[test]
+fn bound_commands_round_trip_a_multiline_history_draft() -> anyhow::Result<()> {
+    for_readline_shell("", |shell| {
+        shell.command(r#"bind '"\C-g":history-search-backward'"#)?;
+        shell.command(r#"bind -x '"\C-t":printf "history-length:%s:%s\n" "${#READLINE_LINE}" "$READLINE_POINT"'"#)?;
+        shell.command(r#"rewrite() { READLINE_LINE=$'echo replacement\n: second'; READLINE_POINT=4; }; bind -x '"\C-y":rewrite'"#)?;
+        shell.command(r"history -s $'echo multi-first\n: multi-second'")?;
+
+        // A read-only bind -x has to return the same draft and byte position twice.
+        shell.session.send("echo multi\x07")?;
+        for _ in 0..2 {
+            shell.session.send("\x14")?;
+            shell.expect("history-length:31:10\r\n")?;
+            shell.resume_host_callback()?;
+        }
+
+        shell.session.send("\x19")?;
+        shell.resume_host_callback()?;
+        shell.session.send("\x14")?;
+        shell.expect("history-length:25:4\r\n")?;
+        shell.resume_host_callback()?;
+        shell.clear_line()
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn readline_prefix_history_edits_restart_at_the_latest_match() -> anyhow::Result<()> {
     const UP: &str = "\x1b[A";
     const DOWN: &str = "\x1b[B";
