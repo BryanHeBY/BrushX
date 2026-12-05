@@ -1,8 +1,5 @@
 use brushx_core::{ExecutionExitCode, ExecutionResult, builtins, error, history};
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{io::Write, path::Path};
 
 /// Query or manipulate the shell's command history.
 #[derive(winnow_args::Args)]
@@ -48,11 +45,6 @@ pub(crate) struct HistoryCommand {
     /// Arguments.
     #[arg(positional, double_dash = "automatic", allow_negative_numbers)]
     args: Vec<String>,
-}
-
-struct HistoryConfig {
-    file_path: Option<PathBuf>,
-    time_format: Option<String>,
 }
 
 brushx_winnow_args_adapter::impl_parse_args!(HistoryCommand);
@@ -128,11 +120,27 @@ impl<SE: brushx_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand 
             return Ok(ExecutionResult::success());
         }
 
-        let config = HistoryConfig {
-            file_path,
-            time_format: context.shell.history_time_format(),
-        };
-        self.execute_with_history(context.shell.history_mut_or_init(), &config, stdout, stderr)
+        if self.delete_offset.is_none() {
+            if self.write_session_to_file {
+                if let Some(path) = &file_path {
+                    context.shell.write_history_file(path)?;
+                }
+                return Ok(ExecutionResult::success());
+            }
+
+            if self.append {
+                context.shell.record_history_entry(self.args.join(" "))?;
+                return Ok(ExecutionResult::success());
+            }
+        }
+
+        let time_format = context.shell.history_time_format();
+        self.execute_with_history(
+            context.shell.history_mut_or_init(),
+            time_format.as_deref(),
+            stdout,
+            stderr,
+        )
     }
 }
 
@@ -147,7 +155,7 @@ impl HistoryCommand {
     fn execute_with_history(
         &self,
         history: &mut history::History,
-        config: &HistoryConfig,
+        time_format: Option<&str>,
         stdout: impl Write,
         mut stderr: impl Write,
     ) -> Result<ExecutionResult, brushx_core::Error> {
@@ -179,25 +187,6 @@ impl HistoryCommand {
             return Ok(ExecutionResult::success());
         }
 
-        if self.write_session_to_file {
-            if let Some(file_path) = &config.file_path {
-                history.flush(
-                    file_path,
-                    false,                        /* append? */
-                    false,                        /* unsaved items only? */
-                    config.time_format.is_some(), /* write timestamps? */
-                )?;
-            }
-
-            return Ok(ExecutionResult::success());
-        }
-
-        // With -s, -p only expands the entry; history expansion isn't implemented.
-        if self.append {
-            history.add(history::Item::new(self.args.join(" ")))?;
-            return Ok(ExecutionResult::success());
-        }
-
         if self.expand {
             return error::unimp("history -p is not yet implemented");
         }
@@ -208,7 +197,7 @@ impl HistoryCommand {
             None
         };
 
-        display_history(history, config, max_entries, stdout, stderr)?;
+        display_history(history, time_format, max_entries, stdout, stderr)?;
 
         Ok(ExecutionResult::success())
     }
@@ -216,7 +205,7 @@ impl HistoryCommand {
 
 fn display_history(
     history: &history::History,
-    config: &HistoryConfig,
+    time_format: Option<&str>,
     max_entries: Option<usize>,
     mut stdout: impl Write,
     _stderr: impl Write,
@@ -229,7 +218,7 @@ fn display_history(
         let mut formatted_timestamp = String::new();
 
         if let Some(timestamp) = item.timestamp {
-            if let Some(time_format) = &config.time_format {
+            if let Some(time_format) = time_format {
                 formatted_timestamp = timestamp.format_local(time_format);
             }
         }

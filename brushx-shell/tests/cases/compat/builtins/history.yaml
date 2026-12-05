@@ -1,5 +1,36 @@
 name: "Builtins: history"
 cases:
+  - name: "histchars controls history file markers and preserves imported timestamps"
+    env:
+      HISTFILE: ""
+    test_files:
+      - path: records
+        contents: |
+          @1700000000 recorded
+          first line
+          continuation
+    args:
+      - "-c"
+      - |
+        histchars='!^@'
+        HISTTIMEFORMAT='%s '
+        history -r records
+        printf '%s\n' '@1750000000' 'second entry' 'continuation' >>records
+        history -n records
+        history -n records
+        history
+        write_local() {
+          local histchars='!^%'
+          history -w local-output
+          (history -c; history -s local-entry; history -a appended)
+          head -c 1 appended
+          rm appended
+        }
+        write_local
+        histchars='!^'
+        unset histchars
+        history -w output
+
   - name: "explicit history reads work without automatic recording"
     test_files:
       - path: "commands.hist"

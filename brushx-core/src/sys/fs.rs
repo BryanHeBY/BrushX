@@ -206,8 +206,12 @@ mod tests {
         let trim_path = path.clone();
         let trim = std::thread::spawn(move || {
             let _ = ready_tx.send(());
-            let result =
-                trim_history_file(&trim_path, 2, crate::history::HistoryWriteMode::Portable);
+            let result = trim_history_file(
+                &trim_path,
+                2,
+                crate::history::HistoryWriteMode::Portable,
+                b'#',
+            );
             let _ = done_tx.send(());
             result
         });

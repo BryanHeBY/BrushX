@@ -211,11 +211,12 @@ impl StartupHistorySnapshot {
         path: &Path,
         limit: usize,
         mode: HistoryWriteMode,
+        marker: u8,
     ) -> Result<(), error::Error> {
         let Some((original, identity)) = &mut self.file else {
             return Ok(());
         };
-        let trimmed = trim_history_bytes(&self.bytes, limit);
+        let trimmed = trim_history_bytes(&self.bytes, limit, marker);
         if trimmed.len() == self.bytes.len() {
             return Ok(());
         }
@@ -284,17 +285,21 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         file_limit: Option<usize>,
     ) -> Result<(), error::Error> {
         let original_len = snapshot.bytes.len();
-        let complete_end = complete_record_end(&snapshot.bytes);
+        let marker = self.env.history_comment();
+        let complete_end = complete_record_end(&snapshot.bytes, marker);
         // Automatic history loading preserves saved multiline entries across sessions.
-        let mut history = History::import(&snapshot.bytes[..complete_end])?;
+        let mut history = History::import_with_format(
+            &snapshot.bytes[..complete_end],
+            ImportFormat::Stream(marker),
+        )?;
         self.history_file_state.multiline_reads |=
-            self.env.is_set("HISTTIMEFORMAT") && is_timestamp_marker(&snapshot.bytes);
+            self.env.is_set("HISTTIMEFORMAT") && is_timestamp_marker(&snapshot.bytes, marker);
         if let Some(limit) = self.history_size_limit() {
             history.retain_last(limit);
         }
         history.set_write_mode(self.history_write_mode);
         if let Some(limit) = file_limit
-            && let Err(error) = snapshot.trim(&path, limit, self.history_write_mode)
+            && let Err(error) = snapshot.trim(&path, limit, self.history_write_mode, marker)
         {
             tracing::warn!("could not trim history file at startup: {error}");
         }
@@ -425,6 +430,26 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         self.env_str("HISTTIMEFORMAT").map(|s| s.into_owned())
     }
 
+    /// Adds an explicit history entry using this session's current timestamp marker.
+    pub fn record_history_entry(&mut self, command: impl Into<String>) -> Result<(), error::Error> {
+        let marker = self.env.history_comment();
+        self.history_mut_or_init().add_recorded(command, marker)
+    }
+
+    /// Rewrites the selected file using the session's history settings.
+    pub fn write_history_file(&mut self, path: &Path) -> Result<(), error::Error> {
+        let path = self.absolute_path(path);
+        let marker = self.history_write_marker();
+        self.history_mut_or_init()
+            .flush_with_marker(path, false, false, marker)
+    }
+
+    fn history_write_marker(&self) -> Option<u8> {
+        self.env
+            .is_set("HISTTIMEFORMAT")
+            .then(|| self.env.history_comment())
+    }
+
     /// Reads history from `path` (or the shell's history file) into the current session.
     ///
     /// `new_only` reads entries past the last consumed position. When a read switches between
@@ -497,7 +522,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             let format = if params.is_some() {
                 self.explicit_history_import_format(&file)?
             } else {
-                ImportFormat::Stream
+                ImportFormat::Stream(self.env.history_comment())
             };
             let position = ReadPosition {
                 path,
@@ -513,7 +538,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 new_only,
                 format,
             )?;
-            self.history_file_state.multiline_reads |= matches!(format, ImportFormat::Multiline);
+            self.history_file_state.multiline_reads |= matches!(format, ImportFormat::Multiline(_));
             Ok(())
         })();
         if alternate
@@ -541,12 +566,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     }
 
     fn history_import_format(&self, bytes: &[u8]) -> ImportFormat {
-        let starts_with_timestamp = is_timestamp_marker(bytes);
+        let marker = self.env.history_comment();
+        let starts_with_timestamp = is_timestamp_marker(bytes, marker);
         let time_format_set = self.env.is_set("HISTTIMEFORMAT");
         if self.history_file_state.multiline_reads || (starts_with_timestamp && time_format_set) {
-            ImportFormat::Multiline
+            ImportFormat::Multiline(marker)
         } else if starts_with_timestamp || time_format_set {
-            ImportFormat::Timestamped
+            ImportFormat::Timestamped(marker)
         } else {
             ImportFormat::Plain
         }
@@ -676,8 +702,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         } else {
             0
         };
-        for item in imported.iter().skip(overlap).cloned() {
-            history.add(item)?;
+        for item in imported.iter().skip(overlap) {
+            history.append_item_from(&imported, item)?;
         }
         if let Some(limit) = size_limit {
             history.retain_last_preserving_retry(limit);
@@ -794,9 +820,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
     /// Appends under the caller's lock when the portable write policy is in use.
     fn append_history_unlocked(&mut self, path: &Path) -> Result<(), error::Error> {
-        let write_timestamps = self.env.is_set("HISTTIMEFORMAT");
+        let marker = self.history_write_marker();
         if let Some(history) = &mut self.history {
-            match history.append_unsaved(path, write_timestamps) {
+            match history.append_unsaved(path, marker) {
                 Ok(append) => self.history_file_state.own_appends.extend(append),
                 Err(error) => {
                     history.mark_dirty_retry();
@@ -841,8 +867,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         };
 
         if let Some(history) = &mut self.history {
-            for item in pending {
-                history.add(item)?;
+            for (item, timestamp) in pending {
+                history.add_with_timestamp(item, timestamp)?;
             }
         }
         read_result?;
@@ -863,6 +889,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             // See if there's *any* time format configured. That triggers writing out
             // timestamps.
             let write_timestamps = self.env.is_set("HISTTIMEFORMAT");
+            let marker = self.env.history_comment();
             // BrushX appends by default; `shopt -u histappend` selects bash's overwrite.
             // Non-interactive shells have no `histappend` setting of their own and keep the
             // historical append behavior when history is enabled explicitly.
@@ -870,11 +897,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             let file_limit = self.history_file_size_limit();
 
             if let Some(history) = &mut self.history {
-                history.save_with_limit(
+                history.save_with_file_settings(
                     history_file_path.as_path(),
                     append,
                     append, /* unsaved items only when appending */
                     write_timestamps,
+                    marker,
                     file_limit,
                 )?;
             }
@@ -930,7 +958,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         };
 
         let size_limit = self.history_size_limit();
-
+        let marker = self.env.history_comment();
         let history = self.history_mut_or_init();
 
         if controls.contains(&HistoryControl::IgnoreSpace) && command.starts_with(' ') {
@@ -948,12 +976,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             history.retain(|item| item.command_line != command);
         }
 
-        history.add(crate::history::Item {
-            id: 0,
-            command_line: command.to_owned(),
-            timestamp: Some(crate::history::ItemTimestamp::now()),
-            dirty: true,
-        })?;
+        history.add_recorded(command, marker)?;
         if let Some(limit) = size_limit {
             history.retain_last_preserving_retry(limit);
         }
@@ -1587,32 +1610,38 @@ mod tests {
 
     #[test]
     fn complete_record_end_waits_for_a_timestamped_command() {
-        assert_eq!(complete_record_end(b"#1700000000\n"), 0);
-        assert_eq!(complete_record_end(b"#1700000000\ncmd\n"), 16);
-        assert_eq!(complete_record_end(b"#1700000000\ncmd\n#1700000001\n"), 16);
-        assert_eq!(complete_record_end(b"cmd\n"), 4);
-        assert_eq!(complete_record_end(b"#1700000000\nonly-one\n#1\n"), 21);
-        assert_eq!(complete_record_end(b"#1\n#2\nbody\n"), 11);
-        assert_eq!(complete_record_end(b"#1\n#2\n"), 0);
-        assert_eq!(complete_record_end(b"#1\n\r\n"), 0);
-        assert_eq!(complete_record_end(b"#1\nbody\n#2\n#3\n"), 8);
+        assert_eq!(complete_record_end(b"#1700000000\n", b'#'), 0);
+        assert_eq!(complete_record_end(b"#1700000000\ncmd\n", b'#'), 16);
+        assert_eq!(
+            complete_record_end(b"#1700000000\ncmd\n#1700000001\n", b'#'),
+            16
+        );
+        assert_eq!(complete_record_end(b"cmd\n", b'#'), 4);
+        assert_eq!(
+            complete_record_end(b"#1700000000\nonly-one\n#1\n", b'#'),
+            21
+        );
+        assert_eq!(complete_record_end(b"#1\n#2\nbody\n", b'#'), 11);
+        assert_eq!(complete_record_end(b"#1\n#2\n", b'#'), 0);
+        assert_eq!(complete_record_end(b"#1\n\r\n", b'#'), 0);
+        assert_eq!(complete_record_end(b"#1\nbody\n#2\n#3\n", b'#'), 8);
         let prefix = b"#-5\r\n# 7\r\n";
         let pending = b"#9223372036854775808\r\n#123suffix\r\n";
         let partial = [prefix.as_slice(), pending, b"echo"].concat();
-        assert_eq!(complete_record_end(&partial), prefix.len());
+        assert_eq!(complete_record_end(&partial, b'#'), prefix.len());
         let complete = [partial.as_slice(), b" ok\r\n"].concat();
-        assert_eq!(complete_record_end(&complete), complete.len());
+        assert_eq!(complete_record_end(&complete, b'#'), complete.len());
         let raw = [
             prefix.as_slice(),
             b"#123suffix\r\nfirst\r\n#-6\r\n#456\xff\r\nlast\r\n",
         ]
         .concat();
         assert_eq!(
-            crate::history_file::trim_history_bytes(&raw, 2),
+            crate::history_file::trim_history_bytes(&raw, 2, b'#'),
             &raw[prefix.len()..]
         );
         assert_eq!(
-            crate::history_file::trim_history_bytes(&raw, 3),
+            crate::history_file::trim_history_bytes(&raw, 3, b'#'),
             &raw[b"#-5\r\n".len()..]
         );
     }
@@ -1643,6 +1672,41 @@ mod tests {
                 .and_then(|item| item.timestamp),
             crate::history::ItemTimestamp::from_unix_seconds(123)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shared_history_remembers_custom_markers_across_trim_and_append()
+    -> Result<(), error::Error> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history");
+        std::fs::write(&path, b"@1\nold\n@2 stamp\nfirst line\nsecond line\n")?;
+
+        let mut shell = startup_shell(&path).await?;
+        shell.set_env_global("histchars", ShellVariable::new("!^@"))?;
+        shell.set_env_global("HISTFILESIZE", ShellVariable::new("1"))?;
+        shell.set_env_global("HISTTIMEFORMAT", ShellVariable::new("%s "))?;
+        shell.load_startup_history()?;
+        assert_eq!(history_lines(&shell), ["old", "first line\nsecond line"]);
+        assert_eq!(
+            std::fs::read(&path)?,
+            b"@2 stamp\nfirst line\nsecond line\n"
+        );
+
+        shell.set_env_global("histchars", ShellVariable::new("!^%"))?;
+        shell.record_history_entry("local")?;
+        shell.set_env_global("histchars", ShellVariable::new("!^@"))?;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)?
+            .write_all(b"@3\nforeign\n")?;
+        shell.share_history()?;
+        shell.read_new_history()?;
+        assert_eq!(
+            history_lines(&shell),
+            ["old", "first line\nsecond line", "foreign", "local"]
+        );
+        assert!(std::fs::read_to_string(&path)?.contains("\n%"));
         Ok(())
     }
 

@@ -43,28 +43,34 @@ pub(crate) struct State {
 #[derive(Clone, Copy)]
 pub(crate) enum ImportFormat {
     /// Group the lines following each timestamp, as in BrushX's shared history.
-    Stream,
+    Stream(u8),
     /// Each nonempty line is a command, including lines beginning with a marker.
     Plain,
     /// Each nonempty line is a command. A marker supplies the next command's timestamp.
-    Timestamped,
+    Timestamped(u8),
     /// Each marker begins a command that can span multiple lines.
-    Multiline,
+    Multiline(u8),
 }
 
 impl ImportFormat {
     pub(crate) const fn is_marker(self, line: &[u8]) -> bool {
-        !matches!(self, Self::Plain) && is_timestamp_marker(line)
+        match self {
+            Self::Plain => false,
+            Self::Stream(marker) | Self::Timestamped(marker) | Self::Multiline(marker) => {
+                is_timestamp_marker(line, marker)
+            }
+        }
     }
 
     pub(crate) fn complete_end(self, bytes: &[u8]) -> usize {
-        if matches!(self, Self::Plain) {
-            bytes
+        match self {
+            Self::Plain => bytes
                 .iter()
                 .rposition(|&byte| byte == b'\n')
-                .map_or(0, |i| i + 1)
-        } else {
-            complete_record_end(bytes)
+                .map_or(0, |i| i + 1),
+            Self::Stream(marker) | Self::Timestamped(marker) | Self::Multiline(marker) => {
+                complete_record_end(bytes, marker)
+            }
         }
     }
 }
@@ -152,10 +158,10 @@ pub(crate) fn tail_checksum(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// A Bash history timestamp starts with '#' immediately followed by an ASCII
+/// A Bash history timestamp starts with the history comment byte followed by an ASCII
 /// digit. The remaining bytes do not affect the record boundary.
-pub(crate) const fn is_timestamp_marker(line: &[u8]) -> bool {
-    matches!(line, [b'#', b'0'..=b'9', ..])
+pub(crate) const fn is_timestamp_marker(line: &[u8], marker: u8) -> bool {
+    matches!(line, [first, b'0'..=b'9', ..] if *first == marker)
 }
 
 /// Iterates over complete file lines other than timestamp markers, with their end offsets.
@@ -177,7 +183,7 @@ pub(crate) fn history_line_ends(
 /// A newline normally completes a record, but in a timestamped file a timestamp without a
 /// following command is only half a record. Leave that timestamp for the next read rather than
 /// committing the cursor past it.
-pub(crate) fn complete_record_end(bytes: &[u8]) -> usize {
+pub(crate) fn complete_record_end(bytes: &[u8], marker: u8) -> usize {
     let Some(last_newline) = bytes.iter().rposition(|byte| *byte == b'\n') else {
         return 0;
     };
@@ -187,7 +193,7 @@ pub(crate) fn complete_record_end(bytes: &[u8]) -> usize {
     let mut trailing_timestamp = None;
     let mut has_command = false;
     for line in lines {
-        if is_timestamp_marker(line) {
+        if is_timestamp_marker(line, marker) {
             if has_command || trailing_timestamp.is_none() {
                 trailing_timestamp = Some(offset);
                 has_command = false;
@@ -209,12 +215,12 @@ pub(crate) fn complete_record_end(bytes: &[u8]) -> usize {
 ///
 /// Timestamp lines (`#<digits>`) start entries; otherwise each newline-terminated line is an
 /// entry. The returned bytes preserve the original encoding, line endings, and timestamp lines.
-pub(crate) fn trim_history_bytes(contents: &[u8], max_items: usize) -> Vec<u8> {
+pub(crate) fn trim_history_bytes(contents: &[u8], max_items: usize, marker: u8) -> Vec<u8> {
     let lines: Vec<&[u8]> = contents.split_inclusive(|byte| *byte == b'\n').collect();
     let mut entries: Vec<Vec<&[u8]>> = Vec::new();
     let mut timed = false;
     for line in lines {
-        if is_timestamp_marker(line) {
+        if is_timestamp_marker(line, marker) {
             timed = true;
             entries.push(vec![line]);
         } else if timed {
@@ -246,6 +252,7 @@ pub(crate) fn trim_history_file(
     path: &Path,
     max_items: usize,
     mode: crate::history::HistoryWriteMode,
+    marker: u8,
 ) -> Result<(), error::Error> {
     if !path.try_exists()? {
         return Ok(());
@@ -260,7 +267,7 @@ pub(crate) fn trim_history_file(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    let trimmed = trim_history_bytes(&contents, max_items);
+    let trimmed = trim_history_bytes(&contents, max_items, marker);
     if trimmed == contents {
         return Ok(());
     }
