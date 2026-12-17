@@ -8,7 +8,7 @@ BrushX changes are recorded here. Earlier releases listed below belong to
 
 ## [Unreleased]
 
-## [0.1.2] - 2026-12-17
+## [0.1.1] - 2026-12-17
 
 - Let embedded hosts register mode-aware Reedline key sequences and native
   editing actions alongside their existing single-key callbacks.

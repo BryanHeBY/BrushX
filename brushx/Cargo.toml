@@ -1,7 +1,7 @@
 [package]
 name = "brushx"
 description = "BrushX, a Bash-compatible shell written in Rust and built for embedding"
-version = "0.1.2"
+version = "0.1.1"
 authors.workspace = true
 categories.workspace = true
 edition.workspace = true
@@ -34,4 +34,4 @@ workspace = true
 embed-resource = "3.0.12"
 
 [dependencies]
-brushx-shell = { version = "^0.1.2", path = "../brushx-shell", default-features = false }
+brushx-shell = { version = "^0.1.1", path = "../brushx-shell", default-features = false }
