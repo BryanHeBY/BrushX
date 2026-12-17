@@ -1,5 +1,7 @@
+use std::time::Instant;
+
 use crate::{
-    PromptEditMode,
+    EditCommand, PromptEditMode,
     enums::{EventStatus, ReedlineEvent, ReedlineRawEvent},
 };
 
@@ -19,6 +21,31 @@ pub trait EditMode: Send {
     /// Unread synthetic input stays with the mode when a line is submitted.
     fn next_replay_event(&mut self) -> Option<ReedlineRawEvent> {
         None
+    }
+
+    /// The deadline of an input sequence waiting for another key.
+    ///
+    /// Reedline will wake for this deadline even if no key arrives.
+    fn input_deadline(&self) -> Option<Instant> {
+        None
+    }
+
+    /// Resolve the pending sequence when its deadline expires.
+    ///
+    /// Consume the expired deadline before returning. The returned event, if
+    /// any, is applied before the next queued input. Return `Some` when a host
+    /// edit hook must run before the next input, even for [`ReedlineEvent::None`].
+    fn handle_input_timeout(&mut self, _now: Instant) -> Option<ReedlineEvent> {
+        None
+    }
+
+    /// Discard input that belongs only to the current read.
+    ///
+    /// When `preserve_pending_text` is true, return ordinary pending text as
+    /// edit commands to apply to the draft before restarting. Do not replay a
+    /// pending binding or a callback. Macro replay can stay queued across reads.
+    fn reset_input(&mut self, _preserve_pending_text: bool) -> Vec<EditCommand> {
+        Vec::new()
     }
 
     /// What to display in the prompt indicator

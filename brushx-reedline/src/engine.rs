@@ -67,8 +67,7 @@ use {
             Arc,
             atomic::{AtomicBool, Ordering, fence},
         },
-        time::Duration,
-        time::SystemTime,
+        time::{Duration, Instant, SystemTime},
     },
 };
 
@@ -1882,6 +1881,19 @@ impl Reedline {
             || self.host_edit_hook.is_some()
     }
 
+    /// Wait no longer than the next periodic poll or the edit mode's deadline.
+    fn input_poll_timeout(&self, periodic: bool) -> Option<Duration> {
+        periodic
+            .then_some(self.poll_interval)
+            .into_iter()
+            .chain(
+                self.edit_mode
+                    .input_deadline()
+                    .map(|deadline| deadline.saturating_duration_since(Instant::now())),
+            )
+            .min()
+    }
+
     /// Reset the per-call state at the start of a `read_line`, before anything
     /// can fail.
     ///
@@ -1910,6 +1922,14 @@ impl Reedline {
     /// Helper implementing the logic for [`Reedline::read_line()`] to be wrapped
     /// in a `raw_mode` context.
     fn read_line_helper(&mut self, prompt: &dyn Prompt) -> Result<Signal> {
+        let result = self.run_input_loop(prompt);
+        if !matches!(result, Ok(Signal::RestartInput)) {
+            let _ = self.edit_mode.reset_input(false);
+        }
+        result
+    }
+
+    fn run_input_loop(&mut self, prompt: &dyn Prompt) -> Result<Signal> {
         self.submit_cursor = None;
         let suspended_state = self.begin_read();
         self.ordered_repaint = false;
@@ -1960,7 +1980,12 @@ impl Reedline {
                         self.last_render_snapshot = None;
                         self.suspended_state = Some(self.painter.state_before_suspension());
                         self.dismiss_host_completions();
-                        if !keep_draft {
+                        let pending_edits = self.edit_mode.reset_input(keep_draft);
+                        if keep_draft {
+                            if !pending_edits.is_empty() {
+                                self.run_edit_commands(&pending_edits);
+                            }
+                        } else {
                             self.set_host_buffer(String::new(), 0);
                         }
                         self.editor.clear_selection();
@@ -2004,6 +2029,24 @@ impl Reedline {
                 self.settle_completions(prompt)?;
             }
 
+            if !self.immediately_accept
+                && let Some(deadline) = self.edit_mode.input_deadline()
+            {
+                let now = Instant::now();
+                if deadline <= now
+                    && let Some(event) = self.edit_mode.handle_input_timeout(now)
+                {
+                    if let ControlFlow::Break(signal) =
+                        self.dispatch_reedline_events(prompt, vec![event], false, false, None)?
+                    {
+                        return Ok(signal);
+                    }
+                    // A resolved binding may have queued work for the host
+                    // edit hook. Let it run before replay or another key.
+                    continue;
+                }
+            }
+
             if !self.immediately_accept && self.ordered_events.is_some() {
                 let replay = self.edit_mode.next_replay_event().map(Event::from);
                 let next = replay.or_else(|| self.ordered_events.as_mut()?.pop_front());
@@ -2021,12 +2064,22 @@ impl Reedline {
             }
 
             if !self.immediately_accept && self.ordered_events.is_some() {
+                let timeout = self.input_poll_timeout(true).unwrap_or(self.poll_interval);
                 if let Some(source) = &mut self.input_source {
-                    if let Some(event) = source(self.poll_interval)? {
+                    if let Some(event) = source(timeout)? {
                         if self.host_display.is_some()
                             && let Event::Resize(width, height) = &event
                         {
                             self.host_display_size = ((*width).max(1), (*height).max(1));
+                        }
+                        if self
+                            .edit_mode
+                            .input_deadline()
+                            .is_some_and(|deadline| deadline <= Instant::now())
+                            && let Some(queue) = &mut self.ordered_events
+                        {
+                            queue.push_back(event);
+                            continue;
                         }
                         if let ControlFlow::Break(signal) =
                             self.process_input_batch(prompt, vec![event])?
@@ -2041,8 +2094,8 @@ impl Reedline {
             let mut events: Vec<Event> = vec![];
 
             if !self.immediately_accept {
-                if needs_polling || completer_pending {
-                    if event::poll(self.poll_interval)? {
+                if let Some(timeout) = self.input_poll_timeout(needs_polling || completer_pending) {
+                    if event::poll(timeout)? {
                         events.push(crossterm::event::read()?);
                     }
                 } else {
@@ -2062,7 +2115,12 @@ impl Reedline {
                 if events.len() > EVENTS_THRESHOLD
                     || events.iter().any(|e| matches!(e, Event::Resize(_, _)))
                 {
-                    while !Self::line_input_completed(&events) && event::poll(POLL_WAIT)? {
+                    while !Self::line_input_completed(&events)
+                        && event::poll(
+                            self.input_poll_timeout(false)
+                                .map_or(POLL_WAIT, |timeout| POLL_WAIT.min(timeout)),
+                        )?
+                    {
                         events.push(crossterm::event::read()?);
                     }
                 }
@@ -2426,6 +2484,23 @@ impl Reedline {
             && !typed_bracket
             && matches!(reedline_events.as_slice(), [ReedlineEvent::Edit(edits)]
                 if matches!(edits.as_slice(), [EditCommand::InsertChar(_)]));
+        self.dispatch_reedline_events(
+            prompt,
+            reedline_events,
+            defer_insert_repaint,
+            typed_bracket,
+            paste_start,
+        )
+    }
+
+    fn dispatch_reedline_events(
+        &mut self,
+        prompt: &dyn Prompt,
+        reedline_events: Vec<ReedlineEvent>,
+        defer_insert_repaint: bool,
+        typed_bracket: bool,
+        paste_start: Option<usize>,
+    ) -> Result<ControlFlow<Signal>> {
         // The mode machine has parsed this batch, so the rest policy it
         // declares is now final. Relay it to the editor before running the
         // emitted commands so a command a mode transition issued (e.g. the
@@ -3157,6 +3232,7 @@ impl Reedline {
             // decline to stay as they were.
             for standby in &mut self.standby_edit_modes {
                 if let EventStatus::Handled = standby.handle_mode_specific_event(event.clone()) {
+                    let _ = self.edit_mode.reset_input(false);
                     std::mem::swap(&mut self.edit_mode, standby);
                     status = EventStatus::Handled;
                     break;
@@ -8087,6 +8163,156 @@ mod tests {
             reedline.input_needs_polling(),
             "a printer without its own answer must keep the loop polling"
         );
+    }
+
+    struct PendingKeyMode {
+        pending: bool,
+        start: Instant,
+        expired: Arc<AtomicBool>,
+        resolved: Arc<AtomicBool>,
+        emacs: Emacs,
+    }
+
+    impl EditMode for PendingKeyMode {
+        fn parse_event(&mut self, event: ReedlineRawEvent) -> ReedlineEvent {
+            let event = Event::from(event);
+            if matches!(&event, Event::Key(key) if key.code == KeyCode::Char('j')) {
+                self.pending = true;
+                return ReedlineEvent::None;
+            }
+            self.emacs
+                .parse_event(ReedlineRawEvent::try_from(event).expect("validated input"))
+        }
+
+        fn edit_mode(&self) -> PromptEditMode {
+            self.emacs.edit_mode()
+        }
+
+        fn input_deadline(&self) -> Option<Instant> {
+            self.pending.then(|| {
+                if self.expired.load(Ordering::Relaxed) {
+                    self.start
+                } else {
+                    self.start + Duration::from_secs(60)
+                }
+            })
+        }
+
+        fn handle_input_timeout(&mut self, now: Instant) -> Option<ReedlineEvent> {
+            assert!(
+                self.input_deadline()
+                    .is_some_and(|deadline| deadline <= now)
+            );
+            self.pending = false;
+            self.resolved.store(true, Ordering::Relaxed);
+            Some(ReedlineEvent::None)
+        }
+
+        fn reset_input(&mut self, preserve_pending_text: bool) -> Vec<EditCommand> {
+            if std::mem::take(&mut self.pending) && preserve_pending_text {
+                vec![EditCommand::InsertChar('j')]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    fn pending_key_engine() -> (Reedline, Arc<AtomicBool>, Arc<AtomicBool>) {
+        let expired = Arc::new(AtomicBool::new(false));
+        let resolved = Arc::new(AtomicBool::new(false));
+        let engine = Reedline::create()
+            .with_poll_interval(Duration::from_secs(300))
+            .with_edit_mode(Box::new(PendingKeyMode {
+                pending: false,
+                start: Instant::now(),
+                expired: Arc::clone(&expired),
+                resolved: Arc::clone(&resolved),
+                emacs: Emacs::default(),
+            }));
+        (engine, expired, resolved)
+    }
+
+    #[rstest]
+    #[case(false)]
+    #[case(true)]
+    fn input_deadline_resolves_before_next_host_key(#[case] key_at_deadline: bool) -> Result<()> {
+        let (mut engine, expired, resolved) = pending_key_engine();
+        engine.set_host_edit_action_hook(Some(Box::new(move |editor| {
+            if resolved.swap(false, Ordering::Relaxed) {
+                assert_eq!(editor.host_buffer(), (String::new(), 0));
+                editor.set_host_buffer("j".to_owned(), 1);
+            }
+            HostEditAction::Continue
+        })));
+        let mut read_count = 0;
+        engine.set_host_display(
+            (80, 24),
+            move |timeout| {
+                let read = read_count;
+                read_count += 1;
+                let key = match read {
+                    0 => {
+                        assert_eq!(timeout, Duration::from_secs(300));
+                        KeyCode::Char('j')
+                    }
+                    1 => {
+                        assert!(timeout <= Duration::from_secs(60));
+                        expired.store(true, Ordering::Relaxed);
+                        if !key_at_deadline {
+                            return Ok(None);
+                        }
+                        KeyCode::Char('x')
+                    }
+                    2 if !key_at_deadline => KeyCode::Char('x'),
+                    _ => KeyCode::Enter,
+                };
+                Ok(Some(Event::Key(KeyEvent::new(key, KeyModifiers::NONE))))
+            },
+            |_| {},
+        );
+        assert_eq!(
+            engine.read_line(&DefaultPrompt::default())?,
+            Signal::Success("jx".to_owned())
+        );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(false, "")]
+    #[case(true, "seedj")]
+    fn input_restart_only_preserves_plain_pending_text(
+        #[case] keep_draft: bool,
+        #[case] expected: &str,
+    ) -> Result<()> {
+        let (mut engine, expired, resolved) = pending_key_engine();
+        let restart = Arc::clone(&expired);
+        engine.set_host_edit_action_hook(Some(Box::new(move |_| {
+            if restart.swap(false, Ordering::Relaxed) {
+                HostEditAction::Restart { keep_draft }
+            } else {
+                HostEditAction::Continue
+            }
+        })));
+        engine.set_host_buffer("seed".to_owned(), 4);
+        engine.set_host_display(
+            (80, 24),
+            move |_| {
+                expired.store(true, Ordering::Relaxed);
+                Ok(Some(Event::Key(KeyEvent::new(
+                    KeyCode::Char('j'),
+                    KeyModifiers::NONE,
+                ))))
+            },
+            |_| {},
+        );
+        assert_eq!(
+            engine.read_line(&DefaultPrompt::default())?,
+            Signal::RestartInput
+        );
+        assert_eq!(engine.host_buffer(), (expected.to_owned(), expected.len()));
+        assert_eq!(engine.edit_mode.input_deadline(), None);
+        assert!(!resolved.load(Ordering::Relaxed));
+        Ok(())
     }
 
     #[test]
