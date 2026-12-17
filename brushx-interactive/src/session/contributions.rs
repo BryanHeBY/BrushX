@@ -161,6 +161,8 @@ pub enum KeyBindingSource {
     Readline,
     /// A host sequence binding.
     Host,
+    /// A fallback registered through [`HostKeyBinding`].
+    HostFallback,
     /// The editor's built-in bindings.
     EditorDefault,
 }

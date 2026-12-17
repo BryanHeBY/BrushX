@@ -208,10 +208,12 @@ editor defaults. Legacy single-stroke fallbacks retain their existing priority.
 Call `SessionExtensions::key_sequence_status` to inspect the matching source,
 blocking prefix, and shared prefixes for a sequence in one mode. A terminal
 control such as the configured interrupt key can occupy a sequence or block a
-longer binding. The query uses the active configuration during a read and the
-published configuration between reads. It uses the same terminal encoding as
-matching, so `Ctrl-I` and Tab can refer to the same key. Snapshot-enabled
-sessions apply changes to host bindings when the next input round opens.
+longer binding. The query reports eligible legacy single-stroke callbacks as
+`KeyBindingSource::HostFallback`. They handle a stroke when Readline and host
+sequences leave it available. The query uses the active configuration during a
+read and the published configuration between reads. It uses the same terminal
+encoding as matching, so `Ctrl-I` and Tab can refer to the same key. Sessions
+with snapshots apply changes to host bindings when the next input round opens.
 
 ## Themes and restarting an editor round
 

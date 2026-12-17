@@ -423,7 +423,8 @@ impl BindingMaps {
         }
         if stroke_is_unconfigured
             && let [stroke] = self.chord.as_slice()
-            && let Some(count) = self.digit_argument(stroke)
+            && mode == ReadlineKeymap::Emacs
+            && let Some(count) = digit_argument(stroke, self.argument_count)
         {
             self.clear_chord();
             self.argument_count = Some(count);
@@ -454,20 +455,6 @@ impl BindingMaps {
             Some(ReedlineEvent::None)
         } else {
             raw.map(|byte| self.unbound_terminal_byte(byte))
-        }
-    }
-
-    fn digit_argument(&self, stroke: &KeyStroke) -> Option<usize> {
-        if !self.vi_enabled
-            && !stroke.control
-            && (stroke.alt || self.argument_count.is_some())
-            && let Key::Character(character) = stroke.key
-            && let Some(digit) = character.to_digit(10)
-        {
-            let count = self.argument_count.unwrap_or_default();
-            Some((count * 10 + digit as usize).min(65_536))
-        } else {
-            None
         }
     }
 
@@ -528,7 +515,9 @@ impl BindingMaps {
             if let Some((stroke, raw)) = stroke_for_key(first) {
                 if !self.map(mode).is_configured(&stroke, true) {
                     // An unmatched host prefix gives its first key back to the default editor.
-                    if let Some(count) = self.digit_argument(&stroke) {
+                    if mode == ReadlineKeymap::Emacs
+                        && let Some(count) = digit_argument(&stroke, self.argument_count)
+                    {
                         self.argument_count = Some(count);
                         return ReedlineEvent::None;
                     }
@@ -643,27 +632,40 @@ impl BindingMaps {
                 sequence: sequence.clone(),
                 source: KeyBindingSource::Readline,
             });
-        let host_map = self.extensions.as_ref().map(HostMap::capture);
-        let host_sequences = host_map
+        let bundles = self
+            .extensions
             .as_ref()
-            .is_some_and(|map| !map.bindings.is_empty());
+            .map_or_else(Vec::new, |extensions| extensions.contributions().1);
+        let host_sequences = bundles
+            .iter()
+            .any(|bundle| !bundle.key_sequences.is_empty());
         let interrupts = self
             .terminal_interrupts(host_sequences)
             .map(terminal_binding);
         let terminal_edits = self.terminal_keys.iter().filter_map(|(byte, function)| {
             function.as_ref()?;
             // Readline can override terminal editing functions such as VKILL.
-            let configured = crate::terminal_keys::decode(&[*byte], false)
-                .and_then(|(stroke, _)| stroke)
+            let configured = decode_single_stroke(&[*byte])
                 .is_some_and(|stroke| bindings.is_configured(&stroke, host_sequences));
             (!configured).then(|| terminal_binding(*byte))
         });
-        let host = host_map
+        let host_bindings = bundles
             .iter()
-            .flat_map(|map| map.in_mode(mode))
-            .map(|entry| KeySequenceConflict {
-                sequence: entry.binding.sequence.clone(),
-                source: KeyBindingSource::Host,
+            .flat_map(|bundle| &bundle.key_sequences)
+            .filter(|binding| binding.mode.is_none_or(|value| value == mode));
+        let host = host_bindings.clone().map(|binding| KeySequenceConflict {
+            sequence: binding.sequence.clone(),
+            source: KeyBindingSource::Host,
+        });
+        let legacy_host = bundles
+            .iter()
+            .flat_map(|bundle| &bundle.keys)
+            .filter(|binding| {
+                bindings.can_fall_back_to_host(&binding.key, mode, host_bindings.clone())
+            })
+            .map(|binding| KeySequenceConflict {
+                sequence: binding.key.clone().into(),
+                source: KeyBindingSource::HostFallback,
             });
         let current = bindings.get_current();
         let defaults = current.into_keys().map(|sequence| KeySequenceConflict {
@@ -675,6 +677,7 @@ impl BindingMaps {
             .chain(explicit)
             .chain(terminal_edits)
             .chain(host)
+            .chain(legacy_host)
             .chain(defaults)
         {
             let Some(other) = normalize_host_sequence(&binding.sequence) else {
@@ -702,11 +705,7 @@ impl BindingMaps {
             }
         }
 
-        if status.source.is_none()
-            && let KeySequence::Strokes(keys) = sequence
-            && let [key] = keys.as_slice()
-            && ordinary_character(key).is_some()
-        {
+        if status.source.is_none() && has_default_key(sequence, &bytes, mode) {
             status.source = Some(KeyBindingSource::EditorDefault);
         }
         status.shared_prefixes.sort_by_key(|binding| {
@@ -714,7 +713,8 @@ impl BindingMaps {
                 KeyBindingSource::TerminalControl => 0,
                 KeyBindingSource::Readline => 1,
                 KeyBindingSource::Host => 2,
-                KeyBindingSource::EditorDefault => 3,
+                KeyBindingSource::HostFallback => 3,
+                KeyBindingSource::EditorDefault => 4,
             };
             (priority, binding.sequence.to_string())
         });
@@ -731,6 +731,34 @@ impl BindingMaps {
             char::REPLACEMENT_CHARACTER
         };
         ReedlineEvent::Edit(vec![reedline::EditCommand::InsertChar(character)])
+    }
+}
+
+fn digit_argument(stroke: &KeyStroke, count: Option<usize>) -> Option<usize> {
+    if !stroke.control
+        && (stroke.alt || count.is_some())
+        && let Key::Character(character) = stroke.key
+        && let Some(digit) = character.to_digit(10)
+    {
+        Some((count.unwrap_or_default() * 10 + digit as usize).min(65_536))
+    } else {
+        None
+    }
+}
+
+fn decode_single_stroke(bytes: &[u8]) -> Option<KeyStroke> {
+    let (stroke, length) = crate::terminal_keys::decode(bytes, false)?;
+    stroke.filter(|_| length == bytes.len())
+}
+
+fn has_default_key(sequence: &KeySequence, bytes: &[u8], mode: ReadlineKeymap) -> bool {
+    let is_default = |key: &KeyStroke| {
+        ordinary_character(key).is_some()
+            || (mode == ReadlineKeymap::Emacs && digit_argument(key, None).is_some())
+    };
+    match sequence {
+        KeySequence::Strokes(keys) => matches!(keys.as_slice(), [key] if is_default(key)),
+        KeySequence::Bytes(_) => decode_single_stroke(bytes).as_ref().is_some_and(is_default),
     }
 }
 
@@ -822,6 +850,32 @@ fn share_first_key(left: &KeySequence, right: &KeySequence, bytes: &[u8], other:
 }
 
 impl UpdatableBindings {
+    fn can_fall_back_to_host<'a>(
+        &self,
+        key: &KeyStroke,
+        mode: ReadlineKeymap,
+        mut host_bindings: impl Iterator<Item = &'a HostKeySequenceBinding>,
+    ) -> bool {
+        let bytes = normalized_stroke_bytes(key);
+        // Legacy callbacks match the decoded stroke directly. For example,
+        // a terminal sends a Tab stroke for the byte produced by Ctrl-I.
+        if (mode == ReadlineKeymap::Emacs && digit_argument(key, None).is_some())
+            || decode_single_stroke(&bytes).is_some_and(|stroke| stroke != *key)
+        {
+            return false;
+        }
+        match self.match_chord(std::slice::from_ref(key)) {
+            ChordMatch::Unbound => true,
+            // A host sequence can return its first stroke to the fallback on replay.
+            ChordMatch::Prefix => host_bindings.any(|binding| {
+                EncodedSequence::new(&binding.sequence)
+                    .compare(std::slice::from_ref(&bytes), &bytes)
+                    == SequenceMatch::Prefix
+            }),
+            _ => false,
+        }
+    }
+
     fn has_byte_chords(&self) -> bool {
         !self.raw_mappings.is_empty()
             || self
@@ -1766,14 +1820,14 @@ mod tests {
     #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
     fn host_key_removal_waits_for_the_next_input() -> Result<(), Box<dyn std::error::Error>> {
         let extensions = SessionExtensions::with_input_config_snapshots();
+        let key = alt('s');
+        let sequence = KeySequence::from(key.clone());
+        let mode = ReadlineKeymap::Emacs;
         let registration = extensions.register(
             extensions.config_version(),
             SessionContributions {
                 keys: vec![HostKeyBinding {
-                    key: KeyStroke {
-                        alt: true,
-                        ..KeyStroke::from(Key::Character('s'))
-                    },
+                    key: key.clone(),
                     handler: std::sync::Arc::new(|_| Ok(KeyDecision::SubmitRaw)),
                 }],
                 ..SessionContributions::default()
@@ -1781,17 +1835,13 @@ mod tests {
         )?;
         let mut maps = BindingMaps::new(reedline::default_emacs_keybindings());
         maps.set_session_extensions(Some(extensions.clone()));
-        let key = crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
-            reedline::KeyCode::Char('s'),
-            reedline::KeyModifiers::ALT,
-        ));
-
         let first = extensions.begin_input_config()?;
         let next_version = extensions.unregister(extensions.config_version(), registration)?;
         assert_eq!(
-            maps.chord_event(&key, Instant::now(), false),
-            Some(ReedlineEvent::None)
+            maps.key_sequence_status(mode, &sequence).source,
+            Some(KeyBindingSource::HostFallback)
         );
+        assert_eq!(maps.parse_event(key_event(&key)?), ReedlineEvent::None);
         let (version, _) = maps
             .take_host_handler()
             .ok_or_else(|| std::io::Error::other("missing host key handler"))?;
@@ -1800,7 +1850,11 @@ mod tests {
         drop(first);
 
         let _second = extensions.begin_input_config()?;
-        let _ = maps.chord_event(&key, Instant::now(), false);
+        assert_ne!(
+            maps.key_sequence_status(mode, &sequence).source,
+            Some(KeyBindingSource::HostFallback)
+        );
+        let _ = maps.parse_event(key_event(&key)?);
         assert!(maps.take_host_handler().is_none());
         Ok(())
     }
@@ -1810,10 +1864,9 @@ mod tests {
     fn unloading_a_host_key_keeps_the_users_later_binding() -> Result<(), Box<dyn std::error::Error>>
     {
         let extensions = SessionExtensions::new();
-        let stroke = KeyStroke {
-            alt: true,
-            ..KeyStroke::from(Key::Character('s'))
-        };
+        let stroke = control('b');
+        let sequence = KeySequence::from(stroke.clone());
+        let mode = ReadlineKeymap::Emacs;
         let registration = extensions.register(
             extensions.config_version(),
             SessionContributions {
@@ -1826,31 +1879,136 @@ mod tests {
         )?;
         let mut maps = BindingMaps::new(reedline::default_emacs_keybindings());
         maps.set_session_extensions(Some(extensions.clone()));
-        let key = || {
-            crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
-                reedline::KeyCode::Char('s'),
-                reedline::KeyModifiers::ALT,
-            ))
-        };
         assert_eq!(
-            maps.chord_event(&key(), Instant::now(), false),
-            Some(ReedlineEvent::None)
+            maps.key_sequence_status(mode, &sequence).source,
+            Some(KeyBindingSource::HostFallback)
         );
+        assert_eq!(maps.parse_event(key_event(&stroke)?), ReedlineEvent::None);
         assert!(maps.take_host_handler().is_some());
 
         let user_binding = KeyAction::ShellCommand("echo bound".to_owned());
-        assert!(
-            maps.bind(stroke.clone().into(), user_binding.clone())
-                .is_ok()
+        maps.bind(sequence.clone(), user_binding.clone())?;
+        assert_eq!(
+            maps.key_sequence_status(mode, &sequence).source,
+            Some(KeyBindingSource::Readline)
         );
-        let _ = maps.chord_event(&key(), Instant::now(), false);
+        assert_eq!(
+            maps.parse_event(key_event(&stroke)?),
+            ReedlineEvent::ExecuteHostCommand("echo bound".into())
+        );
         assert!(maps.take_host_handler().is_none());
-        assert!(
-            extensions
-                .unregister(extensions.config_version(), registration)
-                .is_ok()
+        extensions.unregister(extensions.config_version(), registration)?;
+        assert_eq!(
+            maps.key_sequence_status(mode, &sequence).source,
+            Some(KeyBindingSource::Readline)
         );
-        assert_eq!(maps.get_current().get(&stroke.into()), Some(&user_binding));
+        assert_eq!(maps.get_current().get(&sequence), Some(&user_binding));
+        Ok(())
+    }
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn key_status_distinguishes_legacy_fallbacks_and_mode_specific_host_sequences()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let emacs = ReadlineKeymap::Emacs;
+        let vi_insert = ReadlineKeymap::ViInsert;
+        let tab = KeyStroke::from(Key::Tab);
+        let i = control('i');
+        let one = alt('1');
+        let mut maps = hosted_maps(vec![host_binding(vec![i.clone()], Some(emacs))])?;
+        let extensions = maps.extensions.clone().ok_or("missing host extensions")?;
+        let legacy_key = |key| HostKeyBinding {
+            key,
+            handler: Arc::new(|_| Ok(KeyDecision::Resume)),
+        };
+        extensions.register(
+            extensions.config_version(),
+            SessionContributions {
+                keys: vec![legacy_key(i.clone()), legacy_key(one.clone())],
+                ..SessionContributions::default()
+            },
+        )?;
+        let sequence = KeySequence::from(i);
+        assert_eq!(
+            maps.key_sequence_status(emacs, &sequence).source,
+            Some(KeyBindingSource::Host)
+        );
+        assert_ne!(
+            maps.key_sequence_status(vi_insert, &sequence).source,
+            Some(KeyBindingSource::HostFallback)
+        );
+        assert_eq!(
+            maps.key_sequence_status(emacs, &one.clone().into()).source,
+            Some(KeyBindingSource::EditorDefault)
+        );
+        assert_eq!(
+            maps.key_sequence_status(emacs, &KeySequence::Bytes(vec![b"\x1b1".to_vec()]))
+                .source,
+            Some(KeyBindingSource::EditorDefault)
+        );
+        assert_eq!(maps.parse_event(key_event(&one)?), ReedlineEvent::None);
+        assert!(maps.take_host_handler().is_none());
+
+        extensions.register(
+            extensions.config_version(),
+            SessionContributions {
+                keys: vec![legacy_key(tab.clone())],
+                ..SessionContributions::default()
+            },
+        )?;
+        assert_eq!(
+            maps.key_sequence_status(vi_insert, &sequence).source,
+            Some(KeyBindingSource::HostFallback)
+        );
+        assert_eq!(maps.parse_event(key_event(&tab)?), ReedlineEvent::None);
+        assert!(maps.take_host_sequence().is_some());
+        assert!(maps.take_host_handler().is_none());
+
+        maps.sync_shell_mode(true);
+        assert_eq!(maps.parse_event(key_event(&tab)?), ReedlineEvent::None);
+        assert!(maps.take_host_sequence().is_none());
+        assert!(maps.take_host_handler().is_some());
+        Ok(())
+    }
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn legacy_fallback_can_handle_a_nonmatching_host_prefix()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let x = control('x');
+        let start = Instant::now();
+        let sequence = KeySequence::from(x.clone());
+        let mut maps = hosted_maps(vec![host_binding(vec![x.clone(), control('g')], None)])?;
+        let extensions = maps.extensions.clone().ok_or("missing host extensions")?;
+        extensions.register(
+            extensions.config_version(),
+            SessionContributions {
+                keys: vec![HostKeyBinding {
+                    key: x.clone(),
+                    handler: Arc::new(|_| Ok(KeyDecision::Resume)),
+                }],
+                ..SessionContributions::default()
+            },
+        )?;
+        assert_eq!(
+            maps.key_sequence_status(ReadlineKeymap::Emacs, &sequence)
+                .source,
+            Some(KeyBindingSource::HostFallback)
+        );
+        assert_eq!(
+            maps.parse_event_at(key_event(&x)?, start),
+            ReedlineEvent::None
+        );
+        assert!(maps.take_host_handler().is_none());
+        let deadline = maps
+            .input_deadline()
+            .ok_or("missing host prefix deadline")?;
+        assert_eq!(
+            maps.handle_input_timeout(deadline),
+            Some(ReedlineEvent::None)
+        );
+        assert!(maps.take_host_sequence().is_none());
+        assert!(maps.take_host_handler().is_some());
         Ok(())
     }
 }
