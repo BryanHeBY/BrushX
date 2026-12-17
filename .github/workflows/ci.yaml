@@ -820,7 +820,11 @@ jobs:
           # NOTE: We use Tumbleweed to make sure we get a recent enough version of bash.
           - container: "opensuse/tumbleweed:latest"
             description: "openSUSE Tumbleweed/latest"
-            prereqs_command: "zypper install -y bash-completion git which"
+            # Use the official CDN directly when installing the OSS prerequisites.
+            prereqs_command: >-
+              zypper --non-interactive modifyrepo --all --disable &&
+              zypper --non-interactive --plus-repo https://cdn.opensuse.org/tumbleweed/repo/oss/
+              install bash-completion git which
 
     name: "OS target tests (${{ matrix.description }})"
     runs-on: ubuntu-26.04
