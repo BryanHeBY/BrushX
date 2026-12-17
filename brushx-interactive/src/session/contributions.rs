@@ -155,6 +155,8 @@ pub struct HostKeySequenceBinding {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum KeyBindingSource {
+    /// A terminal control key, such as the interrupt key.
+    TerminalControl,
     /// Readline configuration, including keyboard macros and explicit unbindings.
     Readline,
     /// A host sequence binding.
@@ -180,7 +182,8 @@ pub struct KeySequenceStatus {
     /// The winning exact binding, if any. An explicit Readline unbinding
     /// also takes precedence over host bindings at that sequence.
     pub source: Option<KeyBindingSource>,
-    /// An explicit shorter Readline binding that prevents waiting for this sequence.
+    /// A shorter terminal control or explicit Readline binding that prevents
+    /// waiting for this sequence.
     pub blocking_prefix: Option<KeySequenceConflict>,
     /// Other bindings in this mode that share a prefix with the sequence.
     pub shared_prefixes: Vec<KeySequenceConflict>,

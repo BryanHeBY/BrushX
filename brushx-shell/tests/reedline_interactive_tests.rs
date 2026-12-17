@@ -2210,8 +2210,8 @@ fn host_sequence_pty_child() -> anyhow::Result<()> {
         InputBackend as _, InteractiveOptions, InteractiveShell, ReedlineInputBackend, ShellRef,
         UIOptions,
         session::{
-            EditAction, EditRequest, HostError, HostKeyAction, HostKeySequenceBinding, KeyDecision,
-            SessionContributions, SessionExtensions,
+            EditAction, EditRequest, HostError, HostKeyAction, HostKeySequenceBinding,
+            KeyBindingSource, KeyDecision, SessionContributions, SessionExtensions,
         },
     };
 
@@ -2246,10 +2246,19 @@ fn host_sequence_pty_child() -> anyhow::Result<()> {
             let extensions = SessionExtensions::with_input_config_snapshots();
             let calls = Arc::new(AtomicUsize::new(0));
             let mut bundle = SessionContributions::default();
+            let interrupt: brushx_core::interfaces::KeySequence =
+                brushx_core::interfaces::KeyStroke {
+                    control: true,
+                    ..brushx_core::interfaces::KeyStroke::from(
+                        brushx_core::interfaces::Key::Character('c'),
+                    )
+                }
+                .into();
             for (sequence, marker) in host_sequence_pty_bindings() {
                 let extensions = extensions.clone();
                 let calls = calls.clone();
                 let shell = shell.clone();
+                let interrupt = interrupt.clone();
                 bundle.key_sequences.push(HostKeySequenceBinding {
                     sequence,
                     mode: None,
@@ -2259,6 +2268,12 @@ fn host_sequence_pty_child() -> anyhow::Result<()> {
                             extensions
                                 .key_sequence_status(matched.mode, &matched.sequence)
                                 .is_some()
+                        );
+                        assert_eq!(
+                            extensions
+                                .key_sequence_status(matched.mode, &interrupt)
+                                .and_then(|status| status.source),
+                            Some(KeyBindingSource::TerminalControl),
                         );
                         calls.fetch_add(1, Ordering::Relaxed);
                         let text = format!("{}{marker}", matched.edit.text);
@@ -2289,7 +2304,7 @@ fn host_sequence_pty_child() -> anyhow::Result<()> {
 }
 
 #[cfg(reedline_backend)]
-fn host_sequence_pty_bindings() -> [(brushx_core::interfaces::KeySequence, &'static str); 11] {
+fn host_sequence_pty_bindings() -> [(brushx_core::interfaces::KeySequence, &'static str); 12] {
     use brushx_core::interfaces::{Key, KeySequence, KeyStroke};
 
     let control = |key| KeyStroke {
@@ -2312,6 +2327,7 @@ fn host_sequence_pty_bindings() -> [(brushx_core::interfaces::KeySequence, &'sta
         (control('n').into(), "HOST-CTRL-N"),
         (control('y').into(), "HOST-CTRL-Y"),
         (control('i').into(), "HOST-CTRL-I"),
+        (control('c').into(), "HOST-CTRL-C"),
         (alt('1').into(), "HOST-ALT-1"),
         (
             KeySequence::Strokes(vec![alt('2'), Key::Character('x').into()]),

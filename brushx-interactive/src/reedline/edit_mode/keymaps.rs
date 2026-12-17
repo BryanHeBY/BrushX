@@ -588,10 +588,17 @@ impl BindingMaps {
     }
 
     fn is_interrupt(&self, bytes: &[u8]) -> bool {
+        self.terminal_interrupts(self.chord_host_map.is_some())
+            .any(|byte| bytes == [byte])
+    }
+
+    fn terminal_interrupts(&self, host_sequences: bool) -> impl Iterator<Item = u8> + '_ {
+        // Keep Ctrl+C ahead of host sequences when the backend has no TTY key map.
+        let fallback = (self.terminal_keys.is_empty() && host_sequences).then_some(3);
         self.terminal_keys
             .iter()
-            .any(|(byte, function)| bytes == [*byte] && function.is_none())
-            || (self.terminal_keys.is_empty() && self.chord_host_map.is_some() && bytes == [3])
+            .filter_map(|(byte, function)| function.is_none().then_some(*byte))
+            .chain(fallback)
     }
 
     fn editor_event(&mut self, event: Event) -> ReedlineEvent {
@@ -628,8 +635,8 @@ impl BindingMaps {
         let Some(bytes) = normalize_host_sequence(sequence) else {
             return status;
         };
-        let explicit = self
-            .map(mode)
+        let bindings = self.map(mode);
+        let explicit = bindings
             .configured
             .iter()
             .map(|sequence| KeySequenceConflict {
@@ -637,6 +644,20 @@ impl BindingMaps {
                 source: KeyBindingSource::Readline,
             });
         let host_map = self.extensions.as_ref().map(HostMap::capture);
+        let host_sequences = host_map
+            .as_ref()
+            .is_some_and(|map| !map.bindings.is_empty());
+        let interrupts = self
+            .terminal_interrupts(host_sequences)
+            .map(terminal_binding);
+        let terminal_edits = self.terminal_keys.iter().filter_map(|(byte, function)| {
+            function.as_ref()?;
+            // Readline can override terminal editing functions such as VKILL.
+            let configured = crate::terminal_keys::decode(&[*byte], false)
+                .and_then(|(stroke, _)| stroke)
+                .is_some_and(|stroke| bindings.is_configured(&stroke, host_sequences));
+            (!configured).then(|| terminal_binding(*byte))
+        });
         let host = host_map
             .iter()
             .flat_map(|map| map.in_mode(mode))
@@ -644,13 +665,18 @@ impl BindingMaps {
                 sequence: entry.binding.sequence.clone(),
                 source: KeyBindingSource::Host,
             });
-        let current = self.map(mode).get_current();
+        let current = bindings.get_current();
         let defaults = current.into_keys().map(|sequence| KeySequenceConflict {
             sequence,
             source: KeyBindingSource::EditorDefault,
         });
 
-        for binding in explicit.chain(host).chain(defaults) {
+        for binding in interrupts
+            .chain(explicit)
+            .chain(terminal_edits)
+            .chain(host)
+            .chain(defaults)
+        {
             let Some(other) = normalize_host_sequence(&binding.sequence) else {
                 continue;
             };
@@ -661,8 +687,10 @@ impl BindingMaps {
                     equivalent_host_sequences(&previous.sequence, &binding.sequence)
                 })
             {
-                if binding.source == KeyBindingSource::Readline
-                    && starts_with_sequence(sequence, &binding.sequence, &bytes, &other)
+                if matches!(
+                    binding.source,
+                    KeyBindingSource::Readline | KeyBindingSource::TerminalControl
+                ) && starts_with_sequence(sequence, &binding.sequence, &bytes, &other)
                     && status.blocking_prefix.as_ref().is_none_or(|prefix| {
                         normalize_host_sequence(&prefix.sequence)
                             .is_some_and(|previous| other.len() < previous.len())
@@ -683,9 +711,10 @@ impl BindingMaps {
         }
         status.shared_prefixes.sort_by_key(|binding| {
             let priority = match binding.source {
-                KeyBindingSource::Readline => 0,
-                KeyBindingSource::Host => 1,
-                KeyBindingSource::EditorDefault => 2,
+                KeyBindingSource::TerminalControl => 0,
+                KeyBindingSource::Readline => 1,
+                KeyBindingSource::Host => 2,
+                KeyBindingSource::EditorDefault => 3,
             };
             (priority, binding.sequence.to_string())
         });
@@ -702,6 +731,13 @@ impl BindingMaps {
             char::REPLACEMENT_CHARACTER
         };
         ReedlineEvent::Edit(vec![reedline::EditCommand::InsertChar(character)])
+    }
+}
+
+fn terminal_binding(byte: u8) -> KeySequenceConflict {
+    KeySequenceConflict {
+        sequence: KeySequence::Bytes(vec![vec![byte]]),
+        source: KeyBindingSource::TerminalControl,
     }
 }
 
@@ -1365,8 +1401,102 @@ mod tests {
             KeyAction::ShellCommand("configured-interrupt".into()),
         )?;
         assert_eq!(
+            maps.key_sequence_status(ReadlineKeymap::Emacs, &key.clone().into())
+                .source,
+            Some(KeyBindingSource::Readline)
+        );
+        assert_eq!(
             maps.parse_event(key_event(&key)?),
             ReedlineEvent::ExecuteHostCommand("configured-interrupt".into()),
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn key_status_reports_terminal_interrupt_and_its_blocking_prefix()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mode = ReadlineKeymap::Emacs;
+        let c = control('c');
+        let g = control('g');
+        let x = char_key('x');
+        let chord = KeySequence::Strokes(vec![c.clone(), x.clone()]);
+        let mut maps = hosted_maps(vec![
+            host_binding(vec![c.clone()], None),
+            host_binding(vec![g.clone()], None),
+            host_binding(vec![c.clone(), x], None),
+        ])?;
+
+        for terminal_keys in [vec![], vec![(3, None)]] {
+            maps.terminal_keys = terminal_keys;
+            for key in [
+                KeySequence::from(c.clone()),
+                KeySequence::Bytes(vec![vec![3]]),
+            ] {
+                assert_eq!(
+                    maps.key_sequence_status(mode, &key).source,
+                    Some(KeyBindingSource::TerminalControl)
+                );
+            }
+            let status = maps.key_sequence_status(mode, &chord);
+            assert_eq!(status.source, Some(KeyBindingSource::Host));
+            let blocker = status
+                .blocking_prefix
+                .ok_or("missing terminal interrupt prefix")?;
+            assert_eq!(blocker.source, KeyBindingSource::TerminalControl);
+            assert!(equivalent_host_sequences(
+                &blocker.sequence,
+                &c.clone().into()
+            ));
+            assert_eq!(maps.parse_event(key_event(&c)?), ReedlineEvent::CtrlC);
+            assert!(maps.take_host_sequence().is_none());
+        }
+
+        maps.terminal_keys = vec![(7, None)];
+        assert_eq!(
+            maps.key_sequence_status(mode, &c.into()).source,
+            Some(KeyBindingSource::Host)
+        );
+        maps.bind(
+            g.clone().into(),
+            KeyAction::ShellCommand("user-action".into()),
+        )?;
+        assert_eq!(
+            maps.key_sequence_status(mode, &g.clone().into()).source,
+            Some(KeyBindingSource::TerminalControl)
+        );
+        assert_eq!(maps.parse_event(key_event(&g)?), ReedlineEvent::CtrlC);
+        assert!(maps.take_host_sequence().is_none());
+        Ok(())
+    }
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn key_status_respects_readline_overrides_of_terminal_edit_bindings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mode = ReadlineKeymap::Emacs;
+        let u = control('u');
+        let mut maps = hosted_maps(vec![host_binding(vec![u.clone()], None)])?;
+        maps.terminal_keys = vec![(21, Some(InputFunction::UnixLineDiscard))];
+        let sequence = KeySequence::from(u.clone());
+        assert_eq!(
+            maps.key_sequence_status(mode, &sequence).source,
+            Some(KeyBindingSource::TerminalControl)
+        );
+        assert_ne!(maps.parse_event(key_event(&u)?), ReedlineEvent::None);
+        assert!(maps.take_host_sequence().is_none());
+
+        maps.bind(
+            sequence.clone(),
+            KeyAction::ShellCommand("user-action".into()),
+        )?;
+        assert_eq!(
+            maps.key_sequence_status(mode, &sequence).source,
+            Some(KeyBindingSource::Readline)
+        );
+        assert_eq!(
+            maps.parse_event(key_event(&u)?),
+            ReedlineEvent::ExecuteHostCommand("user-action".into())
         );
         Ok(())
     }

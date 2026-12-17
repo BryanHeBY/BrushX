@@ -206,11 +206,12 @@ the unhandled keys in order. Host sequences take precedence over ordinary
 editor defaults. Legacy single-stroke fallbacks retain their existing priority.
 
 Call `SessionExtensions::key_sequence_status` to inspect the matching source,
-blocking Readline prefix, and shared prefixes for a sequence in one mode. The
-query uses the active configuration during a read and the published
-configuration between reads. It uses the same terminal encoding as matching,
-so `Ctrl-I` and Tab can refer to the same key. Snapshot-enabled sessions apply
-changes to host bindings when the next input round opens.
+blocking prefix, and shared prefixes for a sequence in one mode. A terminal
+control such as the configured interrupt key can occupy a sequence or block a
+longer binding. The query uses the active configuration during a read and the
+published configuration between reads. It uses the same terminal encoding as
+matching, so `Ctrl-I` and Tab can refer to the same key. Snapshot-enabled
+sessions apply changes to host bindings when the next input round opens.
 
 ## Themes and restarting an editor round
 
