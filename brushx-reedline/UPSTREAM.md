@@ -106,3 +106,23 @@ manifest minimum.
 Keep shell configuration and key bindings in `brushx-interactive`. The build
 guide documents the sync procedure and regression checks.
 [Maintaining the Reedline vendor](../docs/how-to/build.md#maintaining-the-reedline-vendor)
+
+## Selected updates through `800e384`
+
+The upstream comparison ended at `800e384d24c4635fcab56e8e1896dacabf3061f2`.
+Selected fixes apply on top of the reconciled `5004447` source. The MIT
+license is unchanged.
+
+| Upstream commit | Coverage in BrushX |
+| --- | --- |
+| `638ac85` | Emacs recognizes terminals that send Alt+Backspace as `ESC BS`. |
+| `f310e8a` | File-backed history escapes literal newline placeholders. |
+| `66e1894` | Adapted history search to exit on Vi and Helix Escape while preserving BrushX's Enter policy. |
+| `d86d53a` | Adapted private scratch file creation and cleanup while preserving BrushX's editor command templates. |
+| `30fec93` | Adapted normal-mode Enter to accept the search match before any line edits. |
+| `0693ae4` | An empty paste retains the selection. |
+
+The upstream frame renderer and terminal input rewrite require a separate
+reconciliation with BrushX's ordered input, hosted display, menus, prompt
+anchor queries and painter. The workspace lockfile, dependency versions and
+BrushX formatter configuration remain the build inputs for these fixes.

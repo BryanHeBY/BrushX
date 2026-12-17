@@ -58,7 +58,7 @@ use {
         terminal,
     },
     std::{
-        fs::File,
+        fs::{self, OpenOptions},
         io,
         io::Result,
         io::Write,
@@ -589,6 +589,40 @@ impl BufferEditor {
         rendered.args(args);
 
         rendered
+    }
+}
+
+/// The buffer editor's scratch file. Drop removes it on success and error.
+struct EditorFile(PathBuf);
+
+impl EditorFile {
+    fn create(path: &Path, contents: &str) -> Result<Self> {
+        // Don't write through a stale path. Exclusive creation also fails if
+        // another entry appears there before the open.
+        match fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(path)?;
+        let scratch = Self(path.to_path_buf());
+        file.write_all(contents.as_bytes())?;
+        Ok(scratch)
+    }
+
+    fn read(&self) -> Result<String> {
+        let mut text = fs::read_to_string(&self.0)?;
+        text.truncate(text.trim_end().len());
+        Ok(text)
+    }
+}
+
+impl Drop for EditorFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -1234,7 +1268,10 @@ impl Reedline {
 
     /// A builder that configures the alternate text editor used to edit the line buffer
     ///
-    /// You are responsible for providing a file path that is unique to this reedline session
+    /// Provide a scratch file path that is unique to this Reedline session.
+    /// Each edit creates a fresh file at the path, with mode 0600 on Unix.
+    /// Reedline removes it after the editor exits. The editor command must
+    /// block until editing is complete.
     ///
     /// # Example
     /// ```rust,no_run
@@ -2595,7 +2632,7 @@ impl Reedline {
         let submit = self.line_display.accept_history_search
             && matches!(event, ReedlineEvent::Enter | ReedlineEvent::Submit)
             && self.history_cursor.entry_at_cursor().is_some();
-        let status = self.handle_history_search_event(event)?;
+        let status = self.handle_history_search_event(prompt, event)?;
         if submit && matches!(status, EventStatus::Handled) {
             self.handle_editor_event(prompt, ReedlineEvent::Submit)
         } else {
@@ -2603,11 +2640,36 @@ impl Reedline {
         }
     }
 
-    fn handle_history_search_event(&mut self, event: ReedlineEvent) -> io::Result<EventStatus> {
+    fn handle_history_search_event(
+        &mut self,
+        prompt: &dyn Prompt,
+        event: ReedlineEvent,
+    ) -> io::Result<EventStatus> {
         match event {
+            ReedlineEvent::Multiple(events) => {
+                let mut latest = EventStatus::Inapplicable;
+                for event in events {
+                    // Vi and Helix can send cursor edits before Enter in a
+                    // list. Ignore those edits in search, so Enter can accept
+                    // the match. After leaving search, send events to the line.
+                    if self.input_mode == InputMode::HistorySearch
+                        && matches!(&event, ReedlineEvent::Edit(commands)
+                            if !commands.iter().any(|command| matches!(command,
+                                EditCommand::InsertChar(_) | EditCommand::Backspace)))
+                    {
+                        continue;
+                    }
+                    match self.handle_event(prompt, event)? {
+                        EventStatus::Handled => latest = EventStatus::Handled,
+                        EventStatus::Inapplicable => {}
+                        exit @ EventStatus::Exits(_) => return Ok(exit),
+                    }
+                }
+                Ok(latest)
+            }
             ReedlineEvent::UntilFound(events) => {
                 for event in events {
-                    match self.handle_history_search_event(event)? {
+                    match self.handle_history_search_event(prompt, event)? {
                         EventStatus::Inapplicable => {
                             // Try again with the next event handler
                         }
@@ -2716,7 +2778,6 @@ impl Reedline {
             | ReedlineEvent::ToEnd
             | ReedlineEvent::FirstHistory
             | ReedlineEvent::LeaveHistory
-            | ReedlineEvent::Multiple(_)
             | ReedlineEvent::None
             | ReedlineEvent::HistoryHintWordComplete
             | ReedlineEvent::OpenEditor
@@ -4122,9 +4183,7 @@ impl Reedline {
             return Ok(());
         };
 
-        let mut file = File::create(&buffer_editor.temp_file)?;
-        write!(file, "{}", self.editor.get_buffer())?;
-        drop(file);
+        let scratch = EditorFile::create(&buffer_editor.temp_file, self.editor.get_buffer())?;
 
         // Capture the prompt's screen range so that an editor
         // that leaves the cursor untouched (e.g. an editor that
@@ -4164,11 +4223,8 @@ impl Reedline {
             .painter
             .initialize_prompt_position(Some(&suspended_state));
 
-        let mut res = std::fs::read_to_string(&buffer_editor.temp_file)?;
-        let content_len = res.trim_end().len();
-        res.truncate(content_len);
-
-        self.editor.set_buffer(res, UndoBehavior::CreateUndoPoint);
+        self.editor
+            .set_buffer(scratch.read()?, UndoBehavior::CreateUndoPoint);
 
         Ok(())
     }
@@ -5709,8 +5765,11 @@ mod tests {
         let mut rl = auto_pair_engine(&[('(', ')')]);
         rl.enter_history_search();
 
-        rl.handle_history_search_event(ReedlineEvent::Edit(vec![EditCommand::InsertChar('(')]))
-            .expect("history search event handled");
+        rl.handle_event(
+            &DefaultPrompt::default(),
+            ReedlineEvent::Edit(vec![EditCommand::InsertChar('(')]),
+        )
+        .expect("history search event handled");
 
         assert_eq!(rl.input_mode, InputMode::HistorySearch);
         assert_eq!(rl.editor.get_buffer(), "");
@@ -5718,6 +5777,64 @@ mod tests {
             rl.history_cursor.get_navigation(),
             HistoryNavigationQuery::SubstringSearch("(".into())
         );
+    }
+
+    #[rstest]
+    #[case::emacs(Box::new(crate::Emacs::default()))]
+    #[case::vi(Box::new(crate::Vi::default()))]
+    #[case::helix(Box::new(crate::Helix::default()))]
+    fn escape_leaves_history_search(#[case] edit_mode: Box<dyn EditMode>) {
+        let mut rl = seam_engine(edit_mode);
+        rl.run_edit_commands(&[EditCommand::InsertString("draft".into())]);
+        rl.enter_history_search();
+        assert!(drive_until_signal(&mut rl, &[ch('q'), key(KeyCode::Esc)]).is_none());
+        assert_eq!(rl.input_mode, InputMode::Regular);
+        assert_eq!(rl.current_buffer_contents(), "draft");
+    }
+
+    #[rstest]
+    #[case::vi(Box::new(crate::Vi::default()))]
+    #[case::helix(Box::new(crate::Helix::default()))]
+    fn normal_mode_enter_accepts_history_search_match(#[case] edit_mode: Box<dyn EditMode>) {
+        let mut rl = seam_engine(edit_mode);
+        rl.history
+            .save(HistoryItem::from_command_line("echo found"))
+            .unwrap();
+        rl.run_edit_commands(&[EditCommand::InsertString("draft".into())]);
+        let keys = [key(KeyCode::Esc), ctrl('r'), ctrl('r'), key(KeyCode::Enter)];
+        assert!(drive_until_signal(&mut rl, &keys).is_none());
+        assert_eq!(rl.input_mode, InputMode::Regular);
+        assert_eq!(rl.current_buffer_contents(), "echo found");
+    }
+
+    #[test]
+    fn editor_scratch_file_is_removed_after_the_edit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("buffer");
+        let scratch = EditorFile::create(&path, "a command\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(scratch.read()?, "a command");
+        drop(scratch);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_scratch_file_replaces_a_stale_link() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("target");
+        fs::write(&target, "untouched")?;
+        let path = dir.path().join("buffer");
+        std::os::unix::fs::symlink(&target, &path)?;
+        let scratch = EditorFile::create(&path, "a command")?;
+        assert_eq!(scratch.read()?, "a command");
+        assert_eq!(fs::read_to_string(&target)?, "untouched");
+        Ok(())
     }
 
     /// An auto-pairing engine with a history menu open in `mode`, over the
