@@ -8,10 +8,12 @@ BrushX changes are recorded here. Earlier releases listed below belong to
 
 ## [Unreleased]
 
-## [0.1.1] - 2026-12-17
+## [0.1.2] - 2026-12-17
 
 - Let embedded hosts register mode-aware Reedline key sequences and native
   editing actions alongside their existing single-key callbacks.
+- Resolve explicit host bindings for Alt+digits before Emacs numeric arguments.
+  Report terminal control keys and legacy host fallbacks in shortcut queries.
 - Expose whether the current editor round is using the shell-initialized PS1.
 - Return status 1 when `printf` receives an invalid numeric argument.
 - Check WASI file readability and writability against the host's access rules.

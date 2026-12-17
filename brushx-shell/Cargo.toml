@@ -1,7 +1,7 @@
 [package]
 name = "brushx-shell"
 description = "BrushX command-line shell and embeddable invocation API"
-version = "0.1.1"
+version = "0.1.2"
 authors.workspace = true
 categories.workspace = true
 edition.workspace = true
@@ -108,7 +108,7 @@ embed-resource = "3.0.12"
 brushx-core = { version = "^0.1.1", path = "../brushx-core" }
 brushx-winnow-args-adapter = { version = "^0.1.0", path = "../brushx-winnow-args-adapter" }
 brushx-builtins = { version = "^0.1.1", path = "../brushx-builtins" }
-brushx-interactive = { version = "^0.1.1", path = "../brushx-interactive" }
+brushx-interactive = { version = "^0.1.2", path = "../brushx-interactive" }
 brushx-parser = { version = "^0.1.1", path = "../brushx-parser", optional = true }
 brushx-coreutils-builtins = { version = "^0.1.0", path = "../brushx-coreutils-builtins", optional = true }
 brushx-experimental-builtins = { version = "^0.1.1", path = "../brushx-experimental-builtins", default-features = false, optional = true }

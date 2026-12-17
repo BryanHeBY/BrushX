@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "brushx"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "brushx-shell",
  "embed-resource",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-interactive"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bon",
  "brushx-core",
@@ -652,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-shell"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "assert_cmd",
