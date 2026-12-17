@@ -8,6 +8,13 @@ BrushX changes are recorded here. Earlier releases listed below belong to
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-17
+
+- Return status 1 when `printf` receives an invalid numeric argument.
+- Check WASI file readability and writability against the host's access rules.
+- Use the native process-substitution JSON dependency only on Unix. The
+  experimental `--load` option remains available on other platforms.
+
 ## [0.1.0] - 2026-12-06
 
 - Split the project into independent BrushX command, package, and configuration

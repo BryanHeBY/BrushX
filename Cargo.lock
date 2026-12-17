@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "brushx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "brushx-shell",
  "embed-resource",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-builtins"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "brushx-core",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-recursion",
@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-experimental-builtins"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "brushx-core",
  "brushx-winnow-args-adapter",
@@ -652,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-shell"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
