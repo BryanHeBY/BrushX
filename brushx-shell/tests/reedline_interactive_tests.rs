@@ -2319,7 +2319,7 @@ fn host_sequence_pty_bindings() -> [(brushx_core::interfaces::KeySequence, &'sta
         KeySequence::Strokes(keys.chars().map(|key| Key::Character(key).into()).collect())
     };
     [
-        (text("jk"), "MATCH"),
+        (text("jk"), "match"),
         (text("v"), "SHORT"),
         (text("vw"), "LONG"),
         (control('t').into(), "HOST-CTRL-T"),
@@ -2379,7 +2379,7 @@ fn host_sequence_deadline_replays_without_another_key() -> anyhow::Result<()> {
 
     for (input, output) in [
         ("echo jx", "jx"),
-        ("echo jkz", "MATCHz"),
+        ("echo jkz", "matchz"),
         ("echo v", "SHORT"),
     ] {
         session.send(input)?;
