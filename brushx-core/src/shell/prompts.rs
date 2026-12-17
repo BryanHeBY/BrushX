@@ -27,6 +27,16 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             .map(|(text, _)| text)
     }
 
+    /// Returns whether PS1 still carries the shell-initialized prompt.
+    ///
+    /// Assigning PS1, even to the same value, or unsetting it clears this flag.
+    #[must_use]
+    pub fn has_default_primary_prompt(&self) -> bool {
+        self.env_var("PS1")
+            .and_then(ShellVariable::default_prompt_display)
+            .is_some()
+    }
+
     /// Replaces the shell-initialized PS1. An explicitly configured or unset PS1 is left alone.
     ///
     /// The optional display specification is expanded in place of the plain specification
@@ -36,11 +46,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         spec: &str,
         display: Option<&'static str>,
     ) -> Result<(), error::Error> {
-        if self
-            .env_var("PS1")
-            .and_then(ShellVariable::default_prompt_display)
-            .is_some()
-        {
+        if self.has_default_primary_prompt() {
             self.set_env_global("PS1", ShellVariable::default_primary_prompt(spec, display))?;
         }
         Ok(())
@@ -139,5 +145,52 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
 
     fn parameter_or_default<'a>(&'a self, name: &str, default: &'a str) -> Cow<'a, str> {
         self.env_str(name).unwrap_or_else(|| default.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    async fn default_prompt_provenance_follows_ps1_assignment() -> Result<(), error::Error> {
+        let mut shell = Shell::builder()
+            .interactive(true)
+            .do_not_inherit_env(true)
+            .profile(crate::ProfileLoadBehavior::Skip)
+            .rc(crate::RcLoadBehavior::Skip)
+            .build()
+            .await?;
+        assert!(shell.has_default_primary_prompt());
+
+        shell.set_default_primary_prompt("native> ", Some("styled> "))?;
+        assert!(shell.has_default_primary_prompt());
+
+        let parameters = shell.default_exec_params();
+        let result = shell
+            .run_string(
+                "PS1=$PS1".to_owned(),
+                &crate::SourceInfo::default(),
+                &parameters,
+            )
+            .await?;
+        assert!(result.is_success());
+        assert_eq!(shell.env_str("PS1").as_deref(), Some("native> "));
+        assert!(!shell.has_default_primary_prompt());
+
+        shell.set_default_primary_prompt("other> ", None)?;
+        assert_eq!(shell.env_str("PS1").as_deref(), Some("native> "));
+
+        shell.set_env_global(
+            "PS1",
+            ShellVariable::default_primary_prompt("native> ", None),
+        )?;
+        assert!(shell.has_default_primary_prompt());
+        shell.env_mut().unset("PS1")?;
+        assert!(!shell.has_default_primary_prompt());
+        shell.set_default_primary_prompt("other> ", None)?;
+        assert!(shell.env_var("PS1").is_none());
+        Ok(())
     }
 }

@@ -197,9 +197,13 @@ Select `InputRoundVariables::None` for hosts that only need the session facts
 and parser options. `Scalars` captures visible string variables and their
 export flags at the boundary. The shell lock is held during capture and released
 before host callbacks. `round_snapshot()` returns the latest snapshot, including
-while its submitted command runs. Reedline also uses captured command names and
-parser options for highlighting and validation. Programmable completion keeps
-using the Shell.
+while its submitted command runs. The snapshot's `has_default_primary_prompt`
+field tells hosts when to supply a fallback for the shell-initialized PS1.
+Assigning PS1, even to the same text, or unsetting it clears the flag. BrushX
+samples the field after `PROMPT_COMMAND` and retains it on editor restarts
+along with the prepared prompt. Reedline also uses captured command names
+and parser options for highlighting and validation. Programmable completion
+keeps using the Shell.
 
 `set_input_round_handler` runs after publishing the facts and before the host
 configuration is frozen. The callback can stage display defaults with

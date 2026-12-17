@@ -54,6 +54,9 @@ pub struct InputRoundSnapshot {
     pub round: u64,
     /// State captured after the shell prepared this round's prompt.
     pub session: SessionSnapshot,
+    /// Whether PS1 carried the shell-initialized prompt when this read was prepared.
+    /// A restart reuses the prepared prompt and its provenance.
+    pub has_default_primary_prompt: bool,
     /// Time until the most recent interactive command returned foreground control.
     pub last_command_duration: Option<Duration>,
     /// Number of active or stopped shell jobs when this round was captured.
@@ -123,6 +126,7 @@ impl InputRoundSnapshot {
         Self {
             round,
             session,
+            has_default_primary_prompt: shell.has_default_primary_prompt(),
             last_command_duration,
             job_count: shell
                 .jobs()
@@ -144,6 +148,7 @@ impl InputRoundSnapshot {
         Self {
             round: self.round + 1,
             session: self.session.clone(),
+            has_default_primary_prompt: self.has_default_primary_prompt,
             last_command_duration: self.last_command_duration,
             job_count: self.job_count,
             variables: self.variables.clone(),
@@ -236,5 +241,113 @@ mod tests {
         assert_eq!(snapshot.env("ROUND_VAR"), None);
         assert_eq!(snapshot.exported_env().count(), 0);
         assert!(snapshot.parse_input_unit("if true; then").is_none());
+    }
+
+    #[cfg(reedline_backend)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(
+        clippy::panic_in_result_fn,
+        reason = "assertions in a hosted editor test"
+    )]
+    async fn restarted_input_keeps_the_prepared_prompt_provenance() -> Result<(), crate::ShellError>
+    {
+        use crate::session::{EditRequest, RestartDraft, UpdateStatus};
+        use crate::{InputBackend, InteractiveOptions, InteractiveShell, ReedlineInputBackend};
+        use brushx_core::{ProfileLoadBehavior, RcLoadBehavior, ShellVariable};
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        use std::io::Error;
+        use std::time::Instant;
+
+        let mut shell = Shell::builder()
+            .interactive(true)
+            .do_not_inherit_env(true)
+            .profile(ProfileLoadBehavior::Skip)
+            .rc(RcLoadBehavior::Skip)
+            .var("HISTFILE", ShellVariable::new(""))
+            .var(
+                "PROMPT_COMMAND",
+                ShellVariable::new(
+                    "PROMPT_ROUND=$((PROMPT_ROUND + 1)); if ((PROMPT_ROUND == 2)); then PS1='hook> '; fi",
+                ),
+            )
+            .build()
+            .await?;
+        shell.set_default_primary_prompt("native> ", None)?;
+        let shell = Arc::new(tokio::sync::Mutex::new(shell));
+        let handler_shell = shell.clone();
+        let extensions =
+            SessionExtensions::with_input_round_snapshots(InputRoundVariables::Scalars);
+        let handler = extensions.clone();
+        let frames = extensions.watch_editor_frames();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut restart = None;
+        let mut input = ReedlineInputBackend::new(&crate::UIOptions::default(), &shell)?
+            .with_host_input((80, 24), move |_| {
+                if Instant::now() > deadline {
+                    return Err(Error::other("hosted editor test timed out"));
+                }
+                let snapshot = handler
+                    .round_snapshot()
+                    .ok_or_else(|| Error::other("missing input round snapshot"))?;
+                let (default, round, prompt) = match snapshot.round {
+                    1 | 2 => (true, "1", "native> "),
+                    3 => (false, "2", "hook> "),
+                    _ => return Err(Error::other("unexpected input round")),
+                };
+                assert_eq!(snapshot.has_default_primary_prompt, default);
+                assert_eq!(snapshot.env("PROMPT_ROUND"), Some(round));
+                assert_eq!(snapshot.session.original_prompt.as_deref(), Some(prompt));
+                match snapshot.round {
+                    1 if restart.is_some() => Ok(None),
+                    1 => {
+                        // The live Shell can diverge from the prompt already prepared for this read.
+                        handler_shell
+                            .try_lock()
+                            .map_err(Error::other)?
+                            .set_env_global("PS1", ShellVariable::new("updated> "))
+                            .map_err(Error::other)?;
+                        let round = handler
+                            .input_round()
+                            .ok_or_else(|| Error::other("missing editor round ID"))?;
+                        let EditRequest::Queued(pending) =
+                            handler.request_input_restart(round, RestartDraft::Keep)
+                        else {
+                            return Err(Error::other("restart was not queued"));
+                        };
+                        restart = Some(pending);
+                        Ok(None)
+                    }
+                    2 => {
+                        assert_eq!(
+                            restart.as_mut().and_then(|reply| reply.try_recv().ok()),
+                            Some(UpdateStatus::Applied)
+                        );
+                        let frame = frames
+                            .borrow()
+                            .clone()
+                            .ok_or_else(|| Error::other("missing editor frame"))?;
+                        assert_eq!(frame.edit.text, "draft_ran=1");
+                        assert_eq!(frame.edit.cursor, 4);
+                        Ok(Some(Event::Key(KeyEvent::new(
+                            KeyCode::Enter,
+                            KeyModifiers::NONE,
+                        ))))
+                    }
+                    _ => Ok(Some(Event::Key(KeyEvent::new(
+                        KeyCode::Char('d'),
+                        KeyModifiers::CONTROL,
+                    )))),
+                }
+            });
+        input.set_read_buffer("draft_ran=1".to_owned(), 4);
+        InteractiveShell::new_hosted(&shell, &mut input, &InteractiveOptions::default())?
+            .with_extensions(extensions)
+            .run_interactively()
+            .await?;
+        assert_eq!(
+            shell.lock().await.env_str("draft_ran").as_deref(),
+            Some("1")
+        );
+        Ok(())
     }
 }
