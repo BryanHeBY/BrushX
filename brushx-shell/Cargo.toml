@@ -109,7 +109,7 @@ brushx-core = { version = "^0.1.1", path = "../brushx-core" }
 brushx-winnow-args-adapter = { version = "^0.1.0", path = "../brushx-winnow-args-adapter" }
 brushx-builtins = { version = "^0.1.1", path = "../brushx-builtins" }
 brushx-interactive = { version = "^0.1.0", path = "../brushx-interactive" }
-brushx-parser = { version = "^0.1.0", path = "../brushx-parser", optional = true }
+brushx-parser = { version = "^0.1.1", path = "../brushx-parser", optional = true }
 brushx-coreutils-builtins = { version = "^0.1.0", path = "../brushx-coreutils-builtins", optional = true }
 brushx-experimental-builtins = { version = "^0.1.1", path = "../brushx-experimental-builtins", default-features = false, optional = true }
 color-print = "0.3.7"
@@ -149,7 +149,7 @@ clap = { version = "4.6.0", features = ["derive", "env"] }
 tempfile = "3.27.0"
 # The schema generator needs JSON on every platform.
 serde_json = "1.0.149"
-brushx-parser = { version = "^0.1.0", path = "../brushx-parser" }
+brushx-parser = { version = "^0.1.1", path = "../brushx-parser" }
 brushx-test-harness = { path = "../brushx-test-harness", features = ["insta"] }
 assert_cmd = "2.2.0"
 assert_fs = "1.1.3"

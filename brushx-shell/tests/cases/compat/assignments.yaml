@@ -77,6 +77,25 @@ cases:
       PATH+=:~:~/local
       echo "After append colon-tilde: ${PATH}"
 
+  - name: "An attached word makes a parenthesized assignment scalar"
+    stdin: |
+      value=(  one   "two words" )suffix
+      declare -p value
+      closing=(value)}
+      declare -p closing
+      continued=(value)\
+      suffix
+      declare -p continued
+      declare declared=(one two)" tail"
+      declare -p declared
+      array=(one two)>/dev/null
+      declare -p array
+
+  - name: "A blank before an array assignment's opening parenthesis is a syntax error"
+    ignore_stderr: true
+    stdin: |
+      array= (one two)
+
   - name: "A compound assignment after an ordinary command is a syntax error"
     known_failure: true # TODO(parser): `echo a=(1 2)` is accepted and prints `a=(1 2)`
     ignore_stderr: true

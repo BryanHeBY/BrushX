@@ -742,9 +742,10 @@ peg::parser! {
         }
 
         pub(crate) rule assignment_word() -> (ast::Assignment, ast::Word) =
-            non_posix_extensions_enabled() [Token::Word(w, l)] specific_operator("(") elements:array_elements() end:specific_operator(")") {?
-                let mut parsed = word::parse_array_assignment(w.as_str(), elements.as_slice(), parser_options)?;
-
+            non_posix_extensions_enabled() [Token::Word(w, l)]
+            [Token::Operator(open, open_loc) if open == "(" && locations_are_contiguous(l, open_loc)]
+            elements:array_elements() end:specific_operator(")")
+            suffix:[Token::Word(_, suffix_loc) if locations_are_contiguous(end.location(), suffix_loc)]? {?
                 let mut all_as_word = w.to_owned();
                 all_as_word.push('(');
                 for (i, e) in elements.iter().enumerate() {
@@ -755,7 +756,14 @@ peg::parser! {
                 }
                 all_as_word.push(')');
 
-                let loc = SourceSpan::within(l, end.location());
+                // Attached text keeps this a single word, including for a parenthesized subscript.
+                let mut parsed = if let Some(suffix) = suffix {
+                    all_as_word.push_str(suffix.to_str());
+                    word::parse_scalar_assignment(&all_as_word, parser_options).map_err(|_| "not assignment word")?
+                } else {
+                    word::parse_array_assignment(w.as_str(), elements.as_slice(), parser_options)?
+                };
+                let loc = SourceSpan::within(l, suffix.unwrap_or(end).location());
                 parsed.loc = loc.clone();
                 Ok((parsed, ast::Word::with_location(&all_as_word, &loc)))
             } /

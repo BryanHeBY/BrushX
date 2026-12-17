@@ -14,6 +14,8 @@ BrushX changes are recorded here. Earlier releases listed below belong to
 - Check WASI file readability and writability against the host's access rules.
 - Use the native process-substitution JSON dependency only on Unix. The
   experimental `--load` option remains available on other platforms.
+- Accept parenthesized assignment values with an attached word, so
+  bash-completion 2.19 can be loaded.
 
 ## [0.1.0] - 2026-12-06
 
