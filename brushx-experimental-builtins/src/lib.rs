@@ -12,21 +12,27 @@
 #[cfg(feature = "builtin.save")]
 mod save;
 
-#[allow(unused_imports, reason = "not all builtins are used in all configs")]
 use brushx_core::builtins;
+
+/// Reads shell state from JSON in the format produced by the experimental `save` builtin.
+/// The caller must register the builtins to make available in the restored shell.
+#[cfg(feature = "shell-state")]
+pub fn load_shell_state<SE: brushx_core::ShellExtensions>(
+    reader: impl std::io::Read,
+) -> std::io::Result<brushx_core::Shell<SE>> {
+    serde_json::from_reader(reader).map_err(std::io::Error::other)
+}
 
 /// Returns the set of experimental built-in commands.
 pub fn experimental_builtins<SE: brushx_core::extensions::ShellExtensions>()
 -> std::collections::HashMap<String, builtins::Registration<SE>> {
-    let mut m = std::collections::HashMap::<String, builtins::Registration<SE>>::new();
-
-    #[cfg(feature = "builtin.save")]
-    m.insert(
-        "save".into(),
-        builtins::Registration::of::<save::SaveCommand>(),
-    );
-
-    m
+    std::collections::HashMap::from([
+        #[cfg(feature = "builtin.save")]
+        (
+            "save".into(),
+            builtins::Registration::of::<save::SaveCommand>(),
+        ),
+    ])
 }
 
 /// Extension trait that simplifies adding experimental builtins to a shell builder.

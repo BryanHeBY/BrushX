@@ -622,8 +622,8 @@ async fn instantiate_shell(
 fn instantiate_shell_from_file(
     file_path: &Path,
 ) -> Result<BrushXShell, brushx_interactive::ShellError> {
-    let mut shell: BrushXShell = serde_json::from_reader(std::fs::File::open(file_path)?)
-        .map_err(|e| brushx_interactive::ShellError::IoError(std::io::Error::other(e)))?;
+    let mut shell: BrushXShell =
+        brushx_experimental_builtins::load_shell_state(std::fs::File::open(file_path)?)?;
 
     // NOTE: We need to manually register builtins because we can't serialize/deserialize them.
     // TODO(serde): we should consider whether we could/should at least track *which* are enabled.

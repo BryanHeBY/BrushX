@@ -83,12 +83,15 @@ experimental = [
     "experimental-load",
     "experimental-parser",
 ]
-experimental-builtins = ["dep:brushx-experimental-builtins"]
+experimental-builtins = [
+    "dep:brushx-experimental-builtins",
+    "brushx-experimental-builtins/default",
+]
 experimental-bundled-coreutils = [
     "dep:brushx-coreutils-builtins",
     "brushx-coreutils-builtins/coreutils.all",
 ]
-experimental-load = ["dep:serde_json", "brushx-core/serde"]
+experimental-load = ["brushx-experimental-builtins/shell-state"]
 experimental-parser = [
     "brushx-core/experimental-parser",
     "brushx-parser/winnow-parser",
@@ -108,7 +111,7 @@ brushx-builtins = { version = "^0.1.0", path = "../brushx-builtins" }
 brushx-interactive = { version = "^0.1.0", path = "../brushx-interactive" }
 brushx-parser = { version = "^0.1.0", path = "../brushx-parser", optional = true }
 brushx-coreutils-builtins = { version = "^0.1.0", path = "../brushx-coreutils-builtins", optional = true }
-brushx-experimental-builtins = { version = "^0.1.0", path = "../brushx-experimental-builtins", optional = true }
+brushx-experimental-builtins = { version = "^0.1.0", path = "../brushx-experimental-builtins", default-features = false, optional = true }
 color-print = "0.3.7"
 etcetera = "0.11.0"
 schemars = { version = "1.2.1", optional = true }
@@ -116,7 +119,6 @@ serde = { version = "1.0", features = ["derive"] }
 toml = "1.1.0"
 const_format = "0.2.36"
 git-version = "0.3.9"
-serde_json = { version = "1.0.149", optional = true }
 thiserror = "2.0.18"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
@@ -132,6 +134,8 @@ tokio = { version = "1.52.3", features = ["rt", "rt-multi-thread", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32.0", optional = true }
+# Used by the native process substitution worker.
+serde_json = { version = "1.0.149", optional = true }
 tempfile = { version = "3.27.0", optional = true }
 
 [target.wasm32-unknown-unknown.dependencies]
@@ -143,8 +147,7 @@ anyhow = "1.0.102"
 # Used by the tests.
 clap = { version = "4.6.0", features = ["derive", "env"] }
 tempfile = "3.27.0"
-# Also a regular optional dependency, enabled by `experimental-load`. The `gen`
-# example needs it without that feature, so it's listed here too.
+# The schema generator needs JSON on every platform.
 serde_json = "1.0.149"
 brushx-parser = { version = "^0.1.0", path = "../brushx-parser" }
 brushx-test-harness = { path = "../brushx-test-harness", features = ["insta"] }
