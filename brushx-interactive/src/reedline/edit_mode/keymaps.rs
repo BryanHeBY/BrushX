@@ -415,24 +415,19 @@ impl BindingMaps {
         {
             return translate_input_function_to_reedline_event(function);
         }
-        if !self.vi_enabled
-            && self.chord.is_empty()
-            && stroke_is_unconfigured
-            && !stroke.control
-            && let Key::Character(character) = stroke.key
-            && let Some(digit) = character.to_digit(10)
-            && (stroke.alt || self.argument_count.is_some())
-        {
-            let count = self.argument_count.unwrap_or_default();
-            self.argument_count = Some((count * 10 + digit as usize).min(65_536));
-            return Some(ReedlineEvent::None);
-        }
-
         self.chord_updated_at = Some(now);
         self.chord.push(stroke);
         self.trigger_len = self.chord.len();
         if let Some(resolution) = self.resolve_host_chord(*key, mode, now) {
             return Some(resolution);
+        }
+        if stroke_is_unconfigured
+            && let [stroke] = self.chord.as_slice()
+            && let Some(count) = self.digit_argument(stroke)
+        {
+            self.clear_chord();
+            self.argument_count = Some(count);
+            return Some(ReedlineEvent::None);
         }
         match self.map(mode).match_chord(&self.chord) {
             ChordMatch::Macro(sequence) => {
@@ -459,6 +454,20 @@ impl BindingMaps {
             Some(ReedlineEvent::None)
         } else {
             raw.map(|byte| self.unbound_terminal_byte(byte))
+        }
+    }
+
+    fn digit_argument(&self, stroke: &KeyStroke) -> Option<usize> {
+        if !self.vi_enabled
+            && !stroke.control
+            && (stroke.alt || self.argument_count.is_some())
+            && let Key::Character(character) = stroke.key
+            && let Some(digit) = character.to_digit(10)
+        {
+            let count = self.argument_count.unwrap_or_default();
+            Some((count * 10 + digit as usize).min(65_536))
+        } else {
+            None
         }
     }
 
@@ -517,8 +526,15 @@ impl BindingMaps {
             self.push_replay(remaining.iter().copied().map(Event::Key), true);
             self.trigger_len = 1;
             if let Some((stroke, raw)) = stroke_for_key(first) {
-                if !self.map(mode).is_configured(&stroke, true) && self.queue_host_key(&stroke) {
-                    return ReedlineEvent::None;
+                if !self.map(mode).is_configured(&stroke, true) {
+                    // An unmatched host prefix gives its first key back to the default editor.
+                    if let Some(count) = self.digit_argument(&stroke) {
+                        self.argument_count = Some(count);
+                        return ReedlineEvent::None;
+                    }
+                    if self.queue_host_key(&stroke) {
+                        return ReedlineEvent::None;
+                    }
                 }
                 if let Some(byte) = raw {
                     return self.unbound_terminal_byte(byte);
@@ -1203,6 +1219,13 @@ mod tests {
         }
     }
 
+    fn alt(character: char) -> KeyStroke {
+        KeyStroke {
+            alt: true,
+            ..char_key(character)
+        }
+    }
+
     fn raw_event(event: Event) -> Result<ReedlineRawEvent, std::io::Error> {
         event
             .try_into()
@@ -1243,6 +1266,92 @@ mod tests {
 
     fn inserts(character: char) -> ReedlineEvent {
         ReedlineEvent::Edit(vec![EditCommand::InsertChar(character)])
+    }
+
+    #[test]
+    #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
+    fn host_sequences_take_precedence_over_emacs_digit_arguments()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let one = alt('1');
+        let two = alt('2');
+        let x = char_key('x');
+        let short = KeySequence::from(one.clone());
+        let long = KeySequence::Strokes(vec![two.clone(), x.clone()]);
+        let mut maps = hosted_maps(vec![
+            host_binding(vec![one.clone()], None),
+            host_binding(vec![two.clone(), x.clone()], None),
+        ])?;
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(100);
+
+        assert_eq!(
+            maps.parse_event_at(key_event(&one)?, start),
+            ReedlineEvent::None
+        );
+        assert_eq!(
+            maps.take_host_sequence().ok_or("missing Alt+1 callback")?.2,
+            short
+        );
+        assert_eq!(maps.argument_count, None);
+
+        assert_eq!(
+            maps.parse_event_at(key_event(&two)?, start),
+            ReedlineEvent::None
+        );
+        assert_eq!(maps.input_deadline(), Some(deadline));
+        assert_eq!(
+            maps.parse_event_at(key_event(&x)?, start),
+            ReedlineEvent::None
+        );
+        assert_eq!(
+            maps.take_host_sequence()
+                .ok_or("missing Alt+2 x callback")?
+                .2,
+            long
+        );
+        assert_eq!(maps.argument_count, None);
+
+        assert_eq!(
+            maps.parse_event_at(key_event(&two)?, start),
+            ReedlineEvent::None
+        );
+        assert_eq!(
+            maps.handle_input_timeout(deadline),
+            Some(ReedlineEvent::None)
+        );
+        assert_eq!(maps.argument_count, Some(2));
+        assert!(maps.take_host_sequence().is_none());
+        assert_eq!(maps.parse_event_at(key_event(&x)?, deadline), inserts('x'));
+
+        assert_eq!(
+            maps.parse_event_at(key_event(&two)?, start),
+            ReedlineEvent::None
+        );
+        assert_eq!(
+            maps.parse_event_at(key_event(&char_key('3'))?, start),
+            ReedlineEvent::None
+        );
+        assert_eq!(maps.argument_count, Some(2));
+        let replayed = maps
+            .next_replay_event()
+            .ok_or("missing digit after prefix mismatch")?;
+        assert_eq!(maps.parse_event_at(replayed, start), ReedlineEvent::None);
+        assert_eq!(maps.argument_count, Some(23));
+        assert_eq!(maps.parse_event_at(key_event(&x)?, start), inserts('x'));
+        assert!(maps.take_host_sequence().is_none());
+
+        assert_eq!(
+            maps.parse_event_at(key_event(&alt('4'))?, start),
+            ReedlineEvent::None
+        );
+        assert_eq!(maps.input_deadline(), None);
+        assert_eq!(maps.argument_count, Some(4));
+        assert_eq!(
+            maps.parse_event_at(key_event(&char_key('5'))?, start),
+            ReedlineEvent::None
+        );
+        assert_eq!(maps.argument_count, Some(45));
+        Ok(())
     }
 
     #[test]

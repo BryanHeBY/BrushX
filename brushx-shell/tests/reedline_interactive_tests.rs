@@ -2289,11 +2289,15 @@ fn host_sequence_pty_child() -> anyhow::Result<()> {
 }
 
 #[cfg(reedline_backend)]
-fn host_sequence_pty_bindings() -> [(brushx_core::interfaces::KeySequence, &'static str); 9] {
+fn host_sequence_pty_bindings() -> [(brushx_core::interfaces::KeySequence, &'static str); 11] {
     use brushx_core::interfaces::{Key, KeySequence, KeyStroke};
 
     let control = |key| KeyStroke {
         control: true,
+        ..KeyStroke::from(Key::Character(key))
+    };
+    let alt = |key| KeyStroke {
+        alt: true,
         ..KeyStroke::from(Key::Character(key))
     };
     let text = |keys: &str| {
@@ -2308,11 +2312,35 @@ fn host_sequence_pty_bindings() -> [(brushx_core::interfaces::KeySequence, &'sta
         (control('n').into(), "HOST-CTRL-N"),
         (control('y').into(), "HOST-CTRL-Y"),
         (control('i').into(), "HOST-CTRL-I"),
+        (alt('1').into(), "HOST-ALT-1"),
+        (
+            KeySequence::Strokes(vec![alt('2'), Key::Character('x').into()]),
+            "HOST-ALT-2-X",
+        ),
         (
             KeySequence::Strokes(vec![control('x'), control('g')]),
             "host-chord",
         ),
     ]
+}
+
+#[cfg(reedline_backend)]
+#[test]
+fn host_alt_digit_bindings_override_the_emacs_default() -> anyhow::Result<()> {
+    let inputrc = tempfile::NamedTempFile::new()?;
+    let mut session = spawn_host_sequence_pty(inputrc.path())?;
+    expect_next_prompt(&mut session, 0)?;
+
+    for (input, output) in [("\x1b1", "HOST-ALT-1"), ("\x1b2x", "HOST-ALT-2-X")] {
+        session.send(format!("echo {input}\r"))?;
+        expect_with_terminal_answers(&mut session, &format!("{output}\r\n"))?;
+        expect_next_prompt(&mut session, 0)?;
+    }
+
+    session.send("\x04")?;
+    session.expect("HOST_SEQUENCE_CALLS=2")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
 }
 
 #[cfg(reedline_backend)]
