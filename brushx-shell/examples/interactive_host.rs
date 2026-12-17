@@ -114,10 +114,10 @@ async fn run() -> anyhow::Result<()> {
 fn contributions(
     raw_texts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 ) -> brushx_interactive::session::SessionContributions {
-    use brushx_core::interfaces::{Key, KeyStroke};
+    use brushx_core::interfaces::{InputFunction, Key, KeySequence, KeyStroke, ReadlineKeymap};
     use brushx_interactive::session::{
-        HostKeyBinding, InputSource, KeyDecision, PromptOverride, SessionContributions,
-        SubmissionDecision,
+        HostKeyAction, HostKeyBinding, HostKeySequenceBinding, InputSource, KeyDecision,
+        PromptOverride, SessionContributions, SubmissionDecision,
     };
     use std::sync::Arc;
 
@@ -145,6 +145,16 @@ fn contributions(
             ..KeyStroke::from(Key::Character('s'))
         },
         handler: Arc::new(|_| Ok(KeyDecision::SubmitRaw)),
+    });
+    // Ctrl-X Ctrl-G moves to the start of the current line in Emacs mode.
+    let control = |key| KeyStroke {
+        control: true,
+        ..KeyStroke::from(Key::Character(key))
+    };
+    contributions.key_sequences.push(HostKeySequenceBinding {
+        sequence: KeySequence::Strokes(vec![control('x'), control('g')]),
+        mode: Some(ReadlineKeymap::Emacs),
+        action: HostKeyAction::Edit(vec![InputFunction::BeginningOfLine]),
     });
     contributions.submission = Some(Arc::new(move |input| {
         if input.source == InputSource::Raw && input.text.starts_with("ask ") {

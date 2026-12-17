@@ -146,10 +146,9 @@ applying its result. Configuration changes clear previous live display data.
   host source can submit `EditAction::OfferCompletions` with its original input
   and configuration versions. Those candidates are available to the host's
   own picker.
-- **Keys.** Host key registrations are fallbacks for individual strokes.
-  Terminal control keys, explicit `bind` and `.inputrc` assignments, and
-  Readline chords take priority. A later user binding takes effect immediately.
-  Removing a plugin only removes its fallback, so user changes survive.
+- **Keys.** `HostKeyBinding` supplies a fallback for one stroke.
+  `HostKeySequenceBinding` adds mode-specific sequences and native edit
+  actions. Both use the same editor keymaps as `bind` and `.inputrc`.
 - **Editor actions.** Read `edit_snapshot` for the current draft, byte cursor,
   edit mode, optional selection and input version. UTF-8 byte offsets are
   measured from the start of that draft. Use `completions` to obtain candidate
@@ -162,6 +161,57 @@ Interactive providers and handlers are synchronous and run without a held
 `ShellRef` lock. Host implementations can schedule slower work elsewhere and
 send back a versioned update.
 
+## Host key sequences
+
+Enable the `reedline` feature and check `InputCapabilities::host_key_sequences`.
+Use `SessionContributions::key_sequences` and the same `register`, `replace`,
+and `unregister` calls as other contributions. `None` for the mode covers
+Emacs, Vi Insert, and Vi Command. Select an individual mode with `ReadlineKeymap`.
+
+```rust
+use brushx_core::interfaces::{InputFunction, Key, KeySequence, KeyStroke, ReadlineKeymap};
+use brushx_interactive::session::{
+    HostKeyAction, HostKeySequenceBinding, SessionContributions, SessionExtensions,
+};
+
+let ctrl = |key| KeyStroke {
+    control: true,
+    ..KeyStroke::from(Key::Character(key))
+};
+let mut plugin = SessionContributions::default();
+plugin.key_sequences.push(HostKeySequenceBinding {
+    sequence: KeySequence::Strokes(vec![ctrl('x'), ctrl('g')]),
+    mode: Some(ReadlineKeymap::Emacs),
+    action: HostKeyAction::Edit(vec![InputFunction::BeginningOfLine]),
+});
+let session = SessionExtensions::with_input_config_snapshots();
+let registration = session.register(session.config_version(), plugin)?;
+```
+
+`HostKeyAction::Callback` receives the matching sequence, mode, and edit
+snapshot. Use the snapshot's version with `request_edit` to update the draft
+before the next key. Return `KeyDecision::SubmitRaw` to bypass multiline
+validation. Native actions use the editor's existing behavior, including
+normal validation for `InputFunction::AcceptLine`. Registration rejects empty
+sequences, overlapping host bindings, unsupported modes, and unsupported
+native actions. Use `supports_host_key_action` to check a native action.
+
+Terminal control, quoted input, and bracketed paste retain their usual
+behavior. Readline's explicit bindings, macros, and unbindings take precedence
+over the same host sequence. A shorter exact Readline binding also prevents
+waiting for a longer host sequence beneath it. Otherwise, Readline and host
+sequences may share a prefix. Incomplete host prefixes use `keyseq-timeout`.
+On timeout or mismatch, the editor uses an available short binding or replays
+the unhandled keys in order. Host sequences take precedence over ordinary
+editor defaults. Legacy single-stroke fallbacks retain their existing priority.
+
+Call `SessionExtensions::key_sequence_status` to inspect the matching source,
+blocking Readline prefix, and shared prefixes for a sequence in one mode. The
+query uses the active configuration during a read and the published
+configuration between reads. It uses the same terminal encoding as matching,
+so `Ctrl-I` and Tab can refer to the same key. Snapshot-enabled sessions apply
+changes to host bindings when the next input round opens.
+
 ## Themes and restarting an editor round
 
 Use `SessionExtensions::with_input_config_snapshots()` to freeze host
@@ -173,7 +223,9 @@ VT uses the syntax palette; Reedline also uses the interactive display roles.
 With Reedline, use `input_round` to obtain the round ID and
 `request_input_restart` to queue a restart for that ID. The returned receiver
 reports whether the editing thread accepted the request. `RestartDraft::Keep`
-keeps the latest text and cursor. `Clear` and `Replace { text, cursor }` require
+keeps the latest text and cursor and inserts any plain characters waiting in
+a host key sequence. Pending shortcuts are cleared when the old round ends.
+`Clear` and `Replace { text, cursor }` require
 the draft version from the time of the request. A replacement cursor is a
 zero-based UTF-8 byte offset into the new text. A concurrent submission or a
 later round makes the request stale. A restart opens a new editor round with
@@ -279,6 +331,7 @@ Inspect `InputBackend::extension_capabilities` for the active backend.
 | Live prompt, display updates and repaint | Yes | | |
 | Edit snapshots and versioned actions | Yes | | |
 | Explicit raw submit and host keys | Yes | | |
+| Host key sequences and native edit actions | Yes | | |
 | Host styles and completion transforms | Yes, style requires color | | |
 | Restart an active editor round | Yes | | |
 

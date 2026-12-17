@@ -122,6 +122,8 @@ pub struct InputCapabilities {
     pub completion: bool,
     /// Supports fallback host key handlers.
     pub host_keys: bool,
+    /// Supports mode-aware host key sequences and native editing actions.
+    pub host_key_sequences: bool,
     /// Can reopen an active read to apply a fresh host configuration.
     pub restart_input: bool,
     /// Can refresh contextual presentation providers within an input round.

@@ -7,14 +7,61 @@ use radix_trie::{Trie, TrieCommon as _};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
+    time::Instant,
 };
 use tokio::sync::Mutex;
 
-use super::readline::{Action, Session};
+use super::readline::{Action, ReadlineSession, Session};
 
 mod keyboard_macro;
 mod keymaps;
 pub(super) use keymaps::BindingMaps;
+
+/// Normalize a host sequence to the bytes available on a traditional terminal.
+pub(crate) fn normalize_host_sequence(sequence: &KeySequence) -> Option<Vec<u8>> {
+    let bytes = match sequence {
+        KeySequence::Strokes(strokes) => {
+            let mut bytes = Vec::new();
+            for stroke in strokes {
+                let encoded = normalized_stroke_bytes(stroke);
+                if encoded.is_empty() {
+                    return None;
+                }
+                bytes.extend(encoded);
+            }
+            bytes
+        }
+        KeySequence::Bytes(parts) => parts.iter().flatten().copied().collect(),
+    };
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+/// Compare strokes without conflating a named Escape sequence with an Alt key.
+pub(crate) fn equivalent_host_sequences(left: &KeySequence, right: &KeySequence) -> bool {
+    match (left, right) {
+        (KeySequence::Strokes(left), KeySequence::Strokes(right)) => left
+            .iter()
+            .map(normalized_stroke_bytes)
+            .eq(right.iter().map(normalized_stroke_bytes)),
+        _ => normalize_host_sequence(left)
+            .zip(normalize_host_sequence(right))
+            .is_some_and(|(left, right)| left == right),
+    }
+}
+
+fn normalized_stroke_bytes(stroke: &KeyStroke) -> Vec<u8> {
+    if let Key::Character(character) = stroke.key
+        && stroke.shift
+        && !stroke.control
+        && character.is_ascii_lowercase()
+    {
+        return super::terminal_input::stroke_bytes(&KeyStroke {
+            key: Key::Character(character.to_ascii_uppercase()),
+            ..stroke.clone()
+        });
+    }
+    super::terminal_input::stroke_bytes(stroke)
+}
 
 #[derive(thiserror::Error, Debug)]
 pub enum KeyError {
@@ -58,6 +105,9 @@ impl reedline::EditMode for MutableEditMode {
         if let Event::Key(key) = event
             && readline.handle_listing_key(key)
         {
+            inner.finish_replay_input();
+            drop(inner);
+            drop(readline);
             return ReedlineEvent::Repaint;
         }
         let is_editing_input = matches!(event, Event::Key(_) | Event::Paste(_));
@@ -69,30 +119,42 @@ impl reedline::EditMode for MutableEditMode {
                     inner.parse_event(event)
                 })
         });
-        if let Some(output) = inner.take_macro_output() {
-            readline.print_message(output);
-        }
-        if inner.take_macro_bell() {
-            readline.bell();
-        }
+        let feedback = (inner.take_macro_output(), inner.take_macro_bell());
         drop(inner);
-        let default_tab = matches!(&event, reedline::ReedlineEvent::UntilFound(actions)
-            if matches!(actions.first(), Some(reedline::ReedlineEvent::Menu(name)) if name == super::input_backend::COMPLETION_MENU_NAME));
-        let event = readline
-            .completion_event(&event, default_tab)
-            .or_else(|| readline.comment_event(&event))
-            .or_else(|| readline.forward_word_event(&event))
-            .or_else(|| readline.history_event(&event))
-            .unwrap_or(event);
-        readline.remember_hint_acceptance(&event);
-        let cycles_completion = matches!(&event, ReedlineEvent::Multiple(events)
-            if matches!(Action::from_events(events),
-                Some(InputFunction::MenuComplete | InputFunction::MenuCompleteBackward)));
-        if is_editing_input && !cycles_completion && readline.dismiss_listing() {
-            ReedlineEvent::Multiple(vec![ReedlineEvent::Repaint, event])
-        } else {
-            event
-        }
+        flush_macro_feedback(feedback, &mut readline);
+        let event = apply_readline_event(&mut readline, event, is_editing_input);
+        drop(readline);
+        event
+    }
+
+    fn input_deadline(&self) -> Option<Instant> {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(self.inner.lock())
+                .input_deadline()
+        })
+    }
+
+    fn handle_input_timeout(&mut self, now: Instant) -> Option<reedline::ReedlineEvent> {
+        let mut inner = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(self.inner.lock())
+        });
+        let event = inner.handle_input_timeout(now)?;
+        let feedback = (inner.take_macro_output(), inner.take_macro_bell());
+        drop(inner);
+        let mut readline = self.readline.lock();
+        flush_macro_feedback(feedback, &mut readline);
+        let event = apply_readline_event(&mut readline, event, true);
+        drop(readline);
+        Some(event)
+    }
+
+    fn reset_input(&mut self, preserve_pending_text: bool) -> Vec<reedline::EditCommand> {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(self.inner.lock())
+                .reset_input(preserve_pending_text)
+        })
     }
 
     fn next_replay_event(&mut self) -> Option<reedline::ReedlineRawEvent> {
@@ -120,6 +182,41 @@ impl reedline::EditMode for MutableEditMode {
                 .block_on(self.inner.lock())
                 .handle_mode_specific_event(event)
         })
+    }
+}
+
+fn flush_macro_feedback((output, bell): (Option<String>, bool), readline: &mut ReadlineSession) {
+    if let Some(output) = output {
+        readline.print_message(output);
+    }
+    if bell {
+        readline.bell();
+    }
+}
+
+fn apply_readline_event(
+    readline: &mut ReadlineSession,
+    event: reedline::ReedlineEvent,
+    is_editing_input: bool,
+) -> reedline::ReedlineEvent {
+    use reedline::ReedlineEvent;
+
+    let default_tab = matches!(&event, ReedlineEvent::UntilFound(actions)
+        if matches!(actions.first(), Some(ReedlineEvent::Menu(name)) if name == super::input_backend::COMPLETION_MENU_NAME));
+    let event = readline
+        .completion_event(&event, default_tab)
+        .or_else(|| readline.comment_event(&event))
+        .or_else(|| readline.forward_word_event(&event))
+        .or_else(|| readline.history_event(&event))
+        .unwrap_or(event);
+    readline.remember_hint_acceptance(&event);
+    let cycles_completion = matches!(&event, ReedlineEvent::Multiple(events)
+        if matches!(Action::from_events(events),
+            Some(InputFunction::MenuComplete | InputFunction::MenuCompleteBackward)));
+    if is_editing_input && !cycles_completion && readline.dismiss_listing() {
+        ReedlineEvent::Multiple(vec![ReedlineEvent::Repaint, event])
+    } else {
+        event
     }
 }
 
@@ -156,6 +253,45 @@ impl UpdatableBindings {
 
     fn rebuild_edit_mode(bindings: &reedline::Keybindings) -> Box<dyn reedline::EditMode> {
         Box::new(reedline::Emacs::new(bindings.clone()))
+    }
+
+    fn remove_aliases(&mut self, seq: &KeySequence) -> bool {
+        let aliases = self
+            .configured
+            .iter()
+            .filter(|existing| *existing != seq && equivalent_host_sequences(existing, seq))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut removed = false;
+        for alias in aliases {
+            self.configured.remove(&alias);
+            removed |= self.remove_action(&alias);
+        }
+        removed
+    }
+
+    fn remove_action(&mut self, seq: &KeySequence) -> bool {
+        let removed_macro = self.macros.remove(seq).is_some();
+        let removed_binding = match seq {
+            KeySequence::Strokes(strokes) => {
+                if let Some((modifiers, key_code)) = translate_key_sequence_to_reedline(seq) {
+                    let found = self.bindings.find_binding(modifiers, key_code).is_some();
+                    if found {
+                        self.update(|bindings| {
+                            bindings.remove_binding(modifiers, key_code);
+                        });
+                    }
+                    found
+                } else {
+                    self.sequences.remove(strokes).is_some()
+                }
+            }
+            KeySequence::Bytes(bytes) => {
+                let flat_bytes = bytes.iter().flatten().copied().collect::<Vec<_>>();
+                self.raw_mappings.remove(&flat_bytes).is_some()
+            }
+        };
+        removed_macro || removed_binding
     }
 }
 
@@ -227,6 +363,7 @@ impl interfaces::KeyBindings for UpdatableBindings {
                 action,
             )));
         };
+        self.remove_aliases(&seq);
         match &seq {
             KeySequence::Strokes(strokes) => {
                 if let Some((modifiers, key_code)) = translate_key_sequence_to_reedline(&seq) {
@@ -250,28 +387,10 @@ impl interfaces::KeyBindings for UpdatableBindings {
     }
 
     fn try_unbind(&mut self, seq: KeySequence) -> bool {
-        self.configured.insert(seq.clone());
-        let removed_macro = self.macros.remove(&seq).is_some();
-        let removed_binding = match &seq {
-            KeySequence::Strokes(strokes) => {
-                if let Some((modifiers, key_code)) = translate_key_sequence_to_reedline(&seq) {
-                    let found = self.bindings.find_binding(modifiers, key_code).is_some();
-                    if found {
-                        self.update(|bindings| {
-                            bindings.remove_binding(modifiers, key_code);
-                        });
-                    }
-                    found
-                } else {
-                    self.sequences.remove(strokes).is_some()
-                }
-            }
-            KeySequence::Bytes(bytes) => {
-                let flat_bytes = bytes.iter().flatten().copied().collect::<Vec<_>>();
-                self.raw_mappings.remove(&flat_bytes).is_some()
-            }
-        };
-        removed_macro || removed_binding
+        let removed_alias = self.remove_aliases(&seq);
+        let removed_action = self.remove_action(&seq);
+        self.configured.insert(seq);
+        removed_alias || removed_action
     }
 
     fn define_macro(

@@ -5,9 +5,9 @@ use reedline::MenuBuilder;
 
 use super::{completer, edit_mode, highlighter, history, readline, validator};
 use crate::session::{
-    ConfigVersion, EditAction, EditSnapshot, InputRoundId, InputSource, KeyDecision, KeyHandler,
-    PromptOverride, RestartDraft, SessionExtensions, SessionSnapshot, SubmissionMetadata,
-    UpdateStatus,
+    ConfigVersion, EditAction, EditSnapshot, HostKeySequenceMatch, InputRoundId, InputSource,
+    KeyDecision, KeyHandler, PromptOverride, RestartDraft, SessionExtensions, SessionSnapshot,
+    SubmissionMetadata, UpdateStatus,
 };
 use crate::{
     EditorReadOptions, EditorReadResult, InputBackend, ReadResult, ShellError,
@@ -281,12 +281,26 @@ impl Drop for ReedlineInputBackend {
 
 impl InputBackend for ReedlineInputBackend {
     fn set_session_extensions(&mut self, extensions: Option<SessionExtensions>) {
+        if let Some(previous) = &self.extensions {
+            previous.set_key_sequence_query(None);
+        }
         crate::session::lock(&self.active_extensions).clone_from(&extensions);
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current()
                 .block_on(self.keymaps.lock())
                 .set_session_extensions(extensions.clone());
         });
+        if let Some(extensions) = &extensions {
+            let keymaps = std::sync::Arc::downgrade(&self.keymaps);
+            extensions.set_key_sequence_query(Some(std::sync::Arc::new(move |mode, sequence| {
+                use brushx_core::interfaces::ReadlineKeymap::{Emacs, ViCommand, ViInsert};
+                if !matches!(mode, Emacs | ViInsert | ViCommand) {
+                    return None;
+                }
+                let keymaps = keymaps.upgrade()?;
+                Some(keymaps.try_lock().ok()?.key_sequence_status(mode, sequence))
+            })));
+        }
         if extensions.is_none() {
             *crate::session::lock(&self.frame_styles) = std::sync::Arc::default();
         }
@@ -303,6 +317,7 @@ impl InputBackend for ReedlineInputBackend {
             highlight_styles: self.allow_color,
             completion: true,
             host_keys: true,
+            host_key_sequences: true,
             restart_input: true,
             input_presentation: true,
         }
@@ -536,7 +551,8 @@ impl ReedlineInputBackend {
             // The last frame and any unhandled key belong to the read that just ended.
             let styles = std::mem::take(&mut *crate::session::lock(&self.frame_styles));
             let key = take_host_key(&self.keymaps);
-            drop((styles, key));
+            let sequence = with_keymaps(&self.keymaps, edit_mode::BindingMaps::take_host_sequence);
+            drop((styles, key, sequence));
         }
     }
 
@@ -825,6 +841,9 @@ fn install_host_hook(
                 repaint.request_repaint();
             }
             let mut raw = process_host_actions(&extensions, reedline, byte_oriented);
+            if !raw && let Some(submit) = dispatch_host_sequence(&extensions, &keymaps) {
+                raw = process_host_actions(&extensions, reedline, byte_oriented) || submit;
+            }
             if !raw && let Some(submit) = dispatch_host_key(&extensions, &keymaps) {
                 // A key callback can enqueue an edit. Apply it before accepting another key.
                 raw = submit || process_host_actions(&extensions, reedline, byte_oriented);
@@ -833,7 +852,11 @@ fn install_host_hook(
             if raw {
                 reedline::HostEditAction::SubmitRaw
             } else {
-                take_input_restart(&extensions, reedline)
+                take_input_restart(&extensions, reedline, || {
+                    with_keymaps(&keymaps, |maps| {
+                        reedline::EditMode::reset_input(maps, false);
+                    });
+                })
             }
         })));
     }
@@ -843,6 +866,7 @@ fn install_host_hook(
 fn take_input_restart(
     extensions: &SessionExtensions,
     reedline: &mut reedline::Reedline,
+    discard_pending_keys: impl FnOnce(),
 ) -> reedline::HostEditAction {
     let mut state = extensions.editor();
     let Some(request) = state.restart.take() else {
@@ -857,6 +881,9 @@ fn take_input_restart(
     }
     state.end_read();
     drop(state);
+    if !matches!(&request.draft, RestartDraft::Keep) {
+        discard_pending_keys();
+    }
     // The old round is closed. Install a replacement on the editing thread
     // before Reedline clears its transient state and opens the next round.
     let keep_draft = match request.draft {
@@ -878,11 +905,43 @@ fn take_input_restart(
 fn take_host_key(
     keymaps: &tokio::sync::Mutex<edit_mode::BindingMaps>,
 ) -> Option<(ConfigVersion, KeyHandler)> {
+    with_keymaps(keymaps, edit_mode::BindingMaps::take_host_handler)
+}
+
+fn with_keymaps<T>(
+    keymaps: &tokio::sync::Mutex<edit_mode::BindingMaps>,
+    f: impl FnOnce(&mut edit_mode::BindingMaps) -> T,
+) -> T {
     tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current()
-            .block_on(keymaps.lock())
-            .take_host_handler()
+        let mut keymaps = tokio::runtime::Handle::current().block_on(keymaps.lock());
+        f(&mut keymaps)
     })
+}
+
+fn dispatch_host_sequence(
+    extensions: &SessionExtensions,
+    keymaps: &tokio::sync::Mutex<edit_mode::BindingMaps>,
+) -> Option<bool> {
+    let (version, handler, sequence, mode) =
+        with_keymaps(keymaps, edit_mode::BindingMaps::take_host_sequence)?;
+    if version != extensions.active_config_version() {
+        return None;
+    }
+    let edit = extensions.edit_snapshot()?;
+    Some(
+        match handler(&HostKeySequenceMatch {
+            sequence,
+            mode,
+            edit,
+        }) {
+            Ok(KeyDecision::SubmitRaw) => version == extensions.active_config_version(),
+            Ok(KeyDecision::Resume) => false,
+            Err(error) => {
+                tracing::debug!("interactive key sequence handler failed: {error}");
+                false
+            }
+        },
+    )
 }
 
 fn dispatch_host_key(
@@ -1313,7 +1372,7 @@ mod tests {
         reedline.set_host_buffer("new text".to_owned(), 3);
         publish_edit(&mut extensions.editor(), &reedline, false);
         assert_eq!(
-            take_input_restart(&extensions, &mut reedline),
+            take_input_restart(&extensions, &mut reedline, || {}),
             reedline::HostEditAction::Continue
         );
         assert_eq!(clear.try_recv().ok(), Some(UpdateStatus::Stale));
@@ -1325,7 +1384,7 @@ mod tests {
             return Err(HostError("keep request was not queued".to_owned()));
         };
         assert_eq!(
-            take_input_restart(&extensions, &mut reedline),
+            take_input_restart(&extensions, &mut reedline, || {}),
             reedline::HostEditAction::Restart { keep_draft: true }
         );
         assert_eq!(keep.try_recv().ok(), Some(UpdateStatus::Applied));
@@ -1353,7 +1412,7 @@ mod tests {
         extensions.editor().end_read();
         assert_eq!(pending.try_recv().ok(), Some(UpdateStatus::Stale));
         assert_eq!(
-            take_input_restart(&extensions, &mut reedline),
+            take_input_restart(&extensions, &mut reedline, || {}),
             reedline::HostEditAction::Continue
         );
         assert_eq!(reedline.host_buffer(), ("new text".to_owned(), 3));
@@ -1397,7 +1456,7 @@ mod tests {
         reedline.set_host_buffer("new text".to_owned(), 4);
         publish_edit(&mut extensions.editor(), &reedline, false);
         assert_eq!(
-            take_input_restart(&extensions, &mut reedline),
+            take_input_restart(&extensions, &mut reedline, || {}),
             reedline::HostEditAction::Continue
         );
         assert_eq!(stale.try_recv().ok(), Some(UpdateStatus::Stale));
@@ -1408,7 +1467,7 @@ mod tests {
             return Err(HostError("replacement was not queued".to_owned()));
         };
         assert_eq!(
-            take_input_restart(&extensions, &mut reedline),
+            take_input_restart(&extensions, &mut reedline, || {}),
             reedline::HostEditAction::Restart { keep_draft: true }
         );
         assert_eq!(applied.try_recv().ok(), Some(UpdateStatus::Applied));
@@ -1443,7 +1502,7 @@ mod tests {
         reedline.set_host_buffer("new text".to_owned(), 3);
         publish_edit(&mut extensions.editor(), &reedline, false);
         assert_eq!(
-            take_input_restart(&extensions, &mut reedline),
+            take_input_restart(&extensions, &mut reedline, || {}),
             reedline::HostEditAction::Continue
         );
         assert_eq!(pending.try_recv().ok(), Some(UpdateStatus::Stale));
@@ -1462,7 +1521,7 @@ mod tests {
             return Err(HostError("cursor move was not queued".to_owned()));
         };
         assert_eq!(
-            take_input_restart(&extensions, &mut reedline),
+            take_input_restart(&extensions, &mut reedline, || {}),
             reedline::HostEditAction::Restart { keep_draft: true }
         );
         assert_eq!(moved.try_recv().ok(), Some(UpdateStatus::Applied));

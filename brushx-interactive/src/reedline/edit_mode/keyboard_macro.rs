@@ -185,10 +185,21 @@ impl KeyboardMacro {
     }
 
     pub(super) fn next_event(&mut self) -> Option<ReedlineRawEvent> {
+        self.next_event_above(0)
+    }
+
+    pub(super) const fn replay_depth(&self) -> usize {
+        self.stack.len()
+    }
+
+    /// Drain expansions caused by a replayed key before returning to the keys
+    /// that were already buffered when that key was handled.
+    pub(super) fn next_event_above(&mut self, depth: usize) -> Option<ReedlineRawEvent> {
         if self.remaining == 0 {
             self.stack.clear();
         }
-        while let Some(frame) = self.stack.last_mut() {
+        while self.stack.len() > depth {
+            let frame = self.stack.last_mut()?;
             if frame.position == frame.input.len() {
                 frame.repeats -= 1;
                 if frame.repeats == 0 {

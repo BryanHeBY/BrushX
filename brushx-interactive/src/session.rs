@@ -340,9 +340,19 @@ struct SessionState {
     #[cfg(feature = "hosted-session")]
     history_write_mode: Mutex<Option<brushx_core::history::HistoryWriteMode>>,
     editor: Mutex<EditorState>,
+    key_sequences: Mutex<Option<KeySequenceQuery>>,
     #[cfg(reedline_backend)]
     frames: tokio::sync::watch::Sender<Option<Arc<HostedEditorFrame>>>,
 }
+
+type KeySequenceQuery = Arc<
+    dyn Fn(
+            brushx_core::interfaces::ReadlineKeymap,
+            &brushx_core::interfaces::KeySequence,
+        ) -> Option<KeySequenceStatus>
+        + Send
+        + Sync,
+>;
 
 /// Optional session integration. Create a separate instance for each
 /// `InteractiveShell`. Clones address the same session, including from other threads.
@@ -412,6 +422,7 @@ impl SessionExtensions {
             #[cfg(feature = "hosted-session")]
             history_write_mode: Mutex::default(),
             editor: Mutex::default(),
+            key_sequences: Mutex::default(),
             #[cfg(reedline_backend)]
             frames: tokio::sync::watch::channel(None).0,
         }))
@@ -523,6 +534,26 @@ impl SessionExtensions {
     /// Returns the latest published edit state, while a supported editor is reading.
     pub fn edit_snapshot(&self) -> Option<EditSnapshot> {
         self.editor().snapshot.clone()
+    }
+
+    /// Checks the backend's live keymaps using the currently active host
+    /// configuration. With input round snapshots, registrations pending for
+    /// the next round do not appear until that round opens.
+    ///
+    /// Returns `None` while no backend is attached, on unsupported backends,
+    /// for an unsupported mode, or while the editor is updating its keymaps.
+    pub fn key_sequence_status(
+        &self,
+        mode: brushx_core::interfaces::ReadlineKeymap,
+        sequence: &brushx_core::interfaces::KeySequence,
+    ) -> Option<KeySequenceStatus> {
+        let query = lock(&self.0.key_sequences).clone()?;
+        query(mode, sequence)
+    }
+
+    #[cfg(reedline_backend)]
+    pub(crate) fn set_key_sequence_query(&self, query: Option<KeySequenceQuery>) {
+        *lock(&self.0.key_sequences) = query;
     }
 
     /// Returns the round currently accepting restart requests.

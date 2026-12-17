@@ -2161,6 +2161,13 @@ fn start_configured_reedline_session(
     if !bracketed_paste {
         cmd.arg("--disable-bracketed-paste");
     }
+    spawn_isolated_reedline(cmd, configure)
+}
+
+fn spawn_isolated_reedline(
+    mut cmd: std::process::Command,
+    configure: impl FnOnce(&mut std::process::Command),
+) -> anyhow::Result<IsolatedSession> {
     cmd.env("PS1", PROMPT);
     cmd.env("TERM", "xterm-256color");
 
@@ -2188,6 +2195,224 @@ fn start_configured_reedline_session(
         session,
         _home: test_home,
     })
+}
+
+#[cfg(reedline_backend)]
+#[test]
+fn host_sequence_pty_child() -> anyhow::Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use brushx_builtins::{BuiltinSet, ShellBuilderExt as _};
+    use brushx_interactive::{
+        InputBackend as _, InteractiveOptions, InteractiveShell, ReedlineInputBackend, ShellRef,
+        UIOptions,
+        session::{
+            EditAction, EditRequest, HostError, HostKeyAction, HostKeySequenceBinding, KeyDecision,
+            SessionContributions, SessionExtensions,
+        },
+    };
+
+    if std::env::var_os("BRUSHX_TEST_HOST_SEQUENCE_PTY").is_none() {
+        return Ok(());
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut shell = brushx_core::Shell::builder()
+                .interactive(true)
+                .profile(brushx_core::ProfileLoadBehavior::Skip)
+                .rc(brushx_core::RcLoadBehavior::Skip)
+                .default_builtins(BuiltinSet::BashMode)
+                .build()
+                .await?;
+            shell
+                .env_mut()
+                .set_global("PS1", brushx_core::ShellVariable::new(PROMPT))?;
+            let shell: ShellRef = Arc::new(tokio::sync::Mutex::new(shell));
+            let mut backend = ReedlineInputBackend::new(
+                &UIOptions::builder()
+                    .disable_color(true)
+                    .disable_highlighting(true)
+                    .build(),
+                &shell,
+            )?;
+            brushx_builtins::load_default_inputrc(&mut *shell.lock().await).await;
+            assert!(backend.extension_capabilities().host_key_sequences);
+            let extensions = SessionExtensions::with_input_config_snapshots();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut bundle = SessionContributions::default();
+            for (sequence, marker) in host_sequence_pty_bindings() {
+                let extensions = extensions.clone();
+                let calls = calls.clone();
+                let shell = shell.clone();
+                bundle.key_sequences.push(HostKeySequenceBinding {
+                    sequence,
+                    mode: None,
+                    action: HostKeyAction::Callback(Arc::new(move |matched| {
+                        assert!(shell.try_lock().is_ok());
+                        assert!(
+                            extensions
+                                .key_sequence_status(matched.mode, &matched.sequence)
+                                .is_some()
+                        );
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        let text = format!("{}{marker}", matched.edit.text);
+                        let cursor = text.len();
+                        if !matches!(
+                            extensions.request_edit(
+                                extensions.active_config_version(),
+                                matched.edit.version,
+                                EditAction::Replace { text, cursor },
+                            ),
+                            EditRequest::Queued(_)
+                        ) {
+                            return Err(HostError("draft update was rejected".to_owned()));
+                        }
+                        Ok(KeyDecision::Resume)
+                    })),
+                });
+            }
+            let id = extensions.register(extensions.config_version(), bundle)?;
+            InteractiveShell::new(&shell, &mut backend, &InteractiveOptions::default())?
+                .with_extensions(extensions.clone())
+                .run_interactively()
+                .await?;
+            extensions.unregister(extensions.config_version(), id)?;
+            println!("HOST_SEQUENCE_CALLS={}", calls.load(Ordering::Relaxed));
+            Ok(())
+        })
+}
+
+#[cfg(reedline_backend)]
+fn host_sequence_pty_bindings() -> [(brushx_core::interfaces::KeySequence, &'static str); 9] {
+    use brushx_core::interfaces::{Key, KeySequence, KeyStroke};
+
+    let control = |key| KeyStroke {
+        control: true,
+        ..KeyStroke::from(Key::Character(key))
+    };
+    let text = |keys: &str| {
+        KeySequence::Strokes(keys.chars().map(|key| Key::Character(key).into()).collect())
+    };
+    [
+        (text("jk"), "MATCH"),
+        (text("v"), "SHORT"),
+        (text("vw"), "LONG"),
+        (control('t').into(), "HOST-CTRL-T"),
+        (control('b').into(), "HOST-CTRL-B"),
+        (control('n').into(), "HOST-CTRL-N"),
+        (control('y').into(), "HOST-CTRL-Y"),
+        (control('i').into(), "HOST-CTRL-I"),
+        (
+            KeySequence::Strokes(vec![control('x'), control('g')]),
+            "host-chord",
+        ),
+    ]
+}
+
+#[cfg(reedline_backend)]
+#[test]
+fn host_sequence_deadline_replays_without_another_key() -> anyhow::Result<()> {
+    let inputrc = tempfile::NamedTempFile::new()?;
+    std::fs::write(
+        inputrc.path(),
+        "set keyseq-timeout 200\nset enable-bracketed-paste on\n",
+    )?;
+    let mut session = spawn_host_sequence_pty(inputrc.path())?;
+    expect_next_prompt(&mut session, 0)?;
+
+    // No key follows the prefix before the new frame appears.
+    session.send("echo j")?;
+    expect_with_terminal_answers(&mut session, "brushx> echo j")?;
+    session.send("\r")?;
+    expect_with_terminal_answers(&mut session, "j\r\n")?;
+    expect_next_prompt(&mut session, 0)?;
+
+    for (input, output) in [
+        ("echo jx", "jx"),
+        ("echo jkz", "MATCHz"),
+        ("echo v", "SHORT"),
+    ] {
+        session.send(input)?;
+        expect_with_terminal_answers(&mut session, &format!("brushx> echo {output}"))?;
+        session.send("\r")?;
+        expect_with_terminal_answers(&mut session, &format!("{output}\r\n"))?;
+        expect_next_prompt(&mut session, 0)?;
+    }
+
+    session.send("echo j\x03")?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send("\x1b[200~echo jk\x1b[201~\r")?;
+    expect_with_terminal_answers(&mut session, "jk\r\n")?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send("\x04")?;
+    session.expect("HOST_SEQUENCE_CALLS=2")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
+}
+
+#[cfg(reedline_backend)]
+fn spawn_host_sequence_pty(inputrc: &std::path::Path) -> anyhow::Result<IsolatedSession> {
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child.args(["--exact", "host_sequence_pty_child", "--nocapture"]);
+    spawn_isolated_reedline(child, |cmd| {
+        cmd.env("BRUSHX_TEST_HOST_SEQUENCE_PTY", "1")
+            .env("INPUTRC", inputrc)
+            .env_remove("PROMPT_COMMAND");
+    })
+}
+
+#[cfg(reedline_backend)]
+#[test]
+fn host_sequences_share_prefixes_and_yield_to_readline_config() -> anyhow::Result<()> {
+    let inputrc = tempfile::NamedTempFile::new()?;
+    std::fs::write(
+        inputrc.path(),
+        r#"
+set keyseq-timeout 200
+"\C-t": beginning-of-line
+"\C-b": "macro"
+"\C-i": "tab-user"
+"\C-x\C-r": "user-chord"
+"#,
+    )?;
+    let mut session = spawn_host_sequence_pty(inputrc.path())?;
+    expect_next_prompt(&mut session, 0)?;
+    for (input, output) in [
+        ("before\x14echo ", "before"),
+        ("echo \x02", "macro"),
+        ("echo \t", "tab-user"),
+        ("echo \x18\x12", "user-chord"),
+        ("echo \x18\x07", "host-chord"),
+    ] {
+        session.send(input)?;
+        session.send("\r")?;
+        expect_with_terminal_answers(&mut session, &format!("{output}\r\n"))?;
+        expect_next_prompt(&mut session, 0)?;
+    }
+
+    session.send_line(r#"bind -x '"\C-n": READLINE_LINE="echo bindx-$READLINE_LINE"; READLINE_POINT=${#READLINE_LINE}'"#)?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send("draft\x0e")?;
+    expect_with_terminal_answers(&mut session, "echo bindx-draft")?;
+    session.send("\r")?;
+    expect_with_terminal_answers(&mut session, "bindx-draft\r\n")?;
+    expect_next_prompt(&mut session, 0)?;
+
+    session.send_line(r#"bind -r '\C-y'; bind '"\C-x": beginning-of-line'"#)?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send("another\x18echo \x19\r")?;
+    expect_with_terminal_answers(&mut session, "another\r\n")?;
+    expect_next_prompt(&mut session, 0)?;
+    session.send("\x04")?;
+    session.expect("HOST_SEQUENCE_CALLS=1")?;
+    session.expect(expectrl::Eof)?;
+    Ok(())
 }
 
 #[test]
