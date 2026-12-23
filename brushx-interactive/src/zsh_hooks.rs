@@ -245,8 +245,8 @@ async fn dispatch<SE: brushx_core::ShellExtensions>(
                 }
             }
             Err(e) => {
-                let mut stderr = shell.stderr();
-                let _ = shell.display_error(&mut stderr, &e);
+                let _ = shell
+                    .display_error_with_params(&brushx_core::ExecutionParameters::default(), &e);
             }
         }
     }

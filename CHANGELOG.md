@@ -8,6 +8,9 @@ BrushX changes are recorded here. Earlier releases listed below belong to
 
 ## [Unreleased]
 
+- Honor terminal status and color settings when formatting shell errors, including
+  redirected diagnostics.
+
 ## [0.1.1] - 2026-12-17
 
 - Let embedded hosts register mode-aware Reedline key sequences and native

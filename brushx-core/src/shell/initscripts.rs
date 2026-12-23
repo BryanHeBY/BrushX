@@ -226,7 +226,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
                 {
                     return Ok(Some(result));
                 }
-                let _ = self.display_error(&mut params.stderr(self), &err);
+                let _ = self.display_error_with_params(params, &err);
                 self.set_last_exit_status(1);
                 return Ok(None);
             }
@@ -280,7 +280,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
                 if let error::ErrorKind::FailedSourcingFile(_, io) = err.kind()
                     && io.kind() != std::io::ErrorKind::NotFound
                 {
-                    let _ = self.display_error(&mut params.stderr(self), &err);
+                    let _ = self.display_error_with_params(params, &err);
                 }
                 Ok(None)
             }

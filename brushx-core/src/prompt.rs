@@ -59,7 +59,7 @@ pub(crate) async fn expand_prompt(
             // literal, unexpanded prompt.
             Err(_) if params.prompt_command_was_blocked() => return Ok(String::new()),
             Err(err) => {
-                let _ = shell.display_error(&mut params.stderr(shell), &err);
+                let _ = shell.display_error_with_params(params, &err);
             }
         }
     }

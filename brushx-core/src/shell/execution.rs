@@ -622,7 +622,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                     crate::ExecutionExitCode::CannotExecute
                 };
                 let reason = error::ErrorKind::FailedSourcingFile(operand.to_owned(), err).into();
-                let _ = self.display_error(&mut params.stderr(self), &reason);
+                let _ = self.display_error_with_params(&params, &reason);
                 Ok(self.script_open_failure(exit))
             }
         };
@@ -678,7 +678,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             Ok(result) => Ok(result),
             Err(err) if err.is_interrupted() => Err(err),
             Err(err) => {
-                let _ = self.display_error(&mut params.stderr(self), &err);
+                let _ = self.display_error_with_params(params, &err);
 
                 let result = err.into_result(self);
                 self.set_last_exit_status(result.exit_code.into());

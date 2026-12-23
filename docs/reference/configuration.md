@@ -200,9 +200,9 @@ history unbounded rather than inventing Bash's default 500. `HISTIGNORE` pattern
 `&` for the previous command) are not recorded in interactive shells, and `HISTCONTROL`
 still applies.
 
-The shell paints the `error:` prefix of its error messages red only when its
-standard error is a terminal. The `--disable-color` flag, or a `NO_COLOR`
-variable that is not empty, turns this color off.
+The shell paints the `error:` prefix red when the error's destination is a
+terminal, taking command and persistent redirections into account.
+`--disable-color`, a nonempty `NO_COLOR`, and `TERM=dumb` suppress this color.
 
 ### `[experimental]` Section
 

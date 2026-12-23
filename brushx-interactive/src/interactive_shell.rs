@@ -5,6 +5,8 @@ use std::io::Write as _;
 use std::ops::ControlFlow;
 use std::time::Instant;
 
+use brushx_core::ExecutionParameters;
+
 #[cfg(feature = "hosted-session")]
 use crate::session::InputRoundSnapshot;
 use crate::session::{
@@ -442,8 +444,7 @@ impl<'a, IB: InputBackend, SE: brushx_core::ShellExtensions> InteractiveShell<'a
                 InteractiveExecutionResult::Failed(err) => {
                     // Report the error, but continue to execute.
                     let shell = self.shell.lock().await;
-                    let mut stderr = shell.stderr();
-                    let _ = shell.display_error(&mut stderr, &err);
+                    let _ = shell.display_error_with_params(&ExecutionParameters::default(), &err);
 
                     drop(shell);
                 }
