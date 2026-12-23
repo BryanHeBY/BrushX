@@ -135,7 +135,7 @@ fn command_environment_controls_error_color_without_leaking() -> anyhow::Result<
 }
 
 #[test]
-fn subshell_errors_use_the_childs_color_settings() -> anyhow::Result<()> {
+fn subshell_errors_use_child_color_settings() -> anyhow::Result<()> {
     let output = run_in_terminal(
         &[],
         &[],
@@ -181,5 +181,30 @@ fn subshell_errors_follow_persistent_redirection_in_the_child() -> anyhow::Resul
         .map(|line| line.contains(RED))
         .collect();
     assert_eq!(colors, [false, true], "{output:?}");
+    Ok(())
+}
+
+#[test]
+fn fatal_expansion_errors_follow_group_and_function_redirections() -> anyhow::Result<()> {
+    let script = r#"
+        ( { : "${missing:?group diagnostic}"; } 2>group.err )
+        f() { : "${missing:?function diagnostic}"; } 2>function.err
+        ( f )
+        read -r group <group.err
+        read -r function <function.err
+        printf '%s\n' "$group" "$function"
+    "#;
+    let output = run_in_terminal(&[], &[], script)?;
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| line.starts_with("error:"))
+            .count(),
+        2,
+        "{output:?}"
+    );
+    assert!(output.contains("group diagnostic"), "{output:?}");
+    assert!(output.contains("function diagnostic"), "{output:?}");
+    assert!(!output.contains('\x1b'), "{output:?}");
     Ok(())
 }

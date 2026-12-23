@@ -110,6 +110,20 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         self.display_error_to_file(&mut params.stderr_file(self), err)
     }
 
+    /// Reports an error before its redirections go away, retaining its original
+    /// control flow so callers can unwind without printing it a second time.
+    pub(crate) fn report_error_with_params(
+        &self,
+        params: &ExecutionParameters,
+        err: error::Error,
+    ) -> error::Error {
+        if err.is_interrupted() {
+            return err;
+        }
+        let _ = self.display_error_with_params(params, &err);
+        err.into_reported()
+    }
+
     fn display_error_impl(
         &self,
         file: &mut impl std::io::Write,
@@ -117,7 +131,7 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         is_terminal: Option<bool>,
     ) -> Result<(), error::Error> {
         use crate::extensions::ErrorFormatter as _;
-        if err.expansion_control_flow().is_some() {
+        if err.expansion_control_flow().is_some() || err.diagnostic_reported() {
             return Ok(());
         }
         let message = match is_terminal {

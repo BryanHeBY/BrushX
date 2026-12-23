@@ -1247,7 +1247,13 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                 // Set up any additional redirects.
                 if let Some(redirects) = redirects {
                     for redirect in &redirects.0 {
-                        setup_redirect(&mut pipeline_context.shell, &mut params, redirect).await?;
+                        if let Err(err) =
+                            setup_redirect(&mut pipeline_context.shell, &mut params, redirect).await
+                        {
+                            return Err(pipeline_context
+                                .shell
+                                .report_error_with_params(&params, err));
+                        }
                     }
                 }
 
@@ -1259,7 +1265,14 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                         Ok(ExecutionSpawnResult::StartedTask(task.await))
                     }
                     commands::ShellForCommand::ParentShell(shell) => {
-                        Ok(compound.execute(shell, &params).await?.into())
+                        let result = compound.execute(shell, &params).await.map_err(|err| {
+                            if redirects.is_some() {
+                                shell.report_error_with_params(&params, err)
+                            } else {
+                                err
+                            }
+                        })?;
+                        Ok(result.into())
                     }
                 }
             }
