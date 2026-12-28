@@ -927,12 +927,10 @@ impl ReadlineSession {
                 let show_list = options.show_all_if_ambiguous
                     || options.show_all_if_unmodified && !extends
                     || !menu && !extends && self.last_completion.as_ref() == Some(current);
-                let query = if show_list {
-                    self.listing
-                        .show(&values, shell, use_color, self.utf8_locale)
-                } else {
-                    false
-                };
+                let query = show_list
+                    && self
+                        .listing
+                        .show(&values, shell, use_color, self.utf8_locale);
                 if menu && !query {
                     let base = if options.menu_complete_display_prefix {
                         partial

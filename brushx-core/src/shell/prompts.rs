@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::{Shell, ShellVariable, error, extensions, prompt};
+use crate::{Shell, ShellVariable, error, expansion, extensions, prompt};
 
 impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Returns the default prompt string for the shell.
@@ -131,7 +131,8 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         } else {
             params
         };
-        let result = prompt::expand_prompt(self, params, spec).await;
+        let result =
+            prompt::expand_prompt(self, params, spec, &expansion::ExpanderOptions::default()).await;
 
         self.restore_command_status(saved_status);
 

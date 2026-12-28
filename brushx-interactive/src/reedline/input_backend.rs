@@ -187,6 +187,7 @@ impl ReedlineInputBackend {
             .use_bracketed_paste(!options.disable_bracketed_paste)
             .with_completer(Box::new(completer))
             .with_quick_completions(true)
+            .with_partial_completions(true)
             .with_validator(Box::new(validator))
             .with_hinter(Box::new(hinter))
             .with_menu(reedline::ReedlineMenu::EngineCompleter(completion_menu))
@@ -284,6 +285,13 @@ impl InputBackend for ReedlineInputBackend {
         if let Some(previous) = &self.extensions {
             previous.set_key_sequence_query(None);
         }
+        // Reedline can apply a common prefix and complete again before the
+        // session publishes the new draft version. Keep host candidates tied
+        // to the draft that their provider saw.
+        self.reedline = self
+            .reedline
+            .take()
+            .map(|reedline| reedline.with_partial_completions(extensions.is_none()));
         crate::session::lock(&self.active_extensions).clone_from(&extensions);
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current()

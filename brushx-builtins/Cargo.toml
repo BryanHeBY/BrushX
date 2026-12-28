@@ -132,8 +132,8 @@ brushx-winnow-args-adapter = { version = "^0.1.0", path = "../brushx-winnow-args
 brushx-core = { version = "^0.1.0", path = "../brushx-core" }
 brushx-parser = { version = "^0.1.0", path = "../brushx-parser" }
 cfg-if = "1.0.4"
-fancy-regex = "0.20.0"
-itertools = "0.15.0"
+fancy-regex = "0.21.0"
+itertools = "0.16.0"
 strum = "0.28.0"
 thiserror = "2.0.18"
 tracing = "0.1.44"

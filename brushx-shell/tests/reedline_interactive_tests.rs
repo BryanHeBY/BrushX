@@ -1917,6 +1917,20 @@ fn readline_completion_list_overflow_is_still_visible() -> anyhow::Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn default_tab_extends_the_shared_completion_prefix() -> anyhow::Result<()> {
+    for_readline_shell("", |shell| {
+        shell.command("touch sample-alpha sample-beta")?;
+        shell.session.send("echo sam")?;
+        shell.expect("echo sam")?;
+        shell.session.send("\t")?;
+        // Bash appends the suffix, while Reedline redraws the whole buffer.
+        shell.expect(if shell.bash { "ple-" } else { "echo sample-" })?;
+        shell.clear_line()
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn readline_completion_display_width_affects_default_tab() -> anyhow::Result<()> {
     for_readline_shell("set completion-display-width 0\n", |shell| {
         shell.command("touch sample-a sample-b sample-c")?;
