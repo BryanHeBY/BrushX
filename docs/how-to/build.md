@@ -10,7 +10,8 @@ and installing the shell locally, see [Install from source](../../README.md#get-
 
 The Reedline fork lives in the in-tree `brushx-reedline` package. It is excluded
 from the workspace so it can be published as its own crate; `brushx-interactive`
-consumes it by path in the source tree.
+consumes it by path in the source tree. CI checks both the workspace `Cargo.lock`
+and the standalone `brushx-reedline/Cargo.lock` used for publishing.
 
 ## Maintaining the Reedline vendor
 
@@ -65,7 +66,7 @@ only the changed in-tree Rust files with that pin, then check both manifests.
 rustfmt --edition 2024 --config-path rustfmt.toml --config skip_children=true path/to/changed.rs
 cargo fmt --all -- --check
 cargo fmt --manifest-path brushx-reedline/Cargo.toml --all -- --check
-cargo clippy --manifest-path brushx-reedline/Cargo.toml --all-targets --all-features --jobs 2 -- -D warnings
+cargo clippy --locked --manifest-path brushx-reedline/Cargo.toml --all-targets --all-features --jobs 2 -- -D warnings
 cargo clippy --locked --workspace --all-targets --all-features --jobs 2 -- -D warnings
 ```
 
@@ -76,7 +77,7 @@ highlighting, and repainting. Set `BASH_PATH` to an installed Bash executable
 to include the optional behavioral comparisons.
 
 ```sh
-cargo test --manifest-path brushx-reedline/Cargo.toml --jobs 2 --lib
+cargo test --locked --manifest-path brushx-reedline/Cargo.toml --jobs 2 --lib
 cargo test --locked --jobs 2 -p brushx-shell --test reedline_interactive_tests --test pty_startup_tests
 ```
 
@@ -84,7 +85,7 @@ Verify the package that goes through release before publishing
 `brushx-reedline` ahead of `brushx-interactive`.
 
 ```sh
-cargo package --manifest-path brushx-reedline/Cargo.toml --jobs 2
+cargo package --locked --manifest-path brushx-reedline/Cargo.toml --jobs 2
 ```
 
 Run the platform-enabled PTY tests on macOS as well. On native Windows run the

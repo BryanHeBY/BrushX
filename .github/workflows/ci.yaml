@@ -521,6 +521,13 @@ jobs:
       - name: Enable cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - name: Check Cargo lockfiles
+        if: matrix.rust-version == 'stable' && runner.os == 'Linux'
+        run: |
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path brushx-reedline/Cargo.toml
+          git diff --exit-code -- Cargo.lock brushx-reedline/Cargo.lock
+
       - name: Format check
         run: cargo xtask check fmt
 
