@@ -154,14 +154,14 @@ fn get_working_dir() -> Result<String, std::io::Error> {
 
 /// Render `cwd` for the prompt, collapsing `home` to `~` when it is a prefix.
 fn format_working_dir(cwd: &std::path::Path, home: Option<&std::path::Path>) -> String {
-    if let Some(home) = home {
-        if let Ok(suffix) = cwd.strip_prefix(home) {
-            let mut path = std::path::PathBuf::from("~");
-            if !suffix.as_os_str().is_empty() {
-                path = path.join(suffix);
-            }
-            return path.display().to_string();
+    if let Some(home) = home
+        && let Ok(suffix) = cwd.strip_prefix(home)
+    {
+        let mut path = std::path::PathBuf::from("~");
+        if !suffix.as_os_str().is_empty() {
+            path = path.join(suffix);
         }
+        return path.display().to_string();
     }
     cwd.display().to_string()
 }

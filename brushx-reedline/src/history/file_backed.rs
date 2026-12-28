@@ -196,10 +196,10 @@ impl History for FileBackedHistory {
             } {
                 return None;
             }
-            if let Some(str) = &query.filter.not_command_line {
-                if cmd == str {
-                    return None;
-                }
+            if let Some(str) = &query.filter.not_command_line
+                && cmd == str
+            {
+                return None;
             }
             Some(FileBackedHistory::construct_entry(
                 Some(HistoryItemId::new(idx as i64)),
@@ -237,10 +237,10 @@ impl History for FileBackedHistory {
         self.entries.clear();
         self.len_on_disk = 0;
 
-        if let Some(file) = &self.file {
-            if let Err(err) = std::fs::remove_file(file) {
-                return Err(ReedlineError(ReedlineErrorVariants::IOError(err)));
-            }
+        if let Some(file) = &self.file
+            && let Err(err) = std::fs::remove_file(file)
+        {
+            return Err(ReedlineError(ReedlineErrorVariants::IOError(err)));
         }
 
         Ok(())

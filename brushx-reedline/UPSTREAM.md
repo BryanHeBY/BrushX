@@ -126,3 +126,22 @@ The upstream frame renderer and terminal input rewrite require a separate
 reconciliation with BrushX's ordered input, hosted display, menus, prompt
 anchor queries and painter. The workspace lockfile, dependency versions and
 BrushX formatter configuration remain the build inputs for these fixes.
+
+## Selected updates through `94f6766`
+
+The upstream comparison covered the seven commits from `800e384` through
+`94f67660865e60d4edf949704943f87b0fac93d2`. The MIT license is unchanged.
+
+| Upstream commit | Coverage in BrushX |
+| --- | --- |
+| `a356e55` | Upstream's 0.54.0 release version. BrushX retains its own package version and lockfiles. |
+| `8520f21` | Reexports `Style` alongside `Color` for hosts using public editor signatures. |
+| `595dc1a` | Retains the public string helpers in `menu_functions`. |
+| `b917d65` | Retains deprecated editor APIs, completion hooks, and the compatibility feature. |
+| `010666b` | Retains the public `LineBuffer` API. |
+| `6e55b7d` | Defers the visibility changes that follow those API removals. |
+| `94f6766` | Applies the Rust 1.101 lint fix in the line buffer. The other fix belongs to the previously deferred frame renderer. |
+
+Both upstream snapshots passed their format check using Rust 1.99.0 and
+rustfmt 1.10.0-stable with the upstream edition. BrushX uses its own pinned
+Rust 1.101.0, rustfmt 1.12.0-stable, and edition 2024 for the in-tree edits.

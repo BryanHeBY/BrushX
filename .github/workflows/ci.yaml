@@ -541,6 +541,12 @@ jobs:
         if: matrix.rust-version == 'stable'
         run: cargo xtask check lint
 
+      - name: Check standalone Reedline
+        if: matrix.rust-version == 'stable' && runner.os == 'Linux'
+        run: |
+          cargo fmt --manifest-path brushx-reedline/Cargo.toml --all -- --check
+          cargo clippy --locked --manifest-path brushx-reedline/Cargo.toml --target-dir target --all-targets --all-features -- -D warnings
+
   # Check for unneeded dependencies.
   check-deps:
     name: "Check for unneeded dependencies"

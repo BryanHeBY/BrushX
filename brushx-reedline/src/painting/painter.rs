@@ -470,11 +470,11 @@ fn select_prompt_row(
     suspended_state: Option<&PainterSuspendedState>,
     (column, row): (u16, u16), // NOTE: Positions are 0 based here
 ) -> PromptRowSelector {
-    if let Some(painter_state) = suspended_state {
-        if painter_state.can_reuse_prompt_at((column, row)) {
-            let start_row = *painter_state.previous_prompt_rows_range.start();
-            return PromptRowSelector::UseExistingPrompt { start_row };
-        }
+    if let Some(painter_state) = suspended_state
+        && painter_state.can_reuse_prompt_at((column, row))
+    {
+        let start_row = *painter_state.previous_prompt_rows_range.start();
+        return PromptRowSelector::UseExistingPrompt { start_row };
     }
 
     // Assumption: if the cursor is not on the zeroth column,
@@ -733,10 +733,10 @@ impl Painter {
     }
 
     fn query_cursor_position(&self) -> Result<Option<(u16, u16)>> {
-        if !self.term_is_dumb {
-            if let Some(query) = &self.cursor_query {
-                return query().map(Some);
-            }
+        if !self.term_is_dumb
+            && let Some(query) = &self.cursor_query
+        {
+            return query().map(Some);
         }
         cursor_position_for_term(&self.stdout, self.term_is_dumb)
     }
@@ -1399,12 +1399,11 @@ impl Painter {
         }
 
         // Clicks inside the menu area are not in the buffer.
-        if snapshot.menu_active {
-            if let Some(menu_start_row) = snapshot.menu_start_row {
-                if row >= menu_start_row {
-                    return None;
-                }
-            }
+        if snapshot.menu_active
+            && let Some(menu_start_row) = snapshot.menu_start_row
+            && row >= menu_start_row
+        {
+            return None;
         }
 
         // Nor are clicks on the status line or below it. It starts past the
@@ -1415,10 +1414,12 @@ impl Painter {
         }
 
         // Clicks inside the right prompt area are not in the buffer.
-        if let Some(rp) = &snapshot.right_prompt {
-            if row == rp.row && column >= rp.start_col && column < rp.end_col {
-                return None;
-            }
+        if let Some(rp) = &snapshot.right_prompt
+            && row == rp.row
+            && column >= rp.start_col
+            && column < rp.end_col
+        {
+            return None;
         }
 
         // Convert the absolute screen row to a row relative to the prompt start.
@@ -1966,11 +1967,11 @@ impl Painter {
         let extra_rows_after_prompt = layout.extra_rows_after_prompt;
 
         // Emit prompt start marker (OSC 133;A;k=i for primary prompt) only if prompt is visible
-        if extra_rows == 0 {
-            if let Some(markers) = &self.semantic_markers {
-                self.stdout
-                    .queue(Print(markers.prompt_start(PromptKind::Primary)))?;
-            }
+        if extra_rows == 0
+            && let Some(markers) = &self.semantic_markers
+        {
+            self.stdout
+                .queue(Print(markers.prompt_start(PromptKind::Primary)))?;
         }
 
         // print our prompt with color

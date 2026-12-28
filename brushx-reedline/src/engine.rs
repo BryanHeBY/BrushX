@@ -1991,15 +1991,15 @@ impl Reedline {
                 self.painter.invalidate_prompt_start_row();
             }
 
-            if let Some(ref signal) = self.break_signal {
-                if signal.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                    let buffer = self.editor.get_buffer().to_string();
-                    self.input_mode = InputMode::Regular;
-                    self.last_render_snapshot = None;
-                    self.suspended_state = Some(self.painter.state_before_suspension());
-                    self.editor.reset_undo_stack();
-                    return Ok(Signal::ExternalBreak(buffer));
-                }
+            if let Some(ref signal) = self.break_signal
+                && signal.swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                let buffer = self.editor.get_buffer().to_string();
+                self.input_mode = InputMode::Regular;
+                self.last_render_snapshot = None;
+                self.suspended_state = Some(self.painter.state_before_suspension());
+                self.editor.reset_undo_stack();
+                return Ok(Signal::ExternalBreak(buffer));
             }
 
             if let Some(mut hook) = self.host_edit_hook.take() {
@@ -2203,11 +2203,12 @@ impl Reedline {
                 .paste_burst
                 .as_ref()
                 .is_some_and(|hook| hook.is_burst_active());
-            if !burst && !self.immediately_accept {
-                if let Some(queue) = &mut self.ordered_events {
-                    queue.extend(events);
-                    continue;
-                }
+            if !burst
+                && !self.immediately_accept
+                && let Some(queue) = &mut self.ordered_events
+            {
+                queue.extend(events);
+                continue;
             }
             let batch_result = self.process_input_batch(prompt, events)?;
             self.settle_paste_burst();
@@ -2259,10 +2260,10 @@ impl Reedline {
     /// Kept out of the input loop so it is reachable from tests, which cannot
     /// drive the loop itself.
     fn settle_paste_burst(&self) {
-        if let Some(hook) = &self.paste_burst {
-            if hook.is_burst_active() {
-                hook.settle();
-            }
+        if let Some(hook) = &self.paste_burst
+            && hook.is_burst_active()
+        {
+            hook.settle();
         }
     }
 
@@ -2478,11 +2479,12 @@ impl Reedline {
                 // reclassified (the kitty enhancement also emits a Release); a
                 // Release is rejected downstream by `ReedlineRawEvent::try_from`
                 // and inserts nothing.
-                if let Some(hook) = &self.paste_burst {
-                    if is_pasted_newline(&event) && hook.enter_is_newline() {
-                        edits.push(EditCommand::InsertNewline);
-                        continue;
-                    }
+                if let Some(hook) = &self.paste_burst
+                    && is_pasted_newline(&event)
+                    && hook.enter_is_newline()
+                {
+                    edits.push(EditCommand::InsertNewline);
+                    continue;
                 }
                 if let Ok(event) = ReedlineRawEvent::try_from(event) {
                     match self.edit_mode.parse_event(event) {
@@ -2802,31 +2804,28 @@ impl Reedline {
     ) -> io::Result<EventStatus> {
         match event {
             ReedlineEvent::Menu(name) => {
-                if self.active_menu().is_none() {
-                    if let Some(index) = self.menus.iter().position(|menu| menu.name() == name) {
-                        self.menus[index].menu_event(MenuEvent::Activate(self.quick_completions));
-                        invalidate_anchor_if_host_completer_runs(
-                            &self.menus[index],
-                            &mut self.painter,
-                        );
+                if self.active_menu().is_none()
+                    && let Some(index) = self.menus.iter().position(|menu| menu.name() == name)
+                {
+                    self.menus[index].menu_event(MenuEvent::Activate(self.quick_completions));
+                    invalidate_anchor_if_host_completer_runs(&self.menus[index], &mut self.painter);
 
-                        if self.decide_menu_completion(index, false) {
-                            return self.handle_editor_event(prompt, ReedlineEvent::Enter);
-                        }
-
-                        // A final answer already had its say above, so only a
-                        // provisional one leaves anything owed. With neither option set
-                        // nothing queried the completer, so this reads the default
-                        // `false` and the menu paints as it always has.
-                        if self.menus[index].results_are_provisional() {
-                            self.deferred_menu_completion = Some(DeferredMenuCompletion::new(
-                                &self.menus[index],
-                                &self.editor,
-                            ));
-                        }
-
-                        return Ok(EventStatus::Handled);
+                    if self.decide_menu_completion(index, false) {
+                        return self.handle_editor_event(prompt, ReedlineEvent::Enter);
                     }
+
+                    // A final answer already had its say above, so only a
+                    // provisional one leaves anything owed. With neither option set
+                    // nothing queried the completer, so this reads the default
+                    // `false` and the menu paints as it always has.
+                    if self.menus[index].results_are_provisional() {
+                        self.deferred_menu_completion = Some(DeferredMenuCompletion::new(
+                            &self.menus[index],
+                            &self.editor,
+                        ));
+                    }
+
+                    return Ok(EventStatus::Handled);
                 }
                 Ok(EventStatus::Inapplicable)
             }
@@ -3097,10 +3096,9 @@ impl Reedline {
                 // Check if a space was just inserted and try to expand abbreviations
                 if status == EditCommandStatus::Applied
                     && matches!(commands.first(), Some(EditCommand::InsertChar(' ')))
+                    && let Some(event) = self.try_expand_abbreviation_at_cursor(false)
                 {
-                    if let Some(event) = self.try_expand_abbreviation_at_cursor(false) {
-                        return self.handle_editor_event(prompt, event);
-                    }
+                    return self.handle_editor_event(prompt, event);
                 }
 
                 if let Some(menu) = self.menus.iter_mut().find(|menu| menu.is_active()) {
@@ -3280,10 +3278,10 @@ impl Reedline {
     /// emacs, both insert modes and vi normal are one rule instead of four
     /// cases, and a future machine inherits it.
     fn change_edit_mode(&mut self, event: ReedlineEvent) -> EventStatus {
-        if let ReedlineEvent::SwitchMode(target) = &event {
-            if *target == self.edit_mode.edit_mode() {
-                return EventStatus::Inapplicable;
-            }
+        if let ReedlineEvent::SwitchMode(target) = &event
+            && *target == self.edit_mode.edit_mode()
+        {
+            return EventStatus::Inapplicable;
         }
 
         let mut status = self.edit_mode.handle_mode_specific_event(event.clone());
@@ -3337,13 +3335,13 @@ impl Reedline {
         }
 
         let buffer = self.editor.get_buffer();
-        if let Some(offset) = self.painter.screen_to_buffer_offset(snapshot, column, row) {
-            if buffer.is_char_boundary(offset) {
-                self.editor.edit_buffer(
-                    |buf| buf.set_insertion_point(offset),
-                    UndoBehavior::MoveCursor,
-                );
-            }
+        if let Some(offset) = self.painter.screen_to_buffer_offset(snapshot, column, row)
+            && buffer.is_char_boundary(offset)
+        {
+            self.editor.edit_buffer(
+                |buf| buf.set_insertion_point(offset),
+                UndoBehavior::MoveCursor,
+            );
         }
         Ok(())
     }
@@ -3379,19 +3377,19 @@ impl Reedline {
     }
 
     fn save_history_edit(&mut self) {
-        if self.editing_history {
-            if let Some((id, original)) = &self.recalled_history {
-                let buffer = self.editor.get_buffer();
-                let buffer = if self.byte_oriented {
-                    crate::byte_buffer::decode(buffer)
-                } else {
-                    buffer.into()
-                };
-                if buffer == *original {
-                    self.history_edits.remove(id);
-                } else {
-                    self.history_edits.insert(*id, buffer.into_owned());
-                }
+        if self.editing_history
+            && let Some((id, original)) = &self.recalled_history
+        {
+            let buffer = self.editor.get_buffer();
+            let buffer = if self.byte_oriented {
+                crate::byte_buffer::decode(buffer)
+            } else {
+                buffer.into()
+            };
+            if buffer == *original {
+                self.history_edits.remove(id);
+            } else {
+                self.history_edits.insert(*id, buffer.into_owned());
             }
         }
     }
@@ -4030,10 +4028,10 @@ impl Reedline {
         let parsed_prefix = parsed.prefix.unwrap_or_default().to_string();
         let parsed_marker = parsed.marker.unwrap_or_default().to_string();
 
-        if let Some(last) = parsed.remainder.chars().last() {
-            if last != ' ' {
-                return None;
-            }
+        if let Some(last) = parsed.remainder.chars().last()
+            && last != ' '
+        {
+            return None;
         }
 
         if !self.highlighter.should_expand_abbr(
@@ -4585,10 +4583,11 @@ impl Reedline {
             .with_status(&status, use_ansi_coloring)
             .with_footer(&footer, use_ansi_coloring);
         let status_rows = lines.status_rows(screen_width);
-        if !self.hide_hints && (status_room == 0 || status_rows > status_room) {
-            if let Some(status_line) = self.status_line.as_mut() {
-                status_line.status_unavailable();
-            }
+        if !self.hide_hints
+            && (status_room == 0 || status_rows > status_room)
+            && let Some(status_line) = self.status_line.as_mut()
+        {
+            status_line.status_unavailable();
         }
         // Before the menus size themselves below the status line.
         self.painter.reserve_status_and_footer_rows(

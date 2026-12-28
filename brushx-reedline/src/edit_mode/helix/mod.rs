@@ -280,12 +280,10 @@ impl Helix {
             KeyCode::Char(_) => mid_sequence && is_text_char(key.modifiers),
             _ => false,
         };
-        if !claimed {
-            if let Some(event) = self.keybindings().find_binding(key.modifiers, key.code) {
-                self.pending = None;
-                self.count = None;
-                return event;
-            }
+        if !claimed && let Some(event) = self.keybindings().find_binding(key.modifiers, key.code) {
+            self.pending = None;
+            self.count = None;
+            return event;
         }
 
         let outcome = match (self.pending.take(), key.code) {
@@ -454,10 +452,10 @@ fn complete_pending(pending: Pending, count: usize, key: KeyEvent) -> Outcome {
 fn interpret(mode: HelixMode, count: Option<usize>, key: KeyEvent) -> Outcome {
     // Reject any non-typeable char. Alt-modified keys reach the keybinding table
     // in `dispatch` instead, which is where `Alt-d` and ``Alt-` `` are bound.
-    if let KeyCode::Char(_) = key.code {
-        if !is_plain_char(key.modifiers) {
-            return Outcome::Reject;
-        }
+    if let KeyCode::Char(_) = key.code
+        && !is_plain_char(key.modifiers)
+    {
+        return Outcome::Reject;
     }
     // Helix reads `3gg` as "go to line 3", which has no `MotionTarget` yet, so
     // a counted `g` falls through to the reject arm rather than acting as `gg`.

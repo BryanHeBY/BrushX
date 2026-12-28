@@ -640,12 +640,11 @@ impl Editor {
         // `BlockOverNewline` opts out: the terminator is a cell it may rest on, so
         // the raw step is already the landing and clamping or skipping would put
         // the newline out of reach.
-        if let MotionTarget::Grapheme(direction) = target {
-            if self.caret_geometry() == CaretGeometry::Block
-                && !self.edit_mode.rest_policy().covers_terminator()
-            {
-                return self.grapheme_line_policy(buf, origin, head, direction);
-            }
+        if let MotionTarget::Grapheme(direction) = target
+            && self.caret_geometry() == CaretGeometry::Block
+            && !self.edit_mode.rest_policy().covers_terminator()
+        {
+            return self.grapheme_line_policy(buf, origin, head, direction);
         }
         head
     }
