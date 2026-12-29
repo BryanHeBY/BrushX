@@ -494,7 +494,7 @@ jobs:
 
   # Static analysis of the code.
   check:
-    name: "Source code checks"
+    name: "Source code checks (${{ matrix.rust-version }}, ${{ matrix.os }})"
     runs-on: ${{ matrix.os }}
 
     strategy:
