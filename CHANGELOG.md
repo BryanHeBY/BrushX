@@ -8,8 +8,19 @@ BrushX changes are recorded here. Earlier releases listed below belong to
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-29
+
+- Let embedded Reedline hosts preserve the themed input background in the
+  transcript after an accepted submission, with support for wrapping and
+  compact prompts. `brushx-interactive` 0.2.0 adds an opt-in `UIOptions` field.
+  See the [interactive API migration](brushx-interactive/migrations/0.2.0.md).
 - Honor terminal status and color settings when formatting shell errors, including
   redirected diagnostics.
+- Distinguish empty `for` lists from omitted lists and preserve `for` and `case`
+  semantics when displaying and reparsing commands. See the
+  [parser migration](brushx-parser/migrations/0.1.2.md) for AST and listing changes.
+- Improve Bash compatibility for array assignments, `trap` and `alias` listings,
+  and expansion during programmable completion.
 
 ## [0.1.1] - 2026-12-17
 

@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "brushx"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "brushx-shell",
  "embed-resource",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-builtins"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "brushx-core",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-recursion",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-interactive"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bon",
  "brushx-core",
@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-parser"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "arbitrary",
@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-reedline"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "crossterm",
  "crossterm_winapi",
@@ -652,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "brushx-shell"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "assert_cmd",

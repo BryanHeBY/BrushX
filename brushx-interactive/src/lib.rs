@@ -4,7 +4,7 @@
 
 /// Guides for users of this crate.
 pub mod docs {
-    #[doc = include_str!("../migrations/unreleased.md")]
+    #[doc = include_str!("../migrations/0.2.0.md")]
     pub mod migrations {}
 }
 

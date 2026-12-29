@@ -30,7 +30,7 @@ awk -v heading="## [$version]" '
     found { print }
     END { if (!found) exit 1 }
 ' CHANGELOG.md | sed -E \
-    "s@\\]\\((docs/|brushx-(core|parser)/)@](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/\\1@g" > "$notes"
+    "s@\\]\\((docs/|brushx-(core|interactive|parser)/)@](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/\\1@g" > "$notes"
 [[ -s $notes ]]
 
 cd "$assets_dir"

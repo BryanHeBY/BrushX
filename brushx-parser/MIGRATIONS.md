@@ -5,7 +5,7 @@ your `Cargo.lock` and read each transition between it and your target package.
 
 | From | To | Guide |
 |---|---|---|
-| `brushx-parser` 0.1.1 | Unreleased | [Parser behavior changes](migrations/unreleased.md) |
+| `brushx-parser` 0.1.1 | `brushx-parser` 0.1.2 | [Parser behavior changes](migrations/0.1.2.md) |
 | `brushx-parser` 0.5.0 | `brushx-parser` 0.1.0 | [BrushX migration](migrations/0.1.0.md) |
 | `brush-parser` 0.4.0 | `brushx-parser` 0.5.0 | [Historical upstream migration](migrations/0.5.0.md) |
 
