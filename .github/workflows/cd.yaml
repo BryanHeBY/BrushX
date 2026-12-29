@@ -124,15 +124,22 @@ jobs:
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-musl
             os: ubuntu-26.04
-          - target: aarch64-apple-darwin
+          - &arm_macos
+            target: aarch64-apple-darwin
             os: macos-26
         is_pull_request_or_push:
           - ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+        skip_release_macos:
+          - ${{ inputs.stage_release && vars.BRUSHX_RELEASE_MACOS != 'true' }}
         exclude:
           # Save macOS runner time by skipping Intel on PRs and pushes; keep them for
           # manual runs and releases, though.
           - is_pull_request_or_push: true
             build: *intel_macos
+          - skip_release_macos: true
+            build: *intel_macos
+          - skip_release_macos: true
+            build: *arm_macos
     timeout-minutes: 60
 
     steps:
@@ -230,6 +237,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_MACOS: ${{ vars.BRUSHX_RELEASE_MACOS == 'true' && 'true' || 'false' }}
 
     steps:
       - name: "Check out the release tag"
@@ -263,7 +271,7 @@ jobs:
           path: release-assets
 
       - name: "Verify archives and save the draft"
-        run: scripts/release/stage-assets.sh "$RELEASE_TAG" release-assets
+        run: scripts/release/stage-assets.sh "$RELEASE_TAG" release-assets "$RELEASE_MACOS"
 
   # Publishes builds of `main` to ghcr.io/bryanheby/brushx-canary, where `install.sh --canary` finds
   # them. Each target's archive is pushed as a single-file OCI artifact tagged `<target>-<commit>`

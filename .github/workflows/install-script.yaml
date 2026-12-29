@@ -15,6 +15,10 @@ on:
     - cron: "0 6 * * 1"
   workflow_dispatch:
     inputs:
+      release_checks:
+        description: Verify the platforms packaged by the pending release
+        type: boolean
+        default: false
       live_release:
         description: Verify the published stable release
         type: boolean
@@ -28,12 +32,12 @@ permissions: {}
 
 # Only allow one run of the workflow per branch / PR at a time.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.release_checks && '-release' || '' }}
   cancel-in-progress: true
 
 jobs:
   test:
-    name: "Test (${{ matrix.name }})"
+    name: "Test (${{ matrix.platform.name }})"
     if: github.event_name != 'schedule' || vars.BRUSHX_TEST_INSTALL_LIVE == 'true'
 
     permissions:
@@ -43,14 +47,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
+        platform:
           - name: "linux-x86_64"
             os: ubuntu-26.04
           - name: "linux-aarch64"
             os: ubuntu-26.04-arm
-          - name: "macos-aarch64"
+          - &arm_macos
+            name: "macos-aarch64"
             os: macos-latest
-          - name: "macos-x86_64"
+          - &intel_macos
+            name: "macos-x86_64"
             os: macos-26-intel
           # musl + busybox userland, no gh.
           - name: "alpine"
@@ -61,16 +67,23 @@ jobs:
           - name: "almalinux-8"
             os: ubuntu-26.04
             container: "almalinux:8"
+        skip_stable_macos:
+          - ${{ vars.BRUSHX_RELEASE_MACOS != 'true' && (inputs.release_checks || (inputs.live_release && !inputs.live_canary)) }}
+        exclude:
+          - skip_stable_macos: true
+            platform: *arm_macos
+          - skip_stable_macos: true
+            platform: *intel_macos
 
-    runs-on: ${{ matrix.os }}
-    container: ${{ matrix.container }}
+    runs-on: ${{ matrix.platform.os }}
+    container: ${{ matrix.platform.container }}
     timeout-minutes: 15
 
     steps:
       - name: "Install container prerequisites"
-        if: ${{ matrix.prepare }}
+        if: ${{ matrix.platform.prepare }}
         shell: sh # bash may not be installed yet
-        run: ${{ matrix.prepare }}
+        run: ${{ matrix.platform.prepare }}
 
       - name: "Checkout repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,6 +97,6 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          BRUSHX_TEST_INSTALL_LIVE_RELEASE: ${{ (inputs.live_release || github.event_name == 'schedule') && '1' || '0' }}
+          BRUSHX_TEST_INSTALL_LIVE_RELEASE: ${{ (inputs.live_release || github.event_name == 'schedule') && (!startsWith(matrix.platform.os, 'macos-') || vars.BRUSHX_RELEASE_MACOS == 'true') && '1' || '0' }}
           BRUSHX_TEST_INSTALL_LIVE_CANARY: ${{ (inputs.live_canary || (github.event_name == 'schedule' && vars.BRUSHX_PUBLISH_CANARY == 'true')) && '1' || '0' }}
         run: uvx 'pytest==8.*' -p no:cacheprovider -v scripts/install/tests

@@ -10,6 +10,9 @@ BrushX changes are recorded here. Earlier releases listed below belong to
 
 ## [0.1.2] - 2026-12-29
 
+- Ship Linux and Windows archives. macOS users can install this release from
+  crates.io with `cargo install --locked brushx --version =0.1.2` while prebuilt
+  macOS distribution is paused.
 - Let embedded Reedline hosts preserve the themed input background in the
   transcript after an accepted submission, with support for wrapping and
   compact prompts. `brushx-interactive` 0.2.0 adds an opt-in `UIOptions` field.

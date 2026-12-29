@@ -17,15 +17,22 @@ version `X.Y.Z`, use the tag `brushx-shell-vX.Y.Z` and the GitHub release title
    Run `cargo package --locked -p <crate> ...` with all packages being released
    selected together. Cargo can verify the resulting packages against one
    another before the new versions reach crates.io.
-2. Commit the preparation to `main`. Confirm that the main CI and the
-   [installer matrix](../../.github/workflows/install-script.yaml) succeed for
-   that commit. Run the installer workflow manually on `main` if it did not
-   start automatically. Run a CD dry run on that commit to cover Intel Mac.
+2. Commit the preparation to `main`. Dispatch [CI](../../.github/workflows/ci.yaml)
+   and the [installer matrix](../../.github/workflows/install-script.yaml) on
+   `main` with `release_checks=true`. Both runs must succeed for that commit.
+   The regular CI run continues to check macOS independently. Run a CD dry run
+   to cover Intel Mac when shipping macOS archives.
 3. Create the release tag on the verified commit. Dispatch
    [CD](../../.github/workflows/cd.yaml) on that tag with `stage_release=true`.
-   The draft job checks both successful workflows, verifies the archives,
-   checksums and attestations, and uploads all eight binaries and the
+   The draft job checks both workflows, verifies the archives,
+   checksums and attestations, and uploads the configured binaries and the
    documentation to the draft. Review its notes and asset list.
+
+Prebuilt macOS archives are paused while Developer ID signing and notarization
+are unavailable. Stable releases include six Linux and Windows binaries by
+default. Ordinary CI continues to test macOS. After configuring signing and
+notarization, set `BRUSHX_RELEASE_MACOS=true` to include both Mac archives and
+enable live Mac installer checks.
 
 ## Configure Trusted Publishing
 

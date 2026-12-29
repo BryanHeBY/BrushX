@@ -105,6 +105,7 @@ SHIMS = {
     ),
     "old-glibc": ("getconf", 'echo "glibc 2.17"'),
     "minimum-glibc": ("getconf", 'echo "glibc 2.34"'),
+    "macos-arm64": ("uname", 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac'),
 }
 
 GH_INSTALLED = shutil.which("gh") is not None
@@ -264,6 +265,13 @@ def test_pinned_version_replaces_existing_binary(install, tmp_path):
     result = install("--version", f"v{VERSION}", "--dir", tmp_path)
     assert_succeeded(result)
     assert brushx_version(tmp_path / "brushx").startswith(f"brushx {VERSION} ")
+
+
+def test_macos_release_without_archive_offers_cargo_install(install, tmp_path):
+    result = install("--dir", tmp_path, latest_tag="brushx-shell-v0.1.2",
+                     shims=["macos-arm64"])
+    assert_failed(result, "cargo install --locked brushx --version =0.1.2")
+    assert not (tmp_path / "brushx").exists()
 
 
 def test_xdg_bin_home_is_default_dir(install, tmp_path):

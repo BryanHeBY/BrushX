@@ -1,4 +1,5 @@
 name: "CI"
+run-name: CI${{ inputs.release_checks && ' (release checks)' || '' }}
 on:
   pull_request:
     paths-ignore:
@@ -7,6 +8,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      release_checks:
+        description: Run the required release checks without the advisory macOS jobs
+        type: boolean
+        default: false
 
 env:
   # Incremental compilation only pays off across repeated edit-build cycles.
@@ -36,9 +42,9 @@ permissions:
   actions: read
   contents: read
 
-# Only allow one run of the workflow per branch / PR at a time.
+# Keep ordinary CI running alongside release verification.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.release_checks && '-release' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -47,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
+        build:
           # Build for x86_64/linux using musl as target C runtime.
           # We don't bother pinning to an earlier version of Ubuntu because
           # the produced binary will statically link the C runtime anyhow.
@@ -60,7 +66,8 @@ jobs:
             binary_name: "brushx"
             extra_build_args: ""
           # Build for aarch64/macos target on native host.
-          - host: "macos-latest"
+          - &macos_build
+            host: "macos-latest"
             target: ""
             cross_command: ""
             cross_tool_to_install: ""
@@ -173,9 +180,14 @@ jobs:
             # std is built from source, so there's no prebuilt target to install.
             skip_rustup_target: true
             check_only: true
+        release_checks:
+          - ${{ inputs.release_checks || false }}
+        exclude:
+          - release_checks: true
+            build: *macos_build
 
-    name: "${{ matrix.check_only && 'Check' || 'Build' }} (${{ matrix.arch }}/${{ matrix.os }})"
-    runs-on: ${{ matrix.host }}
+    name: "${{ matrix.build.check_only && 'Check' || 'Build' }} (${{ matrix.build.arch }}/${{ matrix.build.os }})"
+    runs-on: ${{ matrix.build.host }}
     steps: &build-steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -188,9 +200,9 @@ jobs:
         env:
           # Empty -- meaning the toolchain pinned in rust-toolchain.toml -- for
           # every leg that doesn't set `toolchain` itself.
-          TOOLCHAIN: ${{ matrix.toolchain == 'nightly' && env.NIGHTLY_TOOLCHAIN || matrix.toolchain }}
-          TARGET: ${{ !matrix.skip_rustup_target && matrix.target || '' }}
-          COMPONENTS: ${{ matrix.components }}
+          TOOLCHAIN: ${{ matrix.build.toolchain == 'nightly' && env.NIGHTLY_TOOLCHAIN || matrix.build.toolchain }}
+          TARGET: ${{ !matrix.build.skip_rustup_target && matrix.build.target || '' }}
+          COMPONENTS: ${{ matrix.build.components }}
         run: |
           if [[ -n "${TOOLCHAIN}" ]]; then
             rustup toolchain install "${TOOLCHAIN}" --profile minimal
@@ -208,60 +220,60 @@ jobs:
       - name: Enable cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: "${{ matrix.target }}"
+          key: "${{ matrix.build.target }}"
 
       - name: Install additional prerequisite tools
-        if: ${{ matrix.required_tools != '' }}
+        if: ${{ matrix.build.required_tools != '' }}
         env:
-          REQUIRED_TOOLS: ${{ matrix.required_tools }}
+          REQUIRED_TOOLS: ${{ matrix.build.required_tools }}
         run: sudo apt-get update -y && sudo apt-get install -y ${REQUIRED_TOOLS}
 
       - name: Install cross-compilation toolchain
-        if: ${{ matrix.cross_tool_to_install != '' }}
+        if: ${{ matrix.build.cross_tool_to_install != '' }}
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: ${{ matrix.cross_tool_to_install }}
+          tool: ${{ matrix.build.cross_tool_to_install }}
 
       - name: "Build (native)"
-        if: ${{ matrix.target == '' }}
+        if: ${{ matrix.build.target == '' }}
         env:
-          EXTRA_BUILD_ARGS: ${{ matrix.extra_build_args }}
+          EXTRA_BUILD_ARGS: ${{ matrix.build.extra_build_args }}
         # Keep cargo's JSON messages so later steps can find its outputs; the
         # target dir's layout isn't stable across cargo versions.
         run: >-
           cargo build --release --all-targets ${EXTRA_BUILD_ARGS}
           --message-format=json-render-diagnostics > cargo-build-messages.json
 
-      - name: "${{ matrix.check_only && 'Check' || 'Build' }} (cross)"
-        if: ${{ matrix.target != '' }}
+      - name: "${{ matrix.build.check_only && 'Check' || 'Build' }} (cross)"
+        if: ${{ matrix.build.target != '' }}
         env:
-          CROSS_COMMAND: ${{ matrix.cross_command }}
-          CARGO_SUBCOMMAND: ${{ matrix.check_only && 'check' || 'build' }}
-          TARGET: ${{ matrix.target }}
-          EXTRA_BUILD_ARGS: ${{ matrix.extra_build_args }}
+          CROSS_COMMAND: ${{ matrix.build.cross_command }}
+          CARGO_SUBCOMMAND: ${{ matrix.build.check_only && 'check' || 'build' }}
+          TARGET: ${{ matrix.build.target }}
+          EXTRA_BUILD_ARGS: ${{ matrix.build.extra_build_args }}
           CARGO_NDK_PLATFORM: 24
         run: ${CROSS_COMMAND} ${CARGO_SUBCOMMAND} --release --target=${TARGET} ${EXTRA_BUILD_ARGS}
 
       - name: "Upload binaries"
         # check_only targets don't produce a binary to upload.
-        if: ${{ !matrix.check_only }}
+        if: ${{ !matrix.build.check_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: binaries-${{ matrix.arch }}-${{ matrix.os }}
-          path: target/${{ matrix.target }}/release/${{ matrix.binary_name }}
+          name: binaries-${{ matrix.build.arch }}-${{ matrix.build.os }}
+          path: target/${{ matrix.build.target }}/release/${{ matrix.build.binary_name }}
 
       - name: "Collect integration test binaries"
-        if: ${{ matrix.target == '' }}
+        if: ${{ matrix.build.target == '' }}
         run: >-
           cargo xtask test collect-binaries
           --cargo-messages cargo-build-messages.json
           --output-dir integration-tests
 
       - name: "Upload integration test binaries"
-        if: ${{ matrix.target == '' }}
+        if: ${{ matrix.build.target == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: integration-tests-${{ matrix.arch }}-${{ matrix.os }}
+          name: integration-tests-${{ matrix.build.arch }}-${{ matrix.build.os }}
           path: integration-tests/
           if-no-files-found: error
 
@@ -272,7 +284,7 @@ jobs:
     runs-on: ubuntu-22.04
     strategy:
       matrix:
-        include:
+        build:
           - target: ""
             cross_command: ""
             cross_tool_to_install: ""
@@ -292,7 +304,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
+        platform:
           - host: "ubuntu-26.04"
             variant: "linux-x86_64"
             artifact_suffix: "linux-x86_64"
@@ -309,7 +321,8 @@ jobs:
             coverage: true
             coverage_min_percent: 70
 
-          - host: "macos-latest"
+          - &macos_test
+            host: "macos-latest"
             variant: "macos"
             artifact_suffix: "-macos"
             name_suffix: "(macOS)"
@@ -336,9 +349,14 @@ jobs:
             extra_rust_targets: "wasm32-wasip3"
             wasi_runtime: "wasmtime"
             xtask_test_args: "--wasi"
+        release_checks:
+          - ${{ inputs.release_checks || false }}
+        exclude:
+          - release_checks: true
+            platform: *macos_test
 
-    name: "Test ${{ matrix.name_suffix }}"
-    runs-on: ${{ matrix.host }}
+    name: "Test ${{ matrix.platform.name_suffix }}"
+    runs-on: ${{ matrix.platform.host }}
     defaults:
       run:
         shell: bash
@@ -353,8 +371,8 @@ jobs:
         env:
           # Empty -- meaning the toolchain pinned in rust-toolchain.toml -- for
           # every leg that doesn't set `toolchain` itself.
-          TOOLCHAIN: ${{ matrix.toolchain == 'nightly' && env.NIGHTLY_TOOLCHAIN || matrix.toolchain }}
-          TARGETS: ${{ matrix.extra_rust_targets }}
+          TOOLCHAIN: ${{ matrix.platform.toolchain == 'nightly' && env.NIGHTLY_TOOLCHAIN || matrix.platform.toolchain }}
+          TARGETS: ${{ matrix.platform.extra_rust_targets }}
         # Targets/components are added separately: the nameless
         # `rustup toolchain install` form ignores --target and --component.
         run: |
@@ -377,19 +395,19 @@ jobs:
           tool: cargo-nextest
 
       - name: Install cargo-llvm-cov
-        if: ${{ matrix.coverage }}
+        if: ${{ matrix.platform.coverage }}
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov
 
       - name: Install WASI runtime
-        if: ${{ matrix.wasi_runtime }}
+        if: ${{ matrix.platform.wasi_runtime }}
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: ${{ matrix.wasi_runtime }}
+          tool: ${{ matrix.platform.wasi_runtime }}
 
       - name: Set up Homebrew
-        if: ${{ matrix.homebrew_supported }}
+        if: ${{ matrix.platform.homebrew_supported }}
         id: set-up-homebrew
         # We ignore the stale-action-refs check because this action does not have any releases or tags.
         # We're forced to pick a specific commit.
@@ -398,7 +416,7 @@ jobs:
           stable: true
 
       - name: "Install recent bash for tests"
-        if: ${{ matrix.homebrew_supported }}
+        if: ${{ matrix.platform.homebrew_supported }}
         run: |
           set -x
 
@@ -428,40 +446,40 @@ jobs:
       - name: Test
         id: test
         env:
-          VARIANT: ${{ matrix.variant }}
+          VARIANT: ${{ matrix.platform.variant }}
         run: |
-          args="${{ matrix.xtask_test_args || '' }}"
+          args="${{ matrix.platform.xtask_test_args || '' }}"
           args="${args} --results-output ./test-results-${VARIANT}.xml"
-          if [[ "${{ matrix.coverage }}" == "true" ]]; then
+          if [[ "${{ matrix.platform.coverage }}" == "true" ]]; then
             args="${args} --coverage --coverage-output ./codecov-${VARIANT}.xml"
           fi
           cargo xtask test integration ${args}
 
       # The workspace's nextest run does not include Rust documentation examples.
       - name: Doctests
-        if: ${{ !cancelled() && !matrix.wasi_runtime && steps.test.outcome != 'skipped' }}
+        if: ${{ !cancelled() && !matrix.platform.wasi_runtime && steps.test.outcome != 'skipped' }}
         run: cargo test --workspace --doc --locked
 
       - name: Test opt-in hosted sessions
-        if: matrix.variant == 'linux-x86_64'
+        if: matrix.platform.variant == 'linux-x86_64'
         run: cargo test --locked -p brushx-interactive --features hosted-session,reedline,vt
 
       - name: "Upload test results"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: test-reports${{ matrix.artifact_suffix }}
+          name: test-reports${{ matrix.platform.artifact_suffix }}
           path: test-results-*.xml
 
       - name: "Generate code coverage report"
         uses: clearlyip/code-coverage-report-action@110af9d4ec87b6706f182fd90e3102af9e5203bf # v7.0.0
-        if: ${{ always() && matrix.coverage }}
+        if: ${{ always() && matrix.platform.coverage }}
         id: "code_coverage_report"
         with:
           artifact_download_workflow_names: "CI"
-          artifact_name: coverage-%name%${{ matrix.artifact_suffix }}
-          filename: codecov-${{ matrix.variant }}.xml
-          overall_coverage_fail_threshold: ${{ matrix.coverage_min_percent }}
+          artifact_name: coverage-%name%${{ matrix.platform.artifact_suffix }}
+          filename: codecov-${{ matrix.platform.variant }}.xml
+          overall_coverage_fail_threshold: ${{ matrix.platform.coverage_min_percent }}
           only_list_changed_files: ${{ github.event_name == 'pull_request' }}
           fail_on_negative_difference: true
           negative_difference_by: "overall"
@@ -471,7 +489,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: codecov-reports${{ matrix.artifact_suffix }}
+          name: codecov-reports${{ matrix.platform.artifact_suffix }}
           path: code-coverage-results.md
 
   # Static analysis of the code.
@@ -487,6 +505,11 @@ jobs:
         rust-version: ["stable", "1.88.0"]
         # Run checks on Linux, Windows, and macOS.
         os: ["ubuntu-26.04", "windows-2025", "macos-latest"]
+        release_checks:
+          - ${{ inputs.release_checks || false }}
+        exclude:
+          - release_checks: true
+            os: "macos-latest"
         # Extra args for the build check, per toolchain. Spelled out for both
         # legs so it's clear that stable compiles every crate in the workspace.
         include:

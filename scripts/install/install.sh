@@ -214,7 +214,14 @@ download_archive() {
     release_url="https://github.com/${REPO}/releases/download/${tag}"
 
     say "downloading ${release_url}/${archive}"
-    download "${release_url}/${archive}" "${tmp_dir}/${archive}"
+    if ! fetch -o "${tmp_dir}/${archive}" "${release_url}/${archive}"; then
+        case "${target}" in
+            *-apple-darwin)
+                die "failed to download a macOS archive for ${tag}; install with cargo install --locked brushx --version =${tag#brushx-shell-v}"
+                ;;
+            *) die "failed to download ${release_url}/${archive}" ;;
+        esac
+    fi
     download "${release_url}/brushx-${target}.sha256" "${tmp_dir}/${archive}.sha256"
 
     (cd "${tmp_dir}" && sha256sum -c "${archive}.sha256" >/dev/null) || die "checksum mismatch for ${archive}"

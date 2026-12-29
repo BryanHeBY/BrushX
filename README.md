@@ -18,8 +18,9 @@ compatibility testing.
 ## Get started
 
 Install the released command with [Cargo](https://rustup.rs/). Prebuilt archives
-for Linux, macOS, and Windows are available under
-[BrushX releases](https://github.com/BryanHeBY/BrushX/releases).
+for Linux and Windows are available under
+[BrushX releases](https://github.com/BryanHeBY/BrushX/releases). Use Cargo to
+install on macOS while prebuilt macOS releases are paused.
 
 ```sh
 cargo install --locked brushx

@@ -5,14 +5,19 @@ set -euo pipefail
 
 tag=${1:?expected release tag}
 assets_dir=${2:?expected asset directory}
+release_macos=${3:?expected macOS release setting}
 version=${tag#brushx-shell-v}
 
 targets=(
     x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
     x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-    x86_64-apple-darwin aarch64-apple-darwin
     x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 )
+case "$release_macos" in
+    true) targets+=(x86_64-apple-darwin aarch64-apple-darwin) ;;
+    false) ;;
+    *) echo "Unexpected macOS release setting: $release_macos" >&2; exit 2 ;;
+esac
 archives=(brushx-docs.tar.gz)
 for target in "${targets[@]}"; do
     if [[ $target == *-windows-msvc ]]; then
@@ -58,6 +63,10 @@ release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
 if [[ -n $release ]]; then
     if ! jq -e '.draft' <<< "$release" >/dev/null; then
         echo "The release for $tag is already public." >&2
+        exit 1
+    fi
+    if [[ $release_macos == false ]] && jq -e 'any(.assets[]; .name | contains("-apple-darwin."))' <<< "$release" >/dev/null; then
+        echo "The draft for $tag already contains macOS assets." >&2
         exit 1
     fi
     gh release upload "$tag" "${assets[@]}" --clobber
