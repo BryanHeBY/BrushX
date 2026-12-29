@@ -1,4 +1,12 @@
 //! Library implementing interactive command input and completion for the brushx shell.
+//!
+//! See [`docs::migrations`] for guidance on migrating between crate versions.
+
+/// Guides for users of this crate.
+pub mod docs {
+    #[doc = include_str!("../migrations/unreleased.md")]
+    pub mod migrations {}
+}
 
 mod error;
 mod hangup;

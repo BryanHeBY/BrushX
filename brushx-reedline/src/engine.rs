@@ -129,6 +129,12 @@ pub struct HostDisplayFrame {
 
 type HostDisplay = Box<dyn FnMut(HostDisplayFrame) + Send>;
 
+#[cfg(feature = "hosted-presentation")]
+enum PendingSubmission {
+    Normal,
+    Compact(SubmissionPaint),
+}
+
 /// Content prepared during the last editor frame, before the draft is cleared.
 #[cfg(feature = "hosted-presentation")]
 struct SubmissionPaint {
@@ -144,6 +150,7 @@ struct CompactPrompt {
     left: String,
     color: Color,
     background: Option<Color>,
+    fill_submitted_input_background: bool,
 }
 
 #[cfg(feature = "hosted-presentation")]
@@ -174,6 +181,10 @@ impl Prompt for CompactPrompt {
 
     fn input_background(&self) -> Option<Color> {
         self.background
+    }
+
+    fn fill_submitted_input_background(&self) -> bool {
+        self.fill_submitted_input_background
     }
 }
 
@@ -365,7 +376,9 @@ pub struct Reedline {
 
     transient_prompt: Option<Box<dyn Prompt>>,
     #[cfg(feature = "hosted-presentation")]
-    pending_submission: Option<SubmissionPaint>,
+    pending_submission: Option<PendingSubmission>,
+    #[cfg(feature = "hosted-presentation")]
+    defer_submission_prompt: bool,
 
     // Edit Mode: Vi, Emacs
     edit_mode: Box<dyn EditMode>,
@@ -825,6 +838,8 @@ impl Reedline {
             transient_prompt: None,
             #[cfg(feature = "hosted-presentation")]
             pending_submission: None,
+            #[cfg(feature = "hosted-presentation")]
+            defer_submission_prompt: false,
             edit_mode,
             standby_edit_modes: Vec::new(),
             completer,
@@ -1823,16 +1838,23 @@ impl Reedline {
         result
     }
 
-    /// Completes a terminal submission whose compact prompt was deferred. An
-    /// accepted submission gets the compact frame. Otherwise the normal prompt
-    /// remains visible. Call this before writing command output or reopening
-    /// the editor. It is a no-op if there is no deferred frame.
+    /// Wait for the host decision before completing a submission with an input
+    /// background fill. The host must call [`Self::resolve_submission_prompt`]
+    /// after the read resolves.
+    #[cfg(feature = "hosted-presentation")]
+    pub fn defer_submission_prompt(&mut self, defer: bool) {
+        self.defer_submission_prompt = defer;
+    }
+
+    /// Completes any deferred terminal submission. A rejected submission keeps
+    /// the normal prompt and skips the background fill. Call this before writing
+    /// command output or reopening the editor.
     #[cfg(feature = "hosted-presentation")]
     pub fn resolve_submission_prompt(&mut self, accepted: bool) -> Result<()> {
         let Some(pending) = self.pending_submission.take() else {
             return Ok(());
         };
-        let painted = if accepted {
+        let painted = if let (true, PendingSubmission::Compact(pending)) = (accepted, pending) {
             let mode = self.prompt_edit_mode();
             let mut lines = PromptLines::new(
                 &pending.prompt,
@@ -1845,6 +1867,8 @@ impl Reedline {
             if pending.horizontal_scroll {
                 lines.scroll_horizontally(self.painter.screen_width());
             }
+            self.painter
+                .capture_submission_background(pending.prompt.fill_submitted_input_background());
             self.painter.repaint_buffer(
                 &pending.prompt,
                 &lines,
@@ -1856,7 +1880,10 @@ impl Reedline {
         } else {
             Ok(())
         };
-        painted.and(self.painter.move_cursor_to_end(None))
+        let finish = self
+            .painter
+            .move_cursor_to_end(None, accepted && painted.is_ok());
+        painted.and(finish)
     }
 
     /// Returns the current insertion point of the input buffer.
@@ -2009,6 +2036,9 @@ impl Reedline {
                     HostEditAction::Continue => {}
                     HostEditAction::SubmitRaw => {
                         if let EventStatus::Exits(signal) = self.submit_buffer(prompt)? {
+                            if self.painter.has_exit_input_background() {
+                                self.finish_input(&signal)?;
+                            }
                             return Ok(signal);
                         }
                     }
@@ -2532,6 +2562,22 @@ impl Reedline {
         )
     }
 
+    fn finish_input(&mut self, signal: &Signal) -> Result<()> {
+        if self.suspended_state.is_some() {
+            return Ok(());
+        }
+        #[cfg(feature = "hosted-presentation")]
+        if self.pending_submission.is_some() {
+            return Ok(());
+        }
+        let interrupt = match signal {
+            Signal::CtrlC(_) => self.line_display.echo_interrupt,
+            _ => None,
+        };
+        self.painter
+            .move_cursor_to_end(interrupt, matches!(signal, Signal::Success(_)))
+    }
+
     fn dispatch_reedline_events(
         &mut self,
         prompt: &dyn Prompt,
@@ -2557,20 +2603,7 @@ impl Reedline {
             }
             match self.handle_event(prompt, event)? {
                 EventStatus::Exits(signal) => {
-                    // Check if we are merely suspended (to process an ExecuteHostCommand event)
-                    // or if we're about to quit the editor.
-                    let finish_prompt = self.suspended_state.is_none();
-                    #[cfg(feature = "hosted-presentation")]
-                    let finish_prompt = finish_prompt && self.pending_submission.is_none();
-                    if finish_prompt {
-                        // We are about to quit the editor, move the cursor below the input
-                        // area, for external commands or new read_line call
-                        let interrupt = match signal {
-                            Signal::CtrlC(_) => self.line_display.echo_interrupt,
-                            _ => None,
-                        };
-                        self.painter.move_cursor_to_end(interrupt)?;
-                    }
+                    self.finish_input(&signal)?;
                     // A clear earlier in this batch left it hidden and no
                     // paint follows. The exit is what to report, so a failed
                     // show must not turn it into an error.
@@ -4633,6 +4666,9 @@ impl Reedline {
         }
         let menu = self.menus.iter().find(|menu| menu.is_visible());
 
+        self.painter.capture_submission_background(
+            self.hide_hints && prompt.fill_submitted_input_background(),
+        );
         self.painter.repaint_buffer(
             prompt,
             &lines,
@@ -4643,23 +4679,26 @@ impl Reedline {
         )?;
 
         #[cfg(feature = "hosted-presentation")]
-        if self.hide_hints
-            && let Some(mut left) = prompt.render_prompt_after_submit()
-        {
-            if history_modified {
-                left.insert(0, '*');
+        if self.hide_hints {
+            if let Some(mut left) = prompt.render_prompt_after_submit() {
+                if history_modified {
+                    left.insert(0, '*');
+                }
+                self.pending_submission = Some(PendingSubmission::Compact(SubmissionPaint {
+                    prompt: CompactPrompt {
+                        left,
+                        color: prompt.get_prompt_color(),
+                        background: prompt.input_background(),
+                        fill_submitted_input_background: prompt.fill_submitted_input_background(),
+                    },
+                    before_cursor: before_cursor.clone(),
+                    after_cursor: after_cursor.clone(),
+                    horizontal_scroll,
+                    use_ansi_coloring,
+                }));
+            } else if self.defer_submission_prompt && self.painter.has_exit_input_background() {
+                self.pending_submission = Some(PendingSubmission::Normal);
             }
-            self.pending_submission = Some(SubmissionPaint {
-                prompt: CompactPrompt {
-                    left,
-                    color: prompt.get_prompt_color(),
-                    background: prompt.input_background(),
-                },
-                before_cursor: before_cursor.clone(),
-                after_cursor: after_cursor.clone(),
-                horizontal_scroll,
-                use_ansi_coloring,
-            });
         }
 
         if self.mouse_click_mode.is_enabled() {
@@ -11742,6 +11781,184 @@ mod tests {
             .unwrap();
 
         assert!(reedline.painter.prompt_anchor_is_verified_for_test());
+    }
+
+    #[derive(Default)]
+    struct SubmissionTestPrompt {
+        fill: bool,
+        #[cfg(feature = "hosted-presentation")]
+        compact: bool,
+    }
+
+    impl Prompt for SubmissionTestPrompt {
+        fn render_prompt_left(&self) -> Cow<'_, str> {
+            "> ".into()
+        }
+
+        fn render_prompt_right(&self) -> Cow<'_, str> {
+            "RP".into()
+        }
+
+        fn render_prompt_indicator(&self, _mode: PromptEditMode) -> Cow<'_, str> {
+            "".into()
+        }
+
+        fn render_prompt_multiline_indicator(&self) -> Cow<'_, str> {
+            "".into()
+        }
+
+        fn render_prompt_history_search_indicator(
+            &self,
+            _search: PromptHistorySearch,
+        ) -> Cow<'_, str> {
+            "".into()
+        }
+
+        fn input_background(&self) -> Option<Color> {
+            Some(Color::Fixed(52))
+        }
+
+        fn fill_submitted_input_background(&self) -> bool {
+            self.fill
+        }
+
+        #[cfg(feature = "hosted-presentation")]
+        fn render_prompt_after_submit(&self) -> Option<String> {
+            self.compact.then(|| "c> ".to_owned())
+        }
+    }
+
+    fn submission_test_editor(text: &str, prompt: &dyn Prompt, color: bool) -> Reedline {
+        let mut rl = seam_engine(Box::<crate::Emacs>::default()).with_ansi_colors(color);
+        rl.painter = Painter::new(W::screen(16, 8));
+        rl.painter.handle_resize(16, 8);
+        rl.painter.force_prompt_anchored_for_test(0);
+        rl.set_host_buffer(text.to_owned(), 2);
+        rl.repaint(prompt).unwrap();
+        rl
+    }
+
+    #[rstest]
+    #[case::default(false, true, ReedlineEvent::Enter, false)]
+    #[case::with_fill(true, true, ReedlineEvent::Enter, true)]
+    #[case::no_color(true, false, ReedlineEvent::Enter, false)]
+    #[case::interrupt(true, true, ReedlineEvent::CtrlC, false)]
+    fn submitted_input_background_stops_at_the_right_prompt(
+        #[case] fill: bool,
+        #[case] color: bool,
+        #[case] event: ReedlineEvent,
+        #[case] expect_fill: bool,
+    ) {
+        let prompt = SubmissionTestPrompt {
+            fill,
+            #[cfg(feature = "hosted-presentation")]
+            compact: false,
+        };
+        let mut rl = submission_test_editor("abcd", &prompt, color);
+        let result = rl
+            .dispatch_reedline_events(&prompt, vec![event], false, false, None)
+            .unwrap();
+        assert!(result.is_break());
+        let row = &rl.painter.screen_rows_for_test()[0];
+        assert!(row.starts_with("> abcd") && row.ends_with("RP"), "{row:?}");
+        for column in 6..14 {
+            let background = if expect_fill {
+                vt100::Color::Idx(52)
+            } else {
+                vt100::Color::Default
+            };
+            assert_eq!(rl.painter.screen_background_for_test(0, column), background);
+        }
+        assert_eq!(
+            rl.painter.screen_background_for_test(0, 14),
+            vt100::Color::Default
+        );
+        rl.painter.host_output_for_test(b"command output");
+        assert_eq!(rl.painter.screen_rows_for_test()[1], "command output");
+        assert_eq!(
+            rl.painter.screen_background_for_test(1, 0),
+            vt100::Color::Default
+        );
+    }
+
+    #[test]
+    fn submitted_input_background_fills_multiline_and_wrapped_rows() {
+        let prompt = SubmissionTestPrompt {
+            fill: true,
+            #[cfg(feature = "hosted-presentation")]
+            compact: false,
+        };
+        let mut rl = submission_test_editor("abc\n0123456789ABCDEFGH", &prompt, true);
+        let result = rl
+            .dispatch_reedline_events(&prompt, vec![ReedlineEvent::Enter], false, false, None)
+            .unwrap();
+        assert!(matches!(result, ControlFlow::Break(Signal::Success(_))));
+        let rows = rl.painter.screen_rows_for_test();
+        assert_eq!(&rows[1..3], &["0123456789ABCDEF", "GH"]);
+        assert_eq!(
+            rl.painter.screen_background_for_test(0, 13),
+            vt100::Color::Idx(52)
+        );
+        assert_eq!(
+            rl.painter.screen_background_for_test(2, 15),
+            vt100::Color::Idx(52)
+        );
+    }
+
+    #[test]
+    fn submitted_input_background_follows_a_tail_that_scrolls() {
+        let prompt = SubmissionTestPrompt {
+            fill: true,
+            #[cfg(feature = "hosted-presentation")]
+            compact: false,
+        };
+        let mut rl =
+            submission_test_editor("abc\n01\n02\n03\n04\n05\n06\n07\n08\n09", &prompt, true);
+        let result = rl
+            .dispatch_reedline_events(&prompt, vec![ReedlineEvent::Enter], false, false, None)
+            .unwrap();
+        assert!(matches!(result, ControlFlow::Break(Signal::Success(_))));
+        let rows = rl.painter.screen_rows_for_test();
+        assert_eq!(&rows[4..7], &["07", "08", "09"]);
+        for row in 4..7 {
+            assert_eq!(
+                rl.painter.screen_background_for_test(row, 15),
+                vt100::Color::Idx(52)
+            );
+        }
+    }
+
+    #[cfg(feature = "hosted-presentation")]
+    #[rstest]
+    #[case::normal_accepted(false, true, "> abcd", 13)]
+    #[case::normal_rejected(false, false, "> abcd", 13)]
+    #[case::compact_accepted(true, true, "c> abcd", 15)]
+    #[case::compact_rejected(true, false, "> abcd", 13)]
+    fn submitted_input_background_follows_the_host_decision(
+        #[case] compact: bool,
+        #[case] accepted: bool,
+        #[case] expected_text: &str,
+        #[case] column: u16,
+    ) {
+        let prompt = SubmissionTestPrompt {
+            fill: true,
+            compact,
+        };
+        let mut rl = submission_test_editor("abcd", &prompt, true);
+        rl.defer_submission_prompt(true);
+        let result = rl
+            .dispatch_reedline_events(&prompt, vec![ReedlineEvent::Enter], false, false, None)
+            .unwrap();
+        assert!(matches!(result, ControlFlow::Break(Signal::Success(_))));
+        assert!(rl.pending_submission.is_some());
+        rl.resolve_submission_prompt(accepted).unwrap();
+        assert!(rl.painter.screen_rows_for_test()[0].starts_with(expected_text));
+        let background = if accepted {
+            vt100::Color::Idx(52)
+        } else {
+            vt100::Color::Default
+        };
+        assert_eq!(rl.painter.screen_background_for_test(0, column), background);
     }
 
     const FOOTER_TEXT: &str = "footer-from-the-prompt";

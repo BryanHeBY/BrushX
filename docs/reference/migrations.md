@@ -14,6 +14,7 @@ transitions; the aggregate shell changelog is not a crate version map.
 |---|---|
 | `brushx-parser` | [API migration guide](../../brushx-parser/MIGRATIONS.md) |
 | `brushx-core` | [API migration guide](../../brushx-core/MIGRATIONS.md) |
+| `brushx-interactive` | [API migration guide](../../brushx-interactive/MIGRATIONS.md) |
 
 Each transition links to the API documentation for its specific published
 baseline. The initial BrushX guides use published upstream Brush baselines.

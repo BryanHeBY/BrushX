@@ -6,7 +6,7 @@ has a default.
 
 ## `UIOptions` gained UI and history settings
 
-`brushx-interactive::UIOptions` gained six fields:
+`brushx-interactive::UIOptions` gained seven fields:
 
 - `italics` (default `false`)
 - `history_suggestion_navigation` (default `false`)
@@ -14,8 +14,9 @@ has a default.
 - `history_append_immediately` (default `false`)
 - `history_share` (default `false`)
 - `history_write_mode` (default `HistoryWriteMode::Portable`)
+- `fill_submitted_input_background` (default `false`)
 
-The struct currently has 11 public fields in total. Both the builder and `Default`
+The struct currently has 12 public fields in total. Both the builder and `Default`
 use the defaults above.
 
 The builder and `Default` implementations continue to work. Downstream code that initializes

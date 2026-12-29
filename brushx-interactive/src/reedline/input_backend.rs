@@ -22,6 +22,7 @@ pub struct ReedlineInputBackend {
     keymaps: std::sync::Arc<tokio::sync::Mutex<edit_mode::BindingMaps>>,
     allow_bracketed_paste: bool,
     allow_color: bool,
+    fill_submitted_input_background: bool,
     syntax_enabled: bool,
     hint_style: Style,
     extensions: Option<SessionExtensions>,
@@ -230,6 +231,7 @@ impl ReedlineInputBackend {
             keymaps: updatable_bindings,
             allow_bracketed_paste: !options.disable_bracketed_paste,
             allow_color: !options.disable_color,
+            fill_submitted_input_background: options.fill_submitted_input_background,
             syntax_enabled: !options.disable_highlighting,
             hint_style: history_hint_style(options.italics),
             terminal_input: std::sync::Arc::new(std::sync::Mutex::new(
@@ -390,8 +392,18 @@ impl InputBackend for ReedlineInputBackend {
         snapshot: &SessionSnapshot,
         provided: PromptOverride,
     ) -> Result<EditorReadResult, ShellError> {
-        self.read_with_host(shell, prompt, options, Some((snapshot, provided)), true)
-            .await
+        #[cfg(feature = "hosted-session")]
+        if let Some(reedline) = &mut self.reedline {
+            reedline.defer_submission_prompt(self.fill_submitted_input_background);
+        }
+        let result = self
+            .read_with_host(shell, prompt, options, Some((snapshot, provided)), true)
+            .await;
+        #[cfg(feature = "hosted-session")]
+        if let Some(reedline) = &mut self.reedline {
+            reedline.defer_submission_prompt(false);
+        }
+        result
     }
 
     #[cfg(feature = "hosted-session")]
@@ -510,6 +522,7 @@ impl ReedlineInputBackend {
             display: std::cell::RefCell::default(),
             theme,
             style_prompt: reedline.effective_ansi_coloring(),
+            fill_submitted_input_background: self.fill_submitted_input_background,
             #[cfg(feature = "hosted-session")]
             round_syntax,
         };

@@ -121,6 +121,10 @@ impl TestScreen {
         (column, row)
     }
 
+    pub(crate) fn background(&self, row: u16, column: u16) -> vt100::Color {
+        self.parser.screen().cell(row, column).unwrap().bgcolor()
+    }
+
     /// The cursor as a terminal reports it to a position query: a pending
     /// wrap reads as the last column, since the report has no column past it.
     pub(crate) fn reported_cursor(&self) -> (u16, u16) {

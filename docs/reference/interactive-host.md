@@ -223,6 +223,11 @@ contributions and the theme at the start of an input round. Publish an owned
 theme leaves the contribution generation and current completion work intact.
 VT uses the syntax palette; Reedline also uses the interactive display roles.
 
+To carry `input.background` into the transcript, enable
+`UIOptions::builder().fill_submitted_input_background(true)` when constructing the
+Reedline backend. An accepted submission fills unused cells in the displayed
+input rows up to the right prompt or terminal edge. The option defaults to `false`.
+
 With Reedline, use `input_round` to obtain the round ID and
 `request_input_restart` to queue a restart for that ID. The returned receiver
 reports whether the editing thread accepted the request. `RestartDraft::Keep`

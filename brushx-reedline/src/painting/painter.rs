@@ -25,7 +25,7 @@ use {
         terminal::{self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate},
     },
     std::io::{Result, Write},
-    std::ops::RangeInclusive,
+    std::ops::{Range, RangeInclusive},
     std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -582,6 +582,11 @@ impl PromptStartRow {
 
 pub(crate) type CursorPositionQuery = Box<dyn Fn() -> Result<(u16, u16)> + Send + Sync>;
 
+struct InputBackground {
+    style: nu_ansi_term::Style,
+    rows: Vec<(u16, Range<u16>)>,
+}
+
 /// Implementation of the output to the terminal
 pub struct Painter {
     // Stdout
@@ -601,6 +606,8 @@ pub struct Painter {
     /// right, and `move_cursor_to_end` has no `prompt` to re-derive the color
     /// from, so both have to be captured during the paint.
     exit_right_prompt: Option<(String, RightPromptBounds)>,
+    exit_input_background: Option<InputBackground>,
+    capture_submission_background: bool,
     /// Optional semantic prompt markers for terminal integration (OSC 133/633)
     semantic_markers: Option<Box<dyn SemanticPromptMarkers>>,
     /// Layout computed during the last paint cycle.
@@ -654,6 +661,8 @@ impl Painter {
             large_buffer: false,
             after_cursor_lines: None,
             exit_right_prompt: None,
+            exit_input_background: None,
+            capture_submission_background: false,
             semantic_markers: None,
             last_layout: None,
             cursor_hidden: false,
@@ -1143,6 +1152,11 @@ impl Painter {
         self.prompt_start_row.invalidate();
     }
 
+    /// Capture the blank cells of the next paint for the submission cleanup.
+    pub(crate) fn capture_submission_background(&mut self, capture: bool) {
+        self.capture_submission_background = capture;
+    }
+
     /// Main painter for the prompt and buffer
     /// It queues all the actions required to print the prompt together with
     /// lines that make the buffer.
@@ -1168,6 +1182,8 @@ impl Painter {
         // does, never inherits the rows of the one before.
         let reserved_status_rows = std::mem::take(&mut self.status_rows);
         let reserved_footer_rows = std::mem::take(&mut self.footer_rows);
+        self.exit_input_background = None;
+        let capture_background = std::mem::take(&mut self.capture_submission_background);
 
         // Reset any ANSI styling that may have been left by external commands
         // This ensures the prompt is not affected by previous output styling
@@ -1262,7 +1278,14 @@ impl Painter {
             }
 
             let margin_cursor_row = if self.large_buffer {
-                self.print_large_buffer(prompt, lines, menu, use_ansi_coloring, &layout)?
+                self.print_large_buffer(
+                    prompt,
+                    lines,
+                    menu,
+                    use_ansi_coloring,
+                    &layout,
+                    capture_background,
+                )?
             } else {
                 self.print_small_buffer(prompt, lines, menu, use_ansi_coloring, &layout)?
             };
@@ -1283,6 +1306,7 @@ impl Painter {
                         if menu.is_none() { lines.hint } else { "" },
                     ],
                     &layout,
+                    capture_background,
                 )?;
             }
 
@@ -1730,32 +1754,32 @@ impl Painter {
         Ok(())
     }
 
-    /// Paints the unused columns of the editing rows after the text and right prompt.
-    /// Absolute cursor moves leave the saved insertion position intact.
-    fn fill_input_background(
-        &mut self,
-        background: nu_ansi_term::Color,
+    /// Blank spans on the input rows, using the same wrap rules as the text.
+    fn input_background_spans(
+        &self,
         prefix: [&str; 2],
         input: [&str; 3],
         layout: &PromptLayout,
-    ) -> Result<()> {
+        scroll: u16,
+    ) -> Option<impl Iterator<Item = (u16, Range<u16>)> + use<>> {
         let width = self.screen_width();
         let anchor = self.prompt_start_row.last_known_row();
         let limit = layout
             .menu_start_row
             .unwrap_or(u16::MAX)
             .min(layout.status_start_row.unwrap_or(u16::MAX))
-            .min(self.screen_height());
-        let Some((mut column, mut row)) = wrap_position(prefix, width) else {
-            return Ok(());
-        };
-        let first_row = row;
+            .min(self.screen_height())
+            .saturating_add(scroll);
+        let (mut column, mut row) = wrap_position(prefix, width)?;
+        let first_row = row.max(scroll.saturating_sub(anchor));
         let visible_rows = limit.saturating_sub(anchor);
         if first_row >= visible_rows {
-            return Ok(());
+            return None;
         }
         let mut ends = vec![0; usize::from(visible_rows - first_row)];
-        ends[0] = column;
+        if row == first_row {
+            ends[0] = column;
+        }
         'input: for piece in input {
             for grapheme in strip_ansi(piece).graphemes(true) {
                 let ((next, start), cells) = advance_grapheme((row, column), grapheme, width);
@@ -1764,28 +1788,55 @@ impl Painter {
                 }
                 row = next;
                 column = start.saturating_add(cells);
-                let end = &mut ends[usize::from(row - first_row)];
-                *end = (*end).max(column);
+                if row >= first_row {
+                    let end = &mut ends[usize::from(row - first_row)];
+                    *end = (*end).max(column);
+                }
             }
         }
+        let right_prompt = layout.right_prompt;
+        let count = row
+            .checked_sub(first_row)
+            .map_or(0, |last| usize::from(last) + 1);
+        Some(
+            ends.into_iter()
+                .take(count)
+                .enumerate()
+                .filter_map(move |(offset, end)| {
+                    let absolute_row = anchor + first_row + u16::try_from(offset).ok()?;
+                    let screen_row = absolute_row - scroll;
+                    let margin = right_prompt
+                        .filter(|right| right.row == absolute_row || right.row == screen_row)
+                        .map_or(width, |right| right.start_col);
+                    (end < margin).then_some((screen_row, end..margin))
+                }),
+        )
+    }
+
+    /// Paint the editing background without disturbing the saved insertion position.
+    fn fill_input_background(
+        &mut self,
+        background: nu_ansi_term::Color,
+        prefix: [&str; 2],
+        input: [&str; 3],
+        layout: &PromptLayout,
+        save_for_exit: bool,
+    ) -> Result<()> {
+        let Some(spans) = self.input_background_spans(prefix, input, layout, 0) else {
+            return Ok(());
+        };
         let style = nu_ansi_term::Style::new().on(background);
-        for (offset, end) in ends
-            .into_iter()
-            .enumerate()
-            .take(usize::from(row - first_row) + 1)
-        {
-            let offset = u16::try_from(offset).unwrap_or(u16::MAX);
-            let screen_row = anchor.saturating_add(first_row).saturating_add(offset);
-            let margin = layout
-                .right_prompt
-                .as_ref()
-                .filter(|right| right.row == screen_row)
-                .map_or(width, |right| right.start_col);
-            if end < margin {
-                self.stdout
-                    .queue(MoveTo(end, screen_row))?
-                    .queue(Print(style.paint(" ".repeat(usize::from(margin - end)))))?;
+        let mut exit_rows = save_for_exit.then(Vec::new);
+        for (row, columns) in spans {
+            self.stdout
+                .queue(MoveTo(columns.start, row))?
+                .queue(Print(style.paint(" ".repeat(columns.len()))))?;
+            if let Some(rows) = &mut exit_rows {
+                rows.push((row, columns));
             }
+        }
+        if let Some(rows) = exit_rows {
+            self.exit_input_background = Some(InputBackground { style, rows });
         }
         Ok(())
     }
@@ -1959,6 +2010,7 @@ impl Painter {
         menu: Option<&ReedlineMenu>,
         use_ansi_coloring: bool,
         layout: &PromptLayout,
+        capture_background: bool,
     ) -> Result<Option<u16>> {
         let screen_width = self.screen_width();
         let screen_height = self.screen_height();
@@ -2087,12 +2139,34 @@ impl Painter {
         }
 
         if use_ansi_coloring && let Some(background) = prompt.input_background() {
+            let prefix = [prompt_skipped, indicator_skipped];
+            let after_cursor = lines
+                .exit_after_cursor
+                .as_deref()
+                .unwrap_or(&lines.after_cursor);
+            let clipped = after_cursor != painted_input[1];
             self.fill_input_background(
                 background,
-                [prompt_skipped, indicator_skipped],
+                prefix,
                 painted_input,
                 layout,
+                capture_background && !clipped,
             )?;
+            if capture_background && clipped {
+                // The exit reprints the whole tail. Account for the rows this scrolls away.
+                let input = [before_cursor_skipped, after_cursor, ""];
+                if let Some((_, row)) = wrap_position(prefix.into_iter().chain(input), screen_width)
+                {
+                    let scroll = row.saturating_sub(screen_height.saturating_sub(1));
+                    if let Some(spans) = self.input_background_spans(prefix, input, layout, scroll)
+                    {
+                        self.exit_input_background = Some(InputBackground {
+                            style: nu_ansi_term::Style::new().on(background),
+                            rows: spans.collect(),
+                        });
+                    }
+                }
+            }
         }
         Ok(cursor_row)
     }
@@ -2225,7 +2299,11 @@ impl Painter {
     /// unconditional and only the after-cursor text goes back. Text before the
     /// cursor survives, leaving a rejected command on screen as the record of
     /// what was aborted (#1143).
-    pub(crate) fn move_cursor_to_end(&mut self, interrupt: Option<char>) -> Result<()> {
+    pub(crate) fn move_cursor_to_end(
+        &mut self,
+        interrupt: Option<char>,
+        submitted: bool,
+    ) -> Result<()> {
         self.stdout.queue(Clear(ClearType::FromCursorDown))?;
         if let Some(after_cursor) = &self.after_cursor_lines {
             self.stdout.queue(Print(after_cursor))?;
@@ -2242,7 +2320,28 @@ impl Painter {
         if let Some(character) = interrupt {
             self.stdout.queue(Print('^'))?.queue(Print(character))?;
         }
+        if let Some(background) = self.exit_input_background.take().filter(|_| submitted) {
+            self.restore_input_background(background)?;
+        }
         self.end_line()
+    }
+
+    pub(crate) fn has_exit_input_background(&self) -> bool {
+        self.exit_input_background.is_some()
+    }
+
+    fn restore_input_background(&mut self, background: InputBackground) -> Result<()> {
+        if background.rows.is_empty() {
+            return Ok(());
+        }
+        self.stdout.queue(SavePosition)?;
+        for (row, columns) in background.rows {
+            self.stdout
+                .queue(MoveTo(columns.start, row))?
+                .queue(Print(background.style.paint(" ".repeat(columns.len()))))?;
+        }
+        self.stdout.queue(RestorePosition)?;
+        Ok(())
     }
 
     /// Commits `messages` to the screen above the prompt block, one row per
@@ -2443,6 +2542,11 @@ impl Painter {
     #[cfg(test)]
     pub(crate) fn screen_rows_for_test(&mut self) -> Vec<String> {
         self.stdout.terminal_screen().rows()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_background_for_test(&mut self, row: u16, column: u16) -> vt100::Color {
+        self.stdout.terminal_screen().background(row, column)
     }
 }
 
@@ -2824,7 +2928,7 @@ mod tests {
         };
 
         paint(&mut p);
-        p.move_cursor_to_end(None)
+        p.move_cursor_to_end(None, false)
             .expect("move_cursor_to_end failed");
         let exit_end = p.stdout.captured().len();
         p.initialize_prompt_position_with_size((20, 10), None)
@@ -3630,7 +3734,7 @@ mod tests {
 
         // Only the exit's own output is under test.
         painter.stdout = W::capture();
-        painter.move_cursor_to_end(None).unwrap();
+        painter.move_cursor_to_end(None, false).unwrap();
 
         let out = String::from_utf8_lossy(painter.stdout.captured()).into_owned();
         assert!(
@@ -4252,7 +4356,7 @@ mod tests {
             &None,
         )
         .expect("repaint_buffer failed");
-        p.move_cursor_to_end(None)
+        p.move_cursor_to_end(None, false)
             .expect("move_cursor_to_end failed");
 
         replay(&String::from_utf8_lossy(p.stdout.captured()), 20, false)

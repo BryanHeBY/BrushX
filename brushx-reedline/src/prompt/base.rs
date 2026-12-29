@@ -314,6 +314,11 @@ pub trait Prompt: Send {
         None
     }
 
+    /// Fill unused input cells with [`Self::input_background`] after submission.
+    fn fill_submitted_input_background(&self) -> bool {
+        false
+    }
+
     /// Notifies the prompt that the editor will repaint at a new terminal size.
     #[cfg(feature = "hosted-presentation")]
     fn terminal_resized(&self) {}

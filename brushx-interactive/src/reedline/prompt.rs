@@ -91,6 +91,7 @@ pub(super) struct ReadlinePrompt<'a> {
     pub display: std::cell::RefCell<crate::session::PromptOverride>,
     pub theme: std::sync::Arc<crate::theme::UiTheme>,
     pub style_prompt: bool,
+    pub fill_submitted_input_background: bool,
     #[cfg(feature = "hosted-session")]
     pub round_syntax: Option<&'a std::sync::Arc<crate::highlighting::RoundSyntax>>,
 }
@@ -222,6 +223,10 @@ impl reedline::Prompt for ReadlinePrompt<'_> {
 
     fn input_background(&self) -> Option<nu_ansi_term::Color> {
         self.theme.overrides("input.background").bg
+    }
+
+    fn fill_submitted_input_background(&self) -> bool {
+        self.fill_submitted_input_background
     }
 
     fn prepare_render(&self) {

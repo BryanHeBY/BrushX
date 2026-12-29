@@ -36,6 +36,9 @@ pub struct UIOptions {
     /// Whether to disable color.
     #[builder(default)]
     pub disable_color: bool,
+    /// Keep the themed input background through the right margin after submission in Reedline.
+    #[builder(default)]
+    pub fill_submitted_input_background: bool,
     /// Whether to disable syntax highlighting.
     #[builder(default)]
     pub disable_highlighting: bool,
